@@ -1,9 +1,13 @@
-# TITLE 1
-URL: [link text](https://google.com)
+# Taalas HC1
+URL: [Taalas Products](https://taalas.com/products/)
 
-... Description ...
+# DeepBurning
+URL: [DeepBurning](https://ieeexplore.ieee.org/document/7544251)
 
-# TITLE 2
-URL: [link text](https://google.com)
+# VANNGen
+URL: [VANNGen](https://ieeexplore.ieee.org/document/1592495)
 
-... Description ...
+# hls4ml
+URL: [hls4ml](https://fastmachinelearning.org/hls4ml/)
+
+
