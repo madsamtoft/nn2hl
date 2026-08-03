@@ -12,6 +12,11 @@
 
 # Victor
 ## August
+August 5. - 8. 
+
+August 10. - 11.
+
+August 13. - September 1.
 
 ## September
 
