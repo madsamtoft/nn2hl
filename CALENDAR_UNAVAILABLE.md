@@ -1,5 +1,6 @@
 # Mads
 ## August
+GF: August 11. - September 3.
 
 ## September
 
