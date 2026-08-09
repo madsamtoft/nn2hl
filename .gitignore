@@ -1,6 +1,24 @@
 ###################################
 ### Added Excludes              ###
 ###################################
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# MNIST dataset
+data/
+
+# Generated model artifacts
+artifacts/*
+!artifacts/.gitkeep
+
+# Scala
+target/
+project/target/
+
+# General files
 *.class
 *.tasty
 *.log
