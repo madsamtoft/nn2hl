@@ -1,20 +1,39 @@
+import argparse
 from pathlib import Path
 
 import torch
 from torch import nn
-from torch.utils.data import DataLoader
-from torchvision import datasets, transforms
 
-from model import SimpleMNIST
+from models import get_model
+from datasets import get_dataset
 
-
-BATCH_SIZE = 64
-EPOCHS = 5
-LEARNING_RATE = 1e-3
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = ROOT / "data"
 ARTIFACT_DIR = ROOT / "artifacts"
+
+
+def parse_args():
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--dataset", required=True)
+
+    parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--epochs", type=int, default=5)
+    parser.add_argument("--learning-rate", type=float, default=1e-3)
+
+    return parser.parse_args()
+
+
+def get_device():
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+
+    return torch.device("cpu")
 
 
 def train(model, loader, optimizer, loss_fn, device):
@@ -54,55 +73,30 @@ def test(model, loader, device):
 
 
 def main():
-    device = (
-        torch.device("mps")
-        if torch.backends.mps.is_available()
-        else torch.device("cuda")
-        if torch.cuda.is_available()
-        else torch.device("cpu")
+    args = parse_args()
+
+    device = get_device()
+
+    print(f"Model:   {args.model}")
+    print(f"Dataset: {args.dataset}")
+    print(f"Device:  {device}")
+
+    train_loader, test_loader = get_dataset(
+        args.dataset,
+        DATA_DIR,
+        args.batch_size,
     )
 
-    print(f"Using device: {device}")
-
-    transform = transforms.ToTensor()
-
-    train_dataset = datasets.MNIST(
-        root=DATA_DIR,
-        train=True,
-        download=True,
-        transform=transform,
-    )
-
-    test_dataset = datasets.MNIST(
-        root=DATA_DIR,
-        train=False,
-        download=True,
-        transform=transform,
-    )
-
-    train_loader = DataLoader(
-        train_dataset,
-        batch_size=BATCH_SIZE,
-        shuffle=True,
-    )
-
-    test_loader = DataLoader(
-        test_dataset,
-        batch_size=BATCH_SIZE,
-        shuffle=False,
-    )
-
-    model = SimpleMNIST().to(device)
+    model = get_model(args.model).to(device)
 
     loss_fn = nn.CrossEntropyLoss()
 
     optimizer = torch.optim.Adam(
         model.parameters(),
-        lr=LEARNING_RATE,
+        lr=args.learning_rate,
     )
 
-    # Train model
-    for epoch in range(EPOCHS):
+    for epoch in range(args.epochs):
         train(
             model,
             train_loader,
@@ -118,27 +112,21 @@ def main():
         )
 
         print(
-            f"Epoch {epoch + 1}/{EPOCHS} "
+            f"Epoch {epoch + 1}/{args.epochs} "
             f"- accuracy: {accuracy * 100:.2f}%"
         )
 
     ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Optional: save PyTorch weights
-    pytorch_path = ARTIFACT_DIR / "mnist.pt"
-
-    torch.save(
-        model.state_dict(),
-        pytorch_path,
-    )
-
-    print(f"Saved PyTorch model to {pytorch_path}")
-
-    # Export trained model to ONNX
     model = model.cpu()
     model.eval()
 
-    example_input = torch.randn(1, 1, 28, 28)
+    #
+    # Use a real input from the dataset instead of
+    # hardcoding MNIST dimensions here.
+    #
+    example_input, _ = next(iter(test_loader))
+    example_input = example_input[:1]
 
     onnx_program = torch.onnx.export(
         model,
@@ -148,7 +136,8 @@ def main():
         dynamo=True,
     )
 
-    onnx_path = ARTIFACT_DIR / "mnist.onnx"
+    onnx_path = ARTIFACT_DIR / f"{args.model}.onnx"
+
     onnx_program.save(onnx_path)
 
     print(f"Saved ONNX model to {onnx_path}")
