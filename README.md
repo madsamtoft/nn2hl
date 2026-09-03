@@ -44,3 +44,7 @@ Inspect Model with
 python training/inspect_onnx.py
 ```
 
+## Quantization
+INT8 Quantization-Aware Training
+
+Can also choose (FP32, INT8 PTQ, INT4 PTQ)

@@ -3,6 +3,11 @@ from pathlib import Path
 
 import torch
 from torch import nn
+from torch.ao.quantization import get_default_qat_qconfig_mapping
+from torch.ao.quantization.quantize_fx import (
+    prepare_qat_fx,
+    convert_fx,
+)
 
 from models import get_model
 from datasets import get_dataset
@@ -24,16 +29,6 @@ def parse_args():
     parser.add_argument("--learning-rate", type=float, default=1e-3)
 
     return parser.parse_args()
-
-
-def get_device():
-    if torch.backends.mps.is_available():
-        return torch.device("mps")
-
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-
-    return torch.device("cpu")
 
 
 def train(model, loader, optimizer, loss_fn, device):
@@ -71,11 +66,42 @@ def test(model, loader, device):
 
     return correct / total
 
+def create_export_model(model_name, trained_model):
+    export_model = get_model(model_name).cpu()
+
+    trained_state = trained_model.state_dict()
+    export_state = export_model.state_dict()
+
+    for name in export_state:
+        if name not in trained_state:
+            raise RuntimeError(
+                f"Could not find trained parameter '{name}' "
+                "in QAT model"
+            )
+
+        if export_state[name].shape != trained_state[name].shape:
+            raise RuntimeError(
+                f"Shape mismatch for '{name}': "
+                f"{export_state[name].shape} != "
+                f"{trained_state[name].shape}"
+            )
+
+        export_state[name] = (
+            trained_state[name]
+            .detach()
+            .cpu()
+        )
+
+    export_model.load_state_dict(export_state)
+
+    export_model.eval()
+
+    return export_model
 
 def main():
     args = parse_args()
 
-    device = get_device()
+    device = torch.device("cpu")
 
     print(f"Model:   {args.model}")
     print(f"Dataset: {args.dataset}")
@@ -87,7 +113,43 @@ def main():
         args.batch_size,
     )
 
-    model = get_model(args.model).to(device)
+    model = get_model(args.model)
+
+    # Run quantization
+    backend = "qnnpack"
+
+    print(
+        f"Supported quantized engines: "
+        f"{torch.backends.quantized.supported_engines}"
+    )
+
+    if backend not in torch.backends.quantized.supported_engines:
+        raise RuntimeError(
+            f"Quantized backend '{backend}' is not supported "
+            f"by this PyTorch installation."
+        )
+
+    torch.backends.quantized.engine = backend
+
+    print(
+        f"Quantized backend: "
+        f"{torch.backends.quantized.engine}"
+    )
+
+    example_input, _ = next(iter(train_loader))
+    example_input = example_input[:1]
+
+    qconfig_mapping = get_default_qat_qconfig_mapping(
+        backend
+    )
+
+    model.train()
+
+    model = prepare_qat_fx(
+        model,
+        qconfig_mapping,
+        (example_input,),
+    )
 
     loss_fn = nn.CrossEntropyLoss()
 
@@ -121,15 +183,33 @@ def main():
     model = model.cpu()
     model.eval()
 
-    #
-    # Use a real input from the dataset instead of
-    # hardcoding MNIST dimensions here.
-    #
+    # Copy QAT-trained weights into a clean model.
+    export_model = create_export_model(
+        args.model,
+        model,
+    )
+
+    # convert the QAT model for reference testing.
+    quantized_model = convert_fx(model)
+
+    quantized_accuracy = test(
+        quantized_model,
+        test_loader,
+        torch.device("cpu"),
+    )
+
+    print(
+        f"Quantized accuracy: "
+        f"{quantized_accuracy * 100:.2f}%"
+    )
+
+    # Get input shape from dataset.
     example_input, _ = next(iter(test_loader))
     example_input = example_input[:1]
 
+    # Export the CLEAN model to ONNX.
     onnx_program = torch.onnx.export(
-        model,
+        export_model,
         (example_input,),
         input_names=["input"],
         output_names=["output"],
@@ -141,7 +221,6 @@ def main():
     onnx_program.save(onnx_path)
 
     print(f"Saved ONNX model to {onnx_path}")
-
 
 if __name__ == "__main__":
     main()

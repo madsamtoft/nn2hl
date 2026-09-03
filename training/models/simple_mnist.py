@@ -14,14 +14,16 @@ class SimpleMNIST(nn.Module):
 
         self.relu = nn.ReLU()
 
+        self.flatten = nn.Flatten(start_dim=1)
+
         self.fc = nn.Linear(
-            8 * 26 * 26,
-            10,
-            )
+            in_features=8 * 26 * 26,
+            out_features=10,
+        )
 
     def forward(self, x):
         x = self.conv(x)
         x = self.relu(x)
-        x = x.flatten(1)
+        x = self.flatten(x)
         x = self.fc(x)
         return x
