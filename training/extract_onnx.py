@@ -383,6 +383,20 @@ def extract_quantization(model):
 
     return quantization
 
+def export_operators(model, output_dir):
+    operators = sorted({
+        node.op_type
+        for node in model.graph.node
+    })
+
+    output_path = output_dir / "operators.txt"
+
+    with output_path.open("w") as file:
+        for operator in operators:
+            file.write(f"{operator}\n")
+
+    print(f"Exported operators: {output_path}")
+
 def main():
     args = parse_args()
 
@@ -406,6 +420,12 @@ def main():
     output_dir.mkdir(
         parents=True,
         exist_ok=True,
+    )
+
+    # Export used operators.
+    export_operators(
+        model,
+        output_dir,
     )
 
     # Export INT8 weights.
