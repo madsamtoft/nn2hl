@@ -12,6 +12,11 @@ from torch.ao.quantization import (
     MovingAverageMinMaxObserver,
     disable_observer,
 )
+
+from torch.ao.quantization.backend_config import (
+    get_qnnpack_backend_config,
+)
+
 from torch.ao.quantization.quantize_fx import prepare_qat_fx
 
 from models import get_model
@@ -41,7 +46,6 @@ def parse_args():
 
     return parser.parse_args()
 
-
 def get_device(qat=False):
     if qat:
         return torch.device("cpu")
@@ -54,6 +58,24 @@ def get_device(qat=False):
 
     return torch.device("cpu")
 
+def prepare_qat(model, example_input):
+    torch.backends.quantized.engine = "qnnpack"
+
+    model.train()
+
+    qconfig_mapping = (
+        QConfigMapping()
+        .set_global(get_qat_qconfig())
+    )
+
+    backend_config = get_qnnpack_backend_config()
+
+    return prepare_qat_fx(
+        model,
+        qconfig_mapping,
+        (example_input.cpu(),),
+        backend_config=backend_config,
+    )
 
 def get_qat_qconfig():
     activation = FakeQuantize.with_args(
@@ -63,6 +85,7 @@ def get_qat_qconfig():
         dtype=torch.qint8,
         qscheme=torch.per_tensor_symmetric,
         reduce_range=False,
+        eps=2**-12,
     )
 
     weight = FakeQuantize.with_args(
@@ -72,28 +95,13 @@ def get_qat_qconfig():
         dtype=torch.qint8,
         qscheme=torch.per_tensor_symmetric,
         reduce_range=False,
+        eps=2**-12,
     )
 
     return QConfig(
         activation=activation,
         weight=weight,
     )
-
-
-def prepare_qat(model, example_input):
-    qconfig_mapping = (
-        QConfigMapping()
-        .set_global(get_qat_qconfig())
-    )
-
-    model.train()
-
-    return prepare_qat_fx(
-        model,
-        qconfig_mapping,
-        (example_input.cpu(),),
-    )
-
 
 def train(model, loader, device, epochs, learning_rate):
     model.to(device)
@@ -130,7 +138,6 @@ def train(model, loader, device, epochs, learning_rate):
             f"loss={average_loss:.4f}"
         )
 
-
 def export_onnx(model, example_input, path, qat=False):
     model = model.cpu()
     model.eval()
@@ -156,7 +163,6 @@ def export_onnx(model, example_input, path, qat=False):
 
         external_data=False,
     )
-
 
 def main():
     args = parse_args()
@@ -222,7 +228,6 @@ def main():
 
     print(f"Saved weights: {weights_path}")
     print(f"Saved ONNX:    {onnx_path}")
-
 
 if __name__ == "__main__":
     main()

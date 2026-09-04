@@ -47,6 +47,10 @@ python training/inspect_onnx.py
 ## Quantization
 Pythorch: INT8 Quantization-Aware Training
 
-ONNX: Quantize-Dequantize 
+ONNX: Quantize-Dequantize
 
-Can also choose (FP32, INT8 PTQ, INT4 PTQ)
+Can also choose (INT8 PTQ, INT4 PTQ)
+
+ONNX is useful for creating the graph representation of a Neural Network
+
+Use QNNPACK as quantization engine as it resembles the desired chisel format

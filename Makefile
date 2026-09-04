@@ -15,9 +15,9 @@ INT8_ONNX := $(ARTIFACTS)/$(MODEL)_int8.onnx
 .PHONY: all train quantize inspect ensure-dependencies clean clean-all
 
 ifeq ($(QAT),1)
-all: train inspect
+all: train extract
 else
-all: train quantize inspect
+all: train quantize extract
 endif
 
 train:
@@ -33,6 +33,9 @@ quantize:
 	$(PYTHON) training/quantize_onnx.py \
 		--model $(MODEL) \
 		--dataset $(DATASET)
+
+extract:
+	$(PYTHON) training/extract_onnx.py $(MODEL)_int8
 
 inspect:
 	$(PYTHON) training/inspect_onnx.py $(MODEL)_int8
