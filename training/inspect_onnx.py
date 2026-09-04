@@ -40,7 +40,6 @@ def format_shape(value_info):
 
     return "[" + ", ".join(dimensions) + "]"
 
-
 def print_model_info(model):
     print("=" * 80)
     print("MODEL INFORMATION")
@@ -56,7 +55,6 @@ def print_model_info(model):
     for opset in model.opset_import:
         domain = opset.domain if opset.domain else "ai.onnx"
         print(f"  {domain}: {opset.version}")
-
 
 def print_inputs(model):
     print("\n" + "=" * 80)
@@ -82,7 +80,6 @@ def print_inputs(model):
         print(f"Type:  {dtype}")
         print()
 
-
 def print_outputs(model):
     print("=" * 80)
     print("MODEL OUTPUTS")
@@ -98,6 +95,18 @@ def print_outputs(model):
         print(f"Type:  {dtype}")
         print()
 
+def print_node_summary(model):
+    print("\n" + "=" * 80)
+    print("NODE SUMMARY")
+    print("=" * 80)
+
+    counts = {}
+
+    for node in model.graph.node:
+        counts[node.op_type] = counts.get(node.op_type, 0) + 1
+
+    for op_type, count in sorted(counts.items()):
+        print(f"{op_type}: {count}")
 
 def print_nodes(model):
     print("=" * 80)
@@ -125,7 +134,6 @@ def print_nodes(model):
             for attribute in node.attribute:
                 value = helper.get_attribute_value(attribute)
                 print(f"    {attribute.name}: {value}")
-
 
 def print_initializers(model):
     print("\n" + "=" * 80)
@@ -162,7 +170,6 @@ def print_initializers(model):
                 "more values"
             )
 
-
 def main():
     args = parse_args()
 
@@ -185,6 +192,7 @@ def main():
     print_model_info(model)
     print_inputs(model)
     print_outputs(model)
+    print_node_summary(model)
     print_nodes(model)
     print_initializers(model)
 

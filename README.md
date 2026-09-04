@@ -45,6 +45,8 @@ python training/inspect_onnx.py
 ```
 
 ## Quantization
-INT8 Quantization-Aware Training
+Pythorch: INT8 Quantization-Aware Training
+
+ONNX: Quantize-Dequantize 
 
 Can also choose (FP32, INT8 PTQ, INT4 PTQ)

@@ -1,27 +1,44 @@
-PYTHON := python3
+PYTHON ?= python3
 
-MODEL   ?= simple_mnist
-DATASET ?= mnist
+MODEL 	      ?= simple_mnist
+DATASET       ?= mnist
+QAT		      ?= 1
+BATCH_SIZE    ?= 64
+EPOCHS     	  ?= 5
+LEARNING_RATE ?= 1e-3
 
-.PHONY: all train export inspect ensure-dependencies clean clean-all
+ARTIFACTS := artifacts
 
-all: train export inspect
+FP32_ONNX := $(ARTIFACTS)/$(MODEL).onnx
+INT8_ONNX := $(ARTIFACTS)/$(MODEL)_int8.onnx
+
+.PHONY: all train quantize inspect ensure-dependencies clean clean-all
+
+ifeq ($(QAT),1)
+all: train inspect
+else
+all: train quantize inspect
+endif
 
 train:
 	$(PYTHON) training/train.py \
 		--model $(MODEL) \
 		--dataset $(DATASET) \
+		--batch-size $(BATCH_SIZE) \
+		--epochs $(EPOCHS) \
+		--learning-rate $(LEARNING_RATE) \
+		$(if $(filter 1,$(QAT)),--qat,)
 
-export:
-	$(PYTHON) training/write_onnx.py $(MODEL)
+quantize:
+	$(PYTHON) training/quantize_onnx.py \
+		--model $(MODEL) \
+		--dataset $(DATASET)
 
 inspect:
-	$(PYTHON) training/inspect_onnx.py $(MODEL)
-
-
+	$(PYTHON) training/inspect_onnx.py $(MODEL)_int8
 
 ensure-dependencies:
-	pip install -r training/requirements.txt
+	$(PYTHON) -m pip install -r training/requirements.txt
 
 clean:
 	rm -rf artifacts/*

@@ -2,3 +2,5 @@ torch
 torchvision
 onnx
 onnxscript
+onnxruntime
+numpy

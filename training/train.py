@@ -3,11 +3,16 @@ from pathlib import Path
 
 import torch
 from torch import nn
-from torch.ao.quantization import get_default_qat_qconfig_mapping
-from torch.ao.quantization.quantize_fx import (
-    prepare_qat_fx,
-    convert_fx,
+from torch.utils.data import DataLoader
+
+from torch.ao.quantization import (
+    QConfig,
+    QConfigMapping,
+    FakeQuantize,
+    MovingAverageMinMaxObserver,
+    disable_observer,
 )
+from torch.ao.quantization.quantize_fx import prepare_qat_fx
 
 from models import get_model
 from datasets import get_dataset
@@ -28,199 +33,196 @@ def parse_args():
     parser.add_argument("--epochs", type=int, default=5)
     parser.add_argument("--learning-rate", type=float, default=1e-3)
 
+    parser.add_argument(
+        "--qat",
+        action="store_true",
+        help="Enable INT8 quantization-aware training",
+    )
+
     return parser.parse_args()
 
 
-def train(model, loader, optimizer, loss_fn, device):
+def get_device(qat=False):
+    if qat:
+        return torch.device("cpu")
+
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+
+    return torch.device("cpu")
+
+
+def get_qat_qconfig():
+    activation = FakeQuantize.with_args(
+        observer=MovingAverageMinMaxObserver,
+        quant_min=-128,
+        quant_max=127,
+        dtype=torch.qint8,
+        qscheme=torch.per_tensor_symmetric,
+        reduce_range=False,
+    )
+
+    weight = FakeQuantize.with_args(
+        observer=MovingAverageMinMaxObserver,
+        quant_min=-128,
+        quant_max=127,
+        dtype=torch.qint8,
+        qscheme=torch.per_tensor_symmetric,
+        reduce_range=False,
+    )
+
+    return QConfig(
+        activation=activation,
+        weight=weight,
+    )
+
+
+def prepare_qat(model, example_input):
+    qconfig_mapping = (
+        QConfigMapping()
+        .set_global(get_qat_qconfig())
+    )
+
     model.train()
 
-    for images, labels in loader:
-        images = images.to(device)
-        labels = labels.to(device)
-
-        optimizer.zero_grad()
-
-        outputs = model(images)
-        loss = loss_fn(outputs, labels)
-
-        loss.backward()
-        optimizer.step()
+    return prepare_qat_fx(
+        model,
+        qconfig_mapping,
+        (example_input.cpu(),),
+    )
 
 
-def test(model, loader, device):
-    model.eval()
+def train(model, loader, device, epochs, learning_rate):
+    model.to(device)
+    model.train()
 
-    correct = 0
-    total = 0
+    optimizer = torch.optim.Adam(
+        model.parameters(),
+        lr=learning_rate,
+    )
 
-    with torch.no_grad():
-        for images, labels in loader:
-            images = images.to(device)
+    criterion = nn.CrossEntropyLoss()
+
+    for epoch in range(epochs):
+        total_loss = 0.0
+
+        for inputs, labels in loader:
+            inputs = inputs.to(device)
             labels = labels.to(device)
 
-            outputs = model(images)
-            predictions = outputs.argmax(dim=1)
+            optimizer.zero_grad()
 
-            correct += (predictions == labels).sum().item()
-            total += labels.size(0)
+            outputs = model(inputs)
+            loss = criterion(outputs, labels)
 
-    return correct / total
+            loss.backward()
+            optimizer.step()
 
-def create_export_model(model_name, trained_model):
-    export_model = get_model(model_name).cpu()
+            total_loss += loss.item()
 
-    trained_state = trained_model.state_dict()
-    export_state = export_model.state_dict()
+        average_loss = total_loss / len(loader)
 
-    for name in export_state:
-        if name not in trained_state:
-            raise RuntimeError(
-                f"Could not find trained parameter '{name}' "
-                "in QAT model"
-            )
-
-        if export_state[name].shape != trained_state[name].shape:
-            raise RuntimeError(
-                f"Shape mismatch for '{name}': "
-                f"{export_state[name].shape} != "
-                f"{trained_state[name].shape}"
-            )
-
-        export_state[name] = (
-            trained_state[name]
-            .detach()
-            .cpu()
+        print(
+            f"Epoch {epoch + 1}/{epochs} "
+            f"loss={average_loss:.4f}"
         )
 
-    export_model.load_state_dict(export_state)
 
-    export_model.eval()
+def export_onnx(model, example_input, path, qat=False):
+    model = model.cpu()
+    model.eval()
 
-    return export_model
+    example_input = example_input.cpu()
+
+    if qat:
+        # Freeze the quantization parameters determined during QAT.
+        # Fake quantization itself remains enabled.
+        model.apply(disable_observer)
+
+    torch.onnx.export(
+        model,
+        (example_input,),
+        path,
+        input_names=["input"],
+        output_names=["output"],
+        opset_version=17,
+
+        # torch.export/dynamo currently has problems tracing
+        # torch.ao FakeQuantize modules.
+        dynamo=not qat,
+
+        external_data=False,
+    )
+
 
 def main():
     args = parse_args()
 
-    device = torch.device("cpu")
+    ARTIFACT_DIR.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    device = get_device(args.qat)
 
     print(f"Model:   {args.model}")
     print(f"Dataset: {args.dataset}")
     print(f"Device:  {device}")
+    print(f"QAT:     {args.qat}")
 
-    train_loader, test_loader = get_dataset(
+    train_dataset, example_input = get_dataset(
         args.dataset,
         DATA_DIR,
-        args.batch_size,
+    )
+
+    loader = DataLoader(
+        train_dataset,
+        batch_size=args.batch_size,
+        shuffle=True,
     )
 
     model = get_model(args.model)
 
-    # Run quantization
-    backend = "qnnpack"
-
-    print(
-        f"Supported quantized engines: "
-        f"{torch.backends.quantized.supported_engines}"
-    )
-
-    if backend not in torch.backends.quantized.supported_engines:
-        raise RuntimeError(
-            f"Quantized backend '{backend}' is not supported "
-            f"by this PyTorch installation."
-        )
-
-    torch.backends.quantized.engine = backend
-
-    print(
-        f"Quantized backend: "
-        f"{torch.backends.quantized.engine}"
-    )
-
-    example_input, _ = next(iter(train_loader))
-    example_input = example_input[:1]
-
-    qconfig_mapping = get_default_qat_qconfig_mapping(
-        backend
-    )
-
-    model.train()
-
-    model = prepare_qat_fx(
-        model,
-        qconfig_mapping,
-        (example_input,),
-    )
-
-    loss_fn = nn.CrossEntropyLoss()
-
-    optimizer = torch.optim.Adam(
-        model.parameters(),
-        lr=args.learning_rate,
-    )
-
-    for epoch in range(args.epochs):
-        train(
+    if args.qat:
+        print("Preparing model for QAT")
+        model = prepare_qat(
             model,
-            train_loader,
-            optimizer,
-            loss_fn,
-            device,
+            example_input,
         )
 
-        accuracy = test(
-            model,
-            test_loader,
-            device,
-        )
-
-        print(
-            f"Epoch {epoch + 1}/{args.epochs} "
-            f"- accuracy: {accuracy * 100:.2f}%"
-        )
-
-    ARTIFACT_DIR.mkdir(parents=True, exist_ok=True)
-
-    model = model.cpu()
-    model.eval()
-
-    # Copy QAT-trained weights into a clean model.
-    export_model = create_export_model(
-        args.model,
+    train(
         model,
+        loader,
+        device,
+        args.epochs,
+        args.learning_rate,
     )
 
-    # convert the QAT model for reference testing.
-    quantized_model = convert_fx(model)
+    if args.qat:
+        weights_path = ARTIFACT_DIR / f"{args.model}_qat.pt"
+        onnx_path = ARTIFACT_DIR / f"{args.model}_int8.onnx"
+    else:
+        weights_path = ARTIFACT_DIR / f"{args.model}.pt"
+        onnx_path = ARTIFACT_DIR / f"{args.model}.onnx"
 
-    quantized_accuracy = test(
-        quantized_model,
-        test_loader,
-        torch.device("cpu"),
+    torch.save(
+        model.state_dict(),
+        weights_path,
     )
 
-    print(
-        f"Quantized accuracy: "
-        f"{quantized_accuracy * 100:.2f}%"
+    export_onnx(
+        model,
+        example_input,
+        onnx_path,
+        qat=args.qat,
     )
 
-    # Get input shape from dataset.
-    example_input, _ = next(iter(test_loader))
-    example_input = example_input[:1]
+    print(f"Saved weights: {weights_path}")
+    print(f"Saved ONNX:    {onnx_path}")
 
-    # Export the CLEAN model to ONNX.
-    onnx_program = torch.onnx.export(
-        export_model,
-        (example_input,),
-        input_names=["input"],
-        output_names=["output"],
-        dynamo=True,
-    )
-
-    onnx_path = ARTIFACT_DIR / f"{args.model}.onnx"
-
-    onnx_program.save(onnx_path)
-
-    print(f"Saved ONNX model to {onnx_path}")
 
 if __name__ == "__main__":
     main()
