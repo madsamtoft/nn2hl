@@ -4,6 +4,11 @@
 - Victor Z. Ding
 
 ### Technical Specification
+
+Vivado Specifcation for FPGA: 
+Family: Artix 7, Package: fbv484, 
+
+#### Mads (AI lige nu)
 The technical work will focus on developing a modular toolchain 
 for generating synthesizable hardware descriptions from trained convolutional neural network models. 
 The initial implementation will target relatively small networks for applications such as 
