@@ -11,7 +11,6 @@ from onnx import helper, numpy_helper
 ROOT = Path(__file__).resolve().parent.parent
 ARTIFACT_DIR = ROOT / "artifacts"
 
-
 def parse_args():
     parser = argparse.ArgumentParser(
         description="Export an ONNX model for Chisel"
@@ -40,29 +39,6 @@ def sanitize_name(name):
     """
 
     return re.sub(r"[^a-zA-Z0-9_-]", "_", name)
-
-def get_shape(value_info):
-    tensor_type = value_info.type.tensor_type
-
-    if not tensor_type.HasField("shape"):
-        return []
-
-    shape = []
-
-    for dim in tensor_type.shape.dim:
-        if dim.HasField("dim_value"):
-            shape.append(dim.dim_value)
-        elif dim.HasField("dim_param"):
-            shape.append(dim.dim_param)
-        else:
-            shape.append(None)
-
-    return shape
-
-def get_dtype(value_info):
-    return helper.tensor_dtype_to_string(
-        value_info.type.tensor_type.elem_type
-    )
 
 def write_hex(array, path, bits):
     """
@@ -124,14 +100,37 @@ def extract_attributes(node):
 
     return attributes
 
+def scalar_value(array):
+    return np.asarray(array).reshape(-1)[0].item()
+
+def get_shape(value_info):
+    tensor_type = value_info.type.tensor_type
+
+    if not tensor_type.HasField("shape"):
+        return []
+
+    shape = []
+
+    for dim in tensor_type.shape.dim:
+        if dim.HasField("dim_value"):
+            shape.append(dim.dim_value)
+        elif dim.HasField("dim_param"):
+            shape.append(dim.dim_param)
+        else:
+            shape.append(None)
+
+    return shape
+
+def get_dtype(value_info):
+    return helper.tensor_dtype_to_string(
+        value_info.type.tensor_type.elem_type
+    )
+
 def get_initializer_map(model):
     return {
         initializer.name: numpy_helper.to_array(initializer)
         for initializer in model.graph.initializer
     }
-
-def scalar_value(array):
-    return np.asarray(array).reshape(-1)[0].item()
 
 def get_identity_map(model):
     return {
@@ -141,6 +140,35 @@ def get_identity_map(model):
            and len(node.input) == 1
            and len(node.output) == 1
     }
+
+def get_producer_map(model):
+    """
+    Map every ONNX tensor to the node that produces it.
+    """
+
+    producers = {}
+
+    for node in model.graph.node:
+        for output in node.output:
+            producers[output] = node
+
+    return producers
+
+def get_consumer_map(model):
+    """
+    Map tensor names to nodes that consume them.
+    """
+
+    consumers = {}
+
+    for node in model.graph.node:
+        for input_name in node.input:
+            consumers.setdefault(
+                input_name,
+                []
+            ).append(node)
+
+    return consumers
 
 def resolve_initializer(name, initializers, identities):
     """
@@ -161,6 +189,337 @@ def resolve_initializer(name, initializers, identities):
         name = identities[name]
 
     return initializers[name]
+
+def resolve_qdq_source(name, producers):
+    """
+    Trace backwards through QDQ and Identity nodes.
+
+    Example:
+
+        fc1.weight
+            -> QuantizeLinear
+            -> DequantizeLinear
+            -> Gemm
+
+    Calling this with the Gemm weight input returns:
+
+        fc1.weight
+    """
+
+    visited = set()
+
+    while name in producers:
+        if name in visited:
+            break
+
+        visited.add(name)
+
+        node = producers[name]
+
+        if node.op_type == "DequantizeLinear":
+            name = node.input[0]
+            continue
+
+        if node.op_type == "QuantizeLinear":
+            return node.input[0]
+
+        if node.op_type == "Identity":
+            if len(node.input) != 1:
+                break
+
+            name = node.input[0]
+            continue
+
+        break
+
+    return name
+
+def resolve_layer_output(node, consumers, quantization):
+    """
+    Find the quantized output of a Conv/Gemm layer and
+    optionally fuse a following ReLU.
+    """
+
+    output_name = node.output[0]
+    activation = None
+
+    output_consumers = consumers.get(
+        output_name,
+        [],
+    )
+
+    # Fuse:
+    #
+    #     Gemm/Conv -> Relu
+    #
+    if (
+            len(output_consumers) == 1
+            and output_consumers[0].op_type == "Relu"
+    ):
+        relu = output_consumers[0]
+
+        output_name = relu.output[0]
+        activation = "relu"
+
+    if output_name not in quantization:
+        raise KeyError(
+            f"Could not find output quantization for "
+            f"'{node.name}' using tensor "
+            f"'{output_name}'"
+        )
+
+    return (
+        output_name,
+        activation,
+        quantization[output_name],
+    )
+
+def extract_nodes(model):
+    nodes = []
+
+    for index, node in enumerate(model.graph.node):
+        nodes.append(
+            {
+                "index": index,
+                "name": node.name or f"node_{index}",
+                "type": node.op_type,
+                "inputs": list(node.input),
+                "outputs": list(node.output),
+                "attributes": extract_attributes(node),
+            }
+        )
+
+    return nodes
+
+def extract_inputs(model):
+    initializer_names = {
+        initializer.name
+        for initializer in model.graph.initializer
+    }
+
+    inputs = []
+
+    for value in model.graph.input:
+        # Parameters can appear as graph inputs in some ONNX models.
+        if value.name in initializer_names:
+            continue
+
+        inputs.append(
+            {
+                "name": value.name,
+                "shape": get_shape(value),
+                "type": get_dtype(value),
+            }
+        )
+
+    return inputs
+
+def extract_outputs(model):
+    outputs = []
+
+    for value in model.graph.output:
+        outputs.append(
+            {
+                "name": value.name,
+                "shape": get_shape(value),
+                "type": get_dtype(value),
+            }
+        )
+
+    return outputs
+
+def extract_quantization(model):
+    initializers = get_initializer_map(model)
+    identities = get_identity_map(model)
+
+    quantization = {}
+
+    for node in model.graph.node:
+        if node.op_type != "QuantizeLinear":
+            continue
+
+        if len(node.input) < 3:
+            continue
+
+        data_name = node.input[0]
+        scale_name = node.input[1]
+        zero_point_name = node.input[2]
+
+        scale_array = resolve_initializer(
+            scale_name,
+            initializers,
+            identities,
+        )
+
+        zero_point_array = resolve_initializer(
+            zero_point_name,
+            initializers,
+            identities,
+        )
+
+        if scale_array is None or zero_point_array is None:
+            continue
+
+        quantization[data_name] = {
+            "scale": scalar_value(scale_array),
+            "zero_point": scalar_value(zero_point_array),
+            "type": str(zero_point_array.dtype),
+        }
+
+    return quantization
+
+def extract_hardware_nodes(model, quantization, parameters):
+    producers = get_producer_map(model)
+    consumers = get_consumer_map(model)
+
+    nodes = []
+
+    for node in model.graph.node:
+
+        # -------------------------------------------------
+        # Flatten
+        # -------------------------------------------------
+
+        if node.op_type == "Flatten":
+            input_name = resolve_qdq_source(
+                node.input[0],
+                producers,
+            )
+
+            output_name = node.output[0]
+
+            hardware_node = {
+                "index": len(nodes),
+                "name": node.name,
+                "type": "Flatten",
+                "input": input_name,
+                "output": output_name,
+                "attributes": extract_attributes(node),
+            }
+
+            nodes.append(hardware_node)
+
+            continue
+
+        # -------------------------------------------------
+        # Conv / Gemm
+        # -------------------------------------------------
+
+        if node.op_type not in {
+            "Conv",
+            "Gemm",
+        }:
+            continue
+
+        if len(node.input) < 2:
+            continue
+
+        input_name = resolve_qdq_source(
+            node.input[0],
+            producers,
+        )
+
+        weight_name = resolve_qdq_source(
+            node.input[1],
+            producers,
+        )
+
+        bias_name = None
+
+        if (
+                len(node.input) >= 3
+                and node.input[2]
+        ):
+            bias_name = resolve_qdq_source(
+                node.input[2],
+                producers,
+            )
+
+        input_quant = make_quantization_description(
+            input_name,
+            quantization,
+        )
+
+        weight_quant = make_quantization_description(
+            weight_name,
+            quantization,
+        )
+
+        (
+            output_name,
+            activation,
+            output_quant_raw,
+        ) = resolve_layer_output(
+            node,
+            consumers,
+            quantization,
+        )
+
+        output_quant = make_quantization_description(
+            output_name,
+            quantization,
+        )
+
+        accumulator_scale = (
+                input_quant["scale"]
+                * weight_quant["scale"]
+        )
+
+        requantization_scale = (
+                accumulator_scale
+                / output_quant["scale"]
+        )
+
+        hardware_node = {
+            "index": len(nodes),
+            "name": node.name,
+
+            "type": (
+                "Linear"
+                if node.op_type == "Gemm"
+                else "Conv"
+            ),
+
+            "input": input_quant,
+
+            "weight": {
+                "name": weight_name,
+                **parameters[weight_name],
+            },
+
+            "bias": (
+                {
+                    "name": bias_name,
+                    **parameters[bias_name],
+                }
+                if (
+                        bias_name is not None
+                        and bias_name in parameters
+                )
+                else None
+            ),
+
+            "accumulator": {
+                "type": "int32",
+                "bits": 32,
+                "signed": True,
+                "scale": accumulator_scale,
+            },
+
+            "activation": activation,
+
+            "requantization": {
+                "scale": requantization_scale,
+            },
+
+            "output": output_quant,
+
+            "attributes": extract_attributes(node),
+        }
+
+        nodes.append(hardware_node)
+
+    return nodes
 
 def export_bias(bias_name, input_scale, weight_scale, initializers, output_dir):
     if bias_name not in initializers:
@@ -192,6 +551,59 @@ def export_bias(bias_name, input_scale, weight_scale, initializers, output_dir):
         "scale": bias_scale,
         "zero_point": 0,
     }
+
+def export_biases(model, initializers, quantization, output_dir, parameters):
+    producers = get_producer_map(model)
+
+    for node in model.graph.node:
+        if node.op_type not in {
+            "Conv",
+            "Gemm",
+        }:
+            continue
+
+        if len(node.input) < 3:
+            continue
+
+        if not node.input[2]:
+            continue
+
+        input_name = resolve_qdq_source(
+            node.input[0],
+            producers,
+        )
+
+        weight_name = resolve_qdq_source(
+            node.input[1],
+            producers,
+        )
+
+        bias_name = resolve_qdq_source(
+            node.input[2],
+            producers,
+        )
+
+        if input_name not in quantization:
+            continue
+
+        if weight_name not in quantization:
+            continue
+
+        bias = export_bias(
+            bias_name,
+            quantization[input_name]["scale"],
+            quantization[weight_name]["scale"],
+            initializers,
+            output_dir,
+        )
+
+        if bias is not None:
+            parameters[bias_name] = bias
+
+            print(
+                f"Exported quantized bias: "
+                f"{bias_name} -> {bias['file']}"
+            )
 
 def export_parameters(model, output_dir):
     initializers = get_initializer_map(model)
@@ -289,105 +701,18 @@ def export_parameters(model, output_dir):
 
     return parameters
 
-def extract_nodes(model):
-    nodes = []
+def export_operators(nodes, output_dir):
+    operators = set()
 
-    for index, node in enumerate(model.graph.node):
-        nodes.append(
-            {
-                "index": index,
-                "name": node.name or f"node_{index}",
-                "type": node.op_type,
-                "inputs": list(node.input),
-                "outputs": list(node.output),
-                "attributes": extract_attributes(node),
-            }
-        )
+    for node in nodes:
+        operators.add(node["type"])
 
-    return nodes
+        activation = node.get("activation")
 
-def extract_inputs(model):
-    initializer_names = {
-        initializer.name
-        for initializer in model.graph.initializer
-    }
+        if activation is not None:
+            operators.add(activation.capitalize())
 
-    inputs = []
-
-    for value in model.graph.input:
-        # Parameters can appear as graph inputs in some ONNX models.
-        if value.name in initializer_names:
-            continue
-
-        inputs.append(
-            {
-                "name": value.name,
-                "shape": get_shape(value),
-                "type": get_dtype(value),
-            }
-        )
-
-    return inputs
-
-def extract_outputs(model):
-    outputs = []
-
-    for value in model.graph.output:
-        outputs.append(
-            {
-                "name": value.name,
-                "shape": get_shape(value),
-                "type": get_dtype(value),
-            }
-        )
-
-    return outputs
-
-def extract_quantization(model):
-    initializers = get_initializer_map(model)
-    identities = get_identity_map(model)
-
-    quantization = {}
-
-    for node in model.graph.node:
-        if node.op_type != "QuantizeLinear":
-            continue
-
-        if len(node.input) < 3:
-            continue
-
-        data_name = node.input[0]
-        scale_name = node.input[1]
-        zero_point_name = node.input[2]
-
-        scale_array = resolve_initializer(
-            scale_name,
-            initializers,
-            identities,
-        )
-
-        zero_point_array = resolve_initializer(
-            zero_point_name,
-            initializers,
-            identities,
-        )
-
-        if scale_array is None or zero_point_array is None:
-            continue
-
-        quantization[data_name] = {
-            "scale": scalar_value(scale_array),
-            "zero_point": scalar_value(zero_point_array),
-            "type": str(zero_point_array.dtype),
-        }
-
-    return quantization
-
-def export_operators(model, output_dir):
-    operators = sorted({
-        node.op_type
-        for node in model.graph.node
-    })
+    operators = sorted(operators)
 
     output_path = output_dir / "operators.txt"
 
@@ -396,6 +721,29 @@ def export_operators(model, output_dir):
             file.write(f"{operator}\n")
 
     print(f"Exported operators: {output_path}")
+
+def make_quantization_description(tensor_name, quantization):
+    if tensor_name not in quantization:
+        raise KeyError(
+            f"No quantization information for "
+            f"tensor '{tensor_name}'"
+        )
+
+    q = quantization[tensor_name]
+
+    dtype = np.dtype(q["type"])
+
+    return {
+        "tensor": tensor_name,
+        "type": q["type"],
+        "bits": dtype.itemsize * 8,
+        "signed": np.issubdtype(
+            dtype,
+            np.signedinteger,
+        ),
+        "scale": q["scale"],
+        "zero_point": q["zero_point"],
+    }
 
 def main():
     args = parse_args()
@@ -422,10 +770,11 @@ def main():
         exist_ok=True,
     )
 
-    # Export used operators.
-    export_operators(
-        model,
-        output_dir,
+    # Extract quantization metadata.
+    initializers = get_initializer_map(model)
+
+    quantization = extract_quantization(
+        model
     )
 
     # Export INT8 weights.
@@ -434,33 +783,27 @@ def main():
         output_dir,
     )
 
-    # Extract quantization information once.
-    initializers = get_initializer_map(model)
-    quantization = extract_quantization(model)
-
-    # Export Conv bias as INT32.
-    conv_bias = export_bias(
-        "conv.bias",
-        quantization["input"]["scale"],
-        quantization["conv.weight"]["scale"],
+    # Export INT32 biases.
+    export_biases(
+        model,
         initializers,
+        quantization,
         output_dir,
+        parameters,
     )
 
-    if conv_bias is not None:
-        parameters["conv.bias"] = conv_bias
-
-    # Export fully-connected bias as INT32.
-    fc_bias = export_bias(
-        "fc.bias",
-        quantization["/Flatten_output_0"]["scale"],
-        quantization["fc.weight"]["scale"],
-        initializers,
-        output_dir,
+    # Convert ONNX graph into hardware graph.
+    hardware_nodes = extract_hardware_nodes(
+        model,
+        quantization,
+        parameters,
     )
 
-    if fc_bias is not None:
-        parameters["fc.bias"] = fc_bias
+    # Export only hardware operators.
+    export_operators(
+        hardware_nodes,
+        output_dir,
+    )
 
     description = {
         "name": args.model,
@@ -473,7 +816,8 @@ def main():
 
         "inputs": extract_inputs(model),
         "outputs": extract_outputs(model),
-        "nodes": extract_nodes(model),
+
+        "nodes": hardware_nodes,
 
         "quantization": quantization,
 

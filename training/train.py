@@ -46,6 +46,7 @@ def parse_args():
 
     return parser.parse_args()
 
+
 def get_device(qat=False):
     if qat:
         return torch.device("cpu")
@@ -58,24 +59,6 @@ def get_device(qat=False):
 
     return torch.device("cpu")
 
-def prepare_qat(model, example_input):
-    torch.backends.quantized.engine = "qnnpack"
-
-    model.train()
-
-    qconfig_mapping = (
-        QConfigMapping()
-        .set_global(get_qat_qconfig())
-    )
-
-    backend_config = get_qnnpack_backend_config()
-
-    return prepare_qat_fx(
-        model,
-        qconfig_mapping,
-        (example_input.cpu(),),
-        backend_config=backend_config,
-    )
 
 def get_qat_qconfig():
     activation = FakeQuantize.with_args(
@@ -103,7 +86,73 @@ def get_qat_qconfig():
         weight=weight,
     )
 
-def train(model, loader, device, epochs, learning_rate):
+
+def prepare_qat(model, example_input):
+    torch.backends.quantized.engine = "qnnpack"
+
+    model.train()
+
+    qconfig_mapping = (
+        QConfigMapping()
+        .set_global(get_qat_qconfig())
+    )
+
+    backend_config = get_qnnpack_backend_config()
+
+    return prepare_qat_fx(
+        model,
+        qconfig_mapping,
+        (example_input.cpu(),),
+        backend_config=backend_config,
+    )
+
+
+def get_criterion(task):
+    if task == "classification":
+        return nn.CrossEntropyLoss()
+
+    if task == "denoising":
+        return nn.MSELoss()
+
+    raise ValueError(
+        f"Unsupported task '{task}'"
+    )
+
+
+def prepare_batch(task, inputs, labels, device):
+    inputs = inputs.to(device)
+
+    if task == "classification":
+        targets = labels.to(device)
+
+        return inputs, targets
+
+    if task == "denoising":
+        targets = inputs
+
+        noise = torch.randn_like(inputs) * 0.25
+
+        noisy_inputs = torch.clamp(
+            inputs + noise,
+            0.0,
+            1.0,
+            )
+
+        return noisy_inputs, targets
+
+    raise ValueError(
+        f"Unsupported task '{task}'"
+    )
+
+
+def train(
+        model,
+        loader,
+        device,
+        epochs,
+        learning_rate,
+        task,
+):
     model.to(device)
     model.train()
 
@@ -112,19 +161,27 @@ def train(model, loader, device, epochs, learning_rate):
         lr=learning_rate,
     )
 
-    criterion = nn.CrossEntropyLoss()
+    criterion = get_criterion(task)
 
     for epoch in range(epochs):
         total_loss = 0.0
 
         for inputs, labels in loader:
-            inputs = inputs.to(device)
-            labels = labels.to(device)
+            inputs, targets = prepare_batch(
+                task,
+                inputs,
+                labels,
+                device,
+            )
 
             optimizer.zero_grad()
 
             outputs = model(inputs)
-            loss = criterion(outputs, labels)
+
+            loss = criterion(
+                outputs,
+                targets,
+            )
 
             loss.backward()
             optimizer.step()
@@ -137,6 +194,7 @@ def train(model, loader, device, epochs, learning_rate):
             f"Epoch {epoch + 1}/{epochs} "
             f"loss={average_loss:.4f}"
         )
+
 
 def export_onnx(model, example_input, path, qat=False):
     model = model.cpu()
@@ -163,6 +221,7 @@ def export_onnx(model, example_input, path, qat=False):
 
         external_data=False,
     )
+
 
 def main():
     args = parse_args()
@@ -192,8 +251,18 @@ def main():
 
     model = get_model(args.model)
 
+    if not hasattr(model, "task"):
+        raise ValueError(
+            f"Model '{args.model}' does not define a task"
+        )
+
+    task = model.task
+
+    print(f"Task:    {task}")
+
     if args.qat:
         print("Preparing model for QAT")
+
         model = prepare_qat(
             model,
             example_input,
@@ -205,6 +274,7 @@ def main():
         device,
         args.epochs,
         args.learning_rate,
+        task,
     )
 
     if args.qat:
@@ -228,6 +298,7 @@ def main():
 
     print(f"Saved weights: {weights_path}")
     print(f"Saved ONNX:    {onnx_path}")
+
 
 if __name__ == "__main__":
     main()
