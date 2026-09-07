@@ -23,3 +23,8 @@ URL: [Paper](https://ieeexplore.ieee.org/document/10070324)
 URL: [AutoAI2C](https://ieeexplore.ieee.org/document/10508183)
 
 AutoAI2C is an automated DNN accelerator-generation framework targeting FPGA and ASIC implementation. It represents accelerator designs as object-oriented directed graphs containing configurable computation, memory and datapath IPs and uses this representation to jointly explore accelerator architecture, numerical precision, memory hierarchy, dataflow and model-to-hardware mapping. Its Chip Predictor estimates energy, latency and resource consumption using both analytical models and fine-grained runtime simulation, while its Chip Builder applies two-stage design-space exploration and evolutionary search to select and optimize accelerator candidates. For FPGA targets, the framework generates HLS source, weight binaries, deployment software and a bitstream through Vivado; for ASIC targets, it generates synthesizable RTL, testbenches, weight binaries and memory specifications. On a 200 MHz ZC706 FPGA, AutoAI2C reports 30.79 FPS for VGG16 and 375.17 FPS for AlexNet, representing up to 2.12× higher throughput than the compared FPGA designs. The framework emphasizes automatic architecture optimization rather than direct, readable neural-network-to-HDL translation, making it an important but architecturally broader related work for a modular hardware-generation toolchain.
+
+# Chisel4ml
+URL: [Chisel4ml](https://www.mdpi.com/2079-9292/14/5/849)
+
+Generates highly parallel, direct-logic implementations of deeply quantized neural networks. Python frontend with Scala/Chisel backend. Supports arbitrary quantization widths and several quantization granularities.
