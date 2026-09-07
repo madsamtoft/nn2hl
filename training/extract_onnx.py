@@ -1,6 +1,7 @@
 import argparse
 import json
 import re
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -10,6 +11,7 @@ from onnx import helper, numpy_helper
 
 ROOT = Path(__file__).resolve().parent.parent
 ARTIFACT_DIR = ROOT / "artifacts"
+TEST_MODEL_DIR = ROOT / "src" / "test" / "resources" / "models"
 
 def parse_args():
     parser = argparse.ArgumentParser(
@@ -28,7 +30,40 @@ def parse_args():
         help="Signed parameter bit width",
     )
 
+    parser.add_argument(
+        "--skip-test-resources",
+        action="store_true",
+        help="Do not copy the exported model and parameters into test resources",
+    )
+
     return parser.parse_args()
+
+def copy_test_resources(output_dir, description):
+    """Copy the model and its referenced parameters into a model-specific test folder."""
+    destination = TEST_MODEL_DIR / output_dir.name
+    filenames = {"model.json"}
+    filenames.update(
+        parameter["file"]
+        for parameter in description["parameters"].values()
+    )
+    for node in description["nodes"]:
+        for key in ("weight", "bias"):
+            if node.get(key):
+                filenames.add(node[key]["file"])
+
+    # Check all references before updating any test resources.
+    for filename in filenames:
+        if Path(filename).is_absolute() or ".." in Path(filename).parts:
+            raise ValueError(f"Parameter path must be relative to the model: {filename}")
+        if not (output_dir / filename).is_file():
+            raise FileNotFoundError(f"Exported file not found: {output_dir / filename}")
+
+    for filename in sorted(filenames - {"model.json"}) + ["model.json"]:
+        target = destination / filename
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(output_dir / filename, target)
+
+    print(f"Copied {len(filenames)} model files to test resources: {destination}")
 
 def sanitize_name(name):
     """
@@ -834,6 +869,9 @@ def main():
         )
 
     print(f"Exported model description: {json_path}")
+
+    if not args.skip_test_resources:
+        copy_test_resources(output_dir, description)
 
 if __name__ == "__main__":
     main()
