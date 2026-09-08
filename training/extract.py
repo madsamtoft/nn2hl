@@ -3,7 +3,7 @@ import argparse
 import json
 from pathlib import Path
 
-from extraction.extract import extract_paths
+from .extraction.extract import extract_paths
 
 ARTIFACT_DIR = Path(__file__).resolve().parent.parent / "artifacts"
 
@@ -13,7 +13,7 @@ def resolve_exports(model, artifact_dir=ARTIFACT_DIR):
     if not manifest_path.is_file():
         raise FileNotFoundError(
             f"Export manifest not found: {manifest_path}. Rerun training to create it, "
-            "or use python -m extraction.extract with explicit ONNX paths."
+            "or use python -m training.extraction.extract with explicit ONNX paths."
         )
     manifest = json.loads(manifest_path.read_text())
     if manifest.get("model") != model or not isinstance(manifest.get("qat"), bool) or not manifest.get("exports"):

@@ -8,7 +8,7 @@ from unittest.mock import patch
 import numpy as np
 import onnx
 from onnx import helper, numpy_helper, TensorProto
-from extraction import extract
+from training.extraction import extract
 
 
 def fixture(operation='Tanh'):
