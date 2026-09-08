@@ -14,7 +14,7 @@ from onnxruntime.quantization import (
 
 from torch.utils.data import DataLoader
 
-from datasets import get_dataset
+from .datasets import get_dataset
 
 
 ROOT = Path(__file__).resolve().parent.parent

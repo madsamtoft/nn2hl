@@ -20,31 +20,8 @@ def get_mnist(data_dir):
 
     return dataset, example_input
 
-def get_gan_dataset(data_dir):
-    dataset = datasets.MNIST(
-        root=data_dir,
-        train=True,
-        download=True,
-        transform=transforms.Compose([
-        transforms.ToTensor(),
-        transforms.Normalize((0.5,), (0.5,)),
-]),
-    )
-
-    example_input = torch.zeros(
-        1, #batch size
-        1,  #channels
-        28, #height
-        28, #width
-        dtype=torch.float32,
-    )
-
-    return dataset, example_input
-    
-
 DATASETS = {
     "mnist": get_mnist,
-    "gan": get_gan_dataset,
 }
 
 

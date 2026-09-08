@@ -1,6 +1,6 @@
 # Used Models
 
-This guide covers the three networks in [training/models.py](training/models.py):
+This guide covers the standard networks in [training/models/](training/models/):
 
 | CLI name | Class | Task | Output per image |
 | --- | --- | --- | --- |
@@ -148,9 +148,9 @@ On Windows, activate with `.venv\Scripts\activate` in Command Prompt or `.venv\S
 Train any of the models with INT8 quantization-aware training (QAT):
 
 ```bash
-python training/train.py --model mlp --dataset mnist --qat
-python training/train.py --model simple_mnist --dataset mnist --qat
-python training/train.py --model denoising_cnn --dataset mnist --qat
+python -m training.train --model mlp --dataset mnist --qat
+python -m training.train --model simple_mnist --dataset mnist --qat
+python -m training.train --model denoising_cnn --dataset mnist --qat
 ```
 
 Override defaults with `--batch-size`, `--epochs`, and `--learning-rate`. QAT runs on CPU. Omitting `--qat` trains in floating point and selects MPS, CUDA, or CPU in that priority order, according to availability.
@@ -165,8 +165,8 @@ The `.pt` files contain `state_dict()` values, not standalone model objects. Exp
 After QAT training, for example:
 
 ```bash
-python training/inspect_onnx.py simple_mnist_int8
-python training/extract_onnx.py simple_mnist_int8
+python -m training.inspect_onnx simple_mnist_int8
+python -m extraction.extract artifacts/simple_mnist_int8.onnx
 ```
 
 Substitute `mlp_int8` or `denoising_cnn_int8` for the other models. Both tools accept names without `.onnx`. Inspection checks ONNX validity and displays shapes, operators, and parameters. Extraction writes `model.json`, parameter `.hex` files, and `operators.txt` under `artifacts/<model>_int8/`. It also copies JSON and referenced parameter files into `src/test/resources/models/<model>_int8/` by default; add `--skip-test-resources` to disable copying.
@@ -194,7 +194,7 @@ $$
 
 QAT ONNX export represents quantization with QuantizeLinear/DequantizeLinear (QDQ) nodes. The `_int8` filename does not mean that all operations or external inputs are integer tensors. Inspect the graph to confirm its operators and quantization coverage.
 
-[training/extract_onnx.py](training/extract_onnx.py) uses input and weight scales $s_x,s_w$ to quantize bias and describe accumulation:
+[extraction/extract.py](extraction/extract.py) uses input and weight scales $s_x,s_w$ to quantize bias and describe accumulation:
 
 $$
 s_{\mathrm{acc}}=s_xs_w,\qquad b_q=\operatorname{round}\left(\frac{b}{s_xs_w}\right),\qquad
@@ -209,15 +209,15 @@ $$
 
 For fused ReLU, clamp the real output at zero before quantizing, equivalently enforcing a lower bound of $z_y$ on the quantized result. Parameter extraction uses NumPy rounding and writes two's-complement hexadecimal values, one per line.
 
-Hardware graph extraction handles ONNX `Conv`, `Gemm` (mapped to `Linear`), and `Flatten`, and can fuse a directly following ReLU when the layer output has a single consumer. Arbitrary operators are not automatically supported; unsupported nodes may be omitted, so compare extracted nodes with the inspected ONNX graph. The current [Chisel Top](src/main/scala/Top.scala) is a placeholder. Exported JSON and parameters do not establish end-to-end hardware execution, numerical equivalence, or FPGA resource usage.
+Hardware graph extraction handles ONNX `Conv`, `Gemm` (mapped to `Linear`), and `Flatten`, and can fuse a directly following ReLU when the layer output has a single consumer. It also preserves LeakyRelu, Sigmoid, Tanh, and static Reshape. Unsupported computation nodes are rejected before output is published. The current [Chisel Top](src/main/scala/Top.scala) is a placeholder. Exported JSON and parameters do not establish end-to-end hardware execution, numerical equivalence, or FPGA resource usage.
 
 ## Add a neural network
 
-1. Add an `nn.Module` subclass in [training/models.py](training/models.py). Its constructor must work without arguments because `get_model(name)` calls the registered class with `()`. Define layers in `__init__` and tensor operations in `forward(self, x)`.
-2. Set `task = "classification"` for class logits or `task = "denoising"` for reconstructed images. A new task also requires changes to `get_criterion` and `prepare_batch` in `training/train.py`.
+1. Add an `nn.Module` subclass in [training/models/](training/models/). Its constructor must work without arguments because `get_model(name)` calls the registered class with `()`. Define layers in `__init__` and tensor operations in `forward(self, x)`.
+2. Set `task = "classification"` for class logits or `task = "denoising"` for reconstructed images. A new task implements the network-record and training interface in `training/tasks/` and is registered in `training/tasks/__init__.py`.
 3. Match the dataset input shape. For MNIST classification, return `[N, 10]` logits; for existing denoising preparation, return the same shape as the clean input. Check that `example_input` passes through the model.
-4. Add a unique entry to `MODELS`, such as `"my_mlp": MyMLP`, preserving existing entries. Store the class, not an instance.
-5. Train with `python training/train.py --model my_mlp --dataset mnist --qat`, then inspect and extract `my_mlp_int8`. Use supported layer patterns for hardware extraction and check their exported representation; training support alone does not imply hardware support.
+4. Add a unique entry to `MODELS` in `training/models/__init__.py`, such as `"my_mlp": MyMLP`, preserving existing entries. Store the class, not an instance.
+5. Train with `python -m training.train --model my_mlp --dataset mnist --qat`, then inspect and extract `my_mlp_int8`. Use supported layer patterns for hardware extraction and check their exported representation; training support alone does not imply hardware support.
 
 This minimal extension example illustrates the interface; it is not another built-in model:
 
@@ -264,4 +264,4 @@ def get_my_images(data_dir):
 # "my_images": get_my_images,
 ```
 
-Then run `python training/train.py --model mlp --dataset my_images --qat`. Use a non-empty dataset with consistent shapes and check one batch's inputs, targets, and outputs before full training. Separate validation/test evaluation requires additional code; dataset registration does not add evaluation automatically.
+Then run `python -m training.train --model mlp --dataset my_images --qat`. Use a non-empty dataset with consistent shapes and check one batch's inputs, targets, and outputs before full training. Separate validation/test evaluation requires additional code; dataset registration does not add evaluation automatically.

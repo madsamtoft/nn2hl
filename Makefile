@@ -11,7 +11,7 @@ else
 
     ifeq ($(UNAME_S),Darwin)
         PLATFORM := mac
-        PYTHON   ?= .venv/bin/python
+        PYTHON   ?= python3
     else
         PLATFORM := linux
         PYTHON   ?= .venv/bin/python
@@ -35,6 +35,8 @@ ARTIFACTS := artifacts
 
 FP32_ONNX := $(ARTIFACTS)/$(MODEL).onnx
 INT8_ONNX := $(ARTIFACTS)/$(MODEL)_int8.onnx
+ONNX_FILES ?=
+
 
 # ============================================================================
 # FPGA Board
@@ -55,7 +57,7 @@ all: train quantize extract
 endif
 
 train:
-	$(PYTHON) training/train.py \
+	$(PYTHON) -m training.train \
 		--model $(MODEL) \
 		--dataset $(DATASET) \
 		--batch-size $(BATCH_SIZE) \
@@ -64,15 +66,15 @@ train:
 		$(if $(filter 1,$(QAT)),--qat,)
 
 quantize:
-	$(PYTHON) training/quantize_onnx.py \
+	$(PYTHON) -m training.quantize_onnx \
 		--model $(MODEL) \
 		--dataset $(DATASET)
 
 extract:
-	$(PYTHON) training/extract_onnx.py $(MODEL)_int8
+	$(PYTHON) $(if $(strip $(ONNX_FILES)),-m extraction.extract $(ONNX_FILES),-m training.extract --model $(MODEL))
 
 inspect:
-	$(PYTHON) training/inspect_onnx.py $(MODEL)_int8
+	$(PYTHON) -m training.inspect_onnx $(MODEL)_int8
 
 ensure-dependencies:
 	$(PYTHON) -m pip install -r training/requirements.txt
