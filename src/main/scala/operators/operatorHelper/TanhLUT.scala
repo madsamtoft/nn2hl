@@ -1,4 +1,4 @@
-package operators.helper
+package operators.operatorHelper
 
 object TanhLUT {
 

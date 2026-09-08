@@ -1,7 +1,8 @@
 package operators
 
 import chisel3._
-import operators.helper._
+import topHelper.DataTypes._
+import operatorHelper.TanhLUT
 
 /** Applies a quantized hyperbolic tangent activation element-wise using a lookup table.
  *
@@ -9,6 +10,7 @@ import operators.helper._
  *   input:  [element]
  *   output: [element]
  *
+ * Input and output values use the globally defined activation bit width.
  * The lookup table is generated at elaboration time from the input and output
  * quantization parameters. Each possible signed input value maps to a quantized
  * approximation of tanh using:
@@ -17,40 +19,38 @@ import operators.helper._
  *   realOutput = tanh(realInput)
  *   output     = round(realOutput / outputScale) + outputZeroPoint
  *
- * The resulting output is clamped to the range representable by outputBitWidth.
- * The implementation is fully combinational, with one lookup performed for each
- * input element.
+ * The resulting output is clamped to the range representable by the activation
+ * bit width. The implementation is fully combinational, with one lookup
+ * performed for each input element.
  */
 class Tanh(
             numElements: Int,
-            inputBitWidth: Int,
-            outputBitWidth: Int,
             inputScale: Double,
             outputScale: Double,
             inputZeroPoint: Int = 0,
             outputZeroPoint: Int = 0
           ) extends Module {
+
   require(numElements > 0)
-  require(inputBitWidth > 0 && outputBitWidth > 0)
 
   val io = IO(new Bundle {
-    val in = Input(Vec(numElements, SInt(inputBitWidth.W)))
-    val out = Output(Vec(numElements, SInt(outputBitWidth.W)))
+    val in = Input(Vec(numElements, SInt(activationBitWidth.W)))
+    val out = Output(Vec(numElements, SInt(activationBitWidth.W)))
   })
 
   val table = TanhLUT.generate(
-    inputBitWidth,
-    outputBitWidth,
+    activationBitWidth,
+    activationBitWidth,
     inputScale,
     outputScale,
     inputZeroPoint,
     outputZeroPoint
   )
 
-  val lut = VecInit(table.map(_.S(outputBitWidth.W)))
+  val lut = VecInit(table.map(_.S(activationBitWidth.W)))
 
   for (i <- 0 until numElements) {
-    val index = io.in(i).asUInt ^ (1 << (inputBitWidth - 1)).U
+    val index = io.in(i).asUInt ^ (1 << (activationBitWidth - 1)).U
     io.out(i) := lut(index)
   }
 }
