@@ -166,7 +166,7 @@ After QAT training, for example:
 
 ```bash
 python -m training.inspect_onnx simple_mnist_int8
-python -m extraction.extract artifacts/simple_mnist_int8.onnx
+python -m training.extraction.extract artifacts/simple_mnist_int8.onnx
 ```
 
 Substitute `mlp_int8` or `denoising_cnn_int8` for the other models. Both tools accept names without `.onnx`. Inspection checks ONNX validity and displays shapes, operators, and parameters. Extraction writes `model.json`, parameter `.hex` files, and `operators.txt` under `artifacts/<model>_int8/`. It also copies JSON and referenced parameter files into `src/test/resources/models/<model>_int8/` by default; add `--skip-test-resources` to disable copying.
@@ -194,7 +194,7 @@ $$
 
 QAT ONNX export represents quantization with QuantizeLinear/DequantizeLinear (QDQ) nodes. The `_int8` filename does not mean that all operations or external inputs are integer tensors. Inspect the graph to confirm its operators and quantization coverage.
 
-[extraction/extract.py](extraction/extract.py) uses input and weight scales $s_x,s_w$ to quantize bias and describe accumulation:
+[training/extraction/extract.py](training/extraction/extract.py) uses input and weight scales $s_x,s_w$ to quantize bias and describe accumulation:
 
 $$
 s_{\mathrm{acc}}=s_xs_w,\qquad b_q=\operatorname{round}\left(\frac{b}{s_xs_w}\right),\qquad
