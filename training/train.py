@@ -46,7 +46,6 @@ def parse_args():
 
     return parser.parse_args()
 
-
 def get_device(qat=False):
     if qat:
         return torch.device("cpu")
@@ -58,7 +57,6 @@ def get_device(qat=False):
         return torch.device("cuda")
 
     return torch.device("cpu")
-
 
 def get_qat_qconfig():
     activation = FakeQuantize.with_args(
@@ -86,7 +84,6 @@ def get_qat_qconfig():
         weight=weight,
     )
 
-
 def prepare_qat(model, example_input):
     torch.backends.quantized.engine = "qnnpack"
 
@@ -106,7 +103,6 @@ def prepare_qat(model, example_input):
         backend_config=backend_config,
     )
 
-
 def get_criterion(task):
     if task == "classification":
         return nn.CrossEntropyLoss()
@@ -117,7 +113,6 @@ def get_criterion(task):
     raise ValueError(
         f"Unsupported task '{task}'"
     )
-
 
 def prepare_batch(task, inputs, labels, device):
     inputs = inputs.to(device)
@@ -144,15 +139,7 @@ def prepare_batch(task, inputs, labels, device):
         f"Unsupported task '{task}'"
     )
 
-
-def train(
-        model,
-        loader,
-        device,
-        epochs,
-        learning_rate,
-        task,
-):
+def train(model, loader, device, epochs, learning_rate,task):
     model.to(device)
     model.train()
 

@@ -1,5 +1,8 @@
 scalaVersion := "2.13.10"
 
+Test / fork := true
+Test / javaOptions += "-Xmx4G"
+
 scalacOptions ++= Seq(
   "-feature",
   "-language:reflectiveCalls",

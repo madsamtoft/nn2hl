@@ -1,7 +1,9 @@
 # High
-
+ - Victor set Gann NN up
 # Medium
 - Create project plan and present it to Luca at a meeting, maybe 7/8 (week 2 monday)
-
+- Implement Randomized testing
 # Low
-
+- Code Coverage
+- Evaluate NN in pytorch, onnx and hardware
+- 

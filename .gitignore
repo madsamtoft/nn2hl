@@ -83,3 +83,4 @@ build/
 
 ### Scala ###
 .bsp/
+/src/test/resources/models/

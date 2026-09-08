@@ -1,4 +1,28 @@
-PYTHON ?= python3
+# ============================================================================
+# Platform
+# ============================================================================
+
+ifeq ($(OS),Windows_NT)
+    PLATFORM := windows
+    PYTHON   ?= .venv/Scripts/python.exe
+    RM       := powershell -Command "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue"
+else
+    UNAME_S := $(shell uname -s)
+
+    ifeq ($(UNAME_S),Darwin)
+        PLATFORM := mac
+        PYTHON   ?= .venv/bin/python
+    else
+        PLATFORM := linux
+        PYTHON   ?= .venv/bin/python
+    endif
+
+    RM := rm -rf
+endif
+
+# ============================================================================
+# Configuration
+# ============================================================================
 
 MODEL 	      ?= simple_mnist
 DATASET       ?= mnist
@@ -11,6 +35,16 @@ ARTIFACTS := artifacts
 
 FP32_ONNX := $(ARTIFACTS)/$(MODEL).onnx
 INT8_ONNX := $(ARTIFACTS)/$(MODEL)_int8.onnx
+
+# ============================================================================
+# FPGA Board
+# ============================================================================
+
+PART := xc7a200tfbv484-1
+
+# ============================================================================
+# Targets
+# ============================================================================
 
 .PHONY: all train quantize inspect ensure-dependencies clean clean-all
 
