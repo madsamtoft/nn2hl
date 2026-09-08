@@ -8,7 +8,6 @@
 Vivado Specifcation for FPGA: 
 Family: Artix 7, Package: fbv484, 
 
-#### Mads
 The technical work will focus on developing a modular toolchain 
 for generating synthesizable hardware descriptions from trained convolutional neural network models. 
 The initial implementation will target relatively small networks for applications such as 
@@ -20,10 +19,7 @@ operations to reduce hardware complexity and resource usage. The generated desig
 verified through simulation and evaluated in terms of functional correctness, 
 resource utilization and inference performance on an FPGA.
 
-## Reference Neural Networks
-- Tiny MLP - initial small test network for hardware implementation
-- Simple MNIST CNN
-- 
+
 
 ## Environment
 #### Python
@@ -62,3 +58,6 @@ Can also choose (INT8 PTQ, INT4 PTQ)
 ONNX is useful for creating the graph representation of a Neural Network
 
 Use QNNPACK as quantization engine as it resembles the desired chisel format
+
+## Hardware generator
+The current hardware generator supports signed INT8 activations and weights with INT32 bias and accumulation.
