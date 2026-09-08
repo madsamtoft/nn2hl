@@ -76,6 +76,9 @@ extract:
 inspect:
 	$(PYTHON) -m training.inspect_onnx $(MODEL)_int8
 
+coverage:
+	sbt coverageTest && open target/scala-2.13/jacoco/report/html/index.html
+
 ensure-dependencies:
 	$(PYTHON) -m pip install -r training/requirements.txt
 

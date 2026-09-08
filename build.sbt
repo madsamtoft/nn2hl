@@ -18,5 +18,11 @@ libraryDependencies += "edu.berkeley.cs" % "ip-contributions" % "0.5.4"
 libraryDependencies += "net.fornwall" % "jelf" % "0.9.0"
 libraryDependencies += "com.fazecast" % "jSerialComm" % "[2.0.0,3.0.0)"
 
-// library name
+// Allow the selected scala-xml version despite the older ScalaTest dependency.
+libraryDependencySchemes += "org.scala-lang.modules" %% "scala-xml" % VersionScheme.Always
+
+// Library name
 name := "nn2hl"
+
+// Run tests with coverage and generate the HTML report
+addCommandAlias("coverageTest", ";clean;jacoco")
