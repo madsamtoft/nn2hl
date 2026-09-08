@@ -84,3 +84,4 @@ build/
 ### Scala ###
 .bsp/
 /src/test/resources/models/
+/test_run_dir/
