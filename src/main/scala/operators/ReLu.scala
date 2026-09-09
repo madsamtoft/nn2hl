@@ -6,6 +6,8 @@ import chisel3._
   * Vector size and bit width are set when generating hardware.
   * Uses combinational logic with no registers or added clock cycles.
   */
+
+//features: number of inputs
 class ReLu(features: Int, bitWidth: Int) extends Module {
   require(features > 0 && bitWidth > 0)
 
