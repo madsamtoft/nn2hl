@@ -2,27 +2,46 @@ package operators
 
 import chisel3._
 import chiseltest._
+import topHelper.DataTypes._
+import testHelper.RandomTestUtils._
 import org.scalatest.flatspec.AnyFlatSpec
 
 class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
 
   behavior of "Conv"
 
+  val repetitions = 10
+  val randomConfigurations = 6
+
   // channels, output channels, height, width, kernel, stride, padding
-  val configurations = Seq(
+  val fixedConfigurations = Seq(
     (1, 1, 3, 4, 2, 1, 0),
     (2, 2, 3, 4, 3, 1, 1),
     (1, 2, 4, 5, 2, 2, 0),
     (1, 1, 1, 1, 1, 1, 0)
   )
 
-  for (
-    (channels, outputs, height, width, kernel, stride, padding) <- configurations
-  ) {
+  val configurations =
+    fixedConfigurations ++ Seq.tabulate(randomConfigurations) { _ =>
+      val channels = randomInt(1, 3)
+      val outputs = randomInt(1, 3)
+
+      val height = randomInt(1, 6)
+      val width = randomInt(1, 6)
+
+      val kernel = randomInt(1, math.min(height, width))
+      val stride = randomInt(1, kernel)
+      val padding = randomInt(0, kernel / 2)
+
+      (channels, outputs, height, width, kernel, stride, padding )
+    }
+
+  for (((channels, outputs, height, width, kernel, stride, padding), index) <- configurations.zipWithIndex) {
 
     it should
-      s"match a reference for ${channels}x${height}x$width, " +
-        s"kernel $kernel, stride $stride, padding $padding" in {
+      s"match reference for ${channels}x${height}x$width, " +
+        s"$outputs outputs, kernel $kernel, stride $stride, " +
+        s"padding $padding - test $index" in {
 
       test(
         new Conv(
@@ -31,14 +50,10 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
           height,
           width,
           kernel,
-          bitWidth = 4,
           stride = stride,
-          padding = padding,
-          biasWidth = 12
+          padding = padding
         )
       ) { dut =>
-
-        val random = new scala.util.Random(42)
 
         val outH =
           (height + 2 * padding - kernel) / stride + 1
@@ -46,34 +61,22 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
         val outW =
           (width + 2 * padding - kernel) / stride + 1
 
-        for (frame <- 0 until 4) {
-
-          def operand(): Int =
-            frame match {
-              case 0 => -8
-              case 1 => 7
-              case _ => random.nextInt(16) - 8
-            }
+        for (_ <- 0 until repetitions) {
 
           val values =
             Array.fill(channels, height, width)(
-              operand()
+              randomSigned(activationBitWidth)
             )
 
           val weights =
             Array.fill(outputs, channels, kernel, kernel)(
-              operand()
+              randomSigned(weightBitWidth)
             )
 
           val biases =
-            Array.tabulate(outputs) { o =>
-              if (frame == 0)
-                2047
-              else if (frame == 1)
-                -2048
-              else
-                o - 3
-            }
+            Array.fill(outputs)(
+              randomSigned(biasBitWidth)
+            )
 
           // Drive input tensor
           for {
@@ -81,29 +84,35 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
             y <- 0 until height
             x <- 0 until width
           } {
-            dut.io.in(c)(y)(x).poke(values(c)(y)(x).S)
+            dut.io.in(c)(y)(x).poke(
+              values(c)(y)(x).S
+            )
           }
 
           // Drive weights and biases
           for (o <- 0 until outputs) {
+
             dut.io.bias(o).poke(biases(o).S)
+
             for {
               c <- 0 until channels
               ky <- 0 until kernel
               kx <- 0 until kernel
             } {
-              dut.io.weights(o)(c)(ky)(kx).poke(weights(o)(c)(ky)(kx).S)
+              dut.io.weights(o)(c)(ky)(kx).poke(
+                weights(o)(c)(ky)(kx).S
+              )
             }
           }
 
-          // Check all output elements
+          // Check output tensor
           for {
             o <- 0 until outputs
             y <- 0 until outH
             x <- 0 until outW
           } {
 
-            var expected = BigInt(biases(o))
+            var expected = biases(o)
 
             for {
               c <- 0 until channels
@@ -112,7 +121,6 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
             } {
 
               val iy = y * stride + ky - padding
-
               val ix = x * stride + kx - padding
 
               if (
@@ -121,7 +129,9 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
                   ix >= 0 &&
                   ix < width
               ) {
-                expected += BigInt(values(c)(iy)(ix)) * BigInt(weights(o)(c)(ky)(kx))
+                expected +=
+                  values(c)(iy)(ix) *
+                    weights(o)(c)(ky)(kx)
               }
             }
 

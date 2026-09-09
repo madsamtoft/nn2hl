@@ -5,7 +5,7 @@
 ifeq ($(OS),Windows_NT)
     PLATFORM := windows
     PYTHON   ?= .venv/Scripts/python.exe
-    RM       := powershell -Command "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue"
+    RM       := powershell -NoProfile -Command "& { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -Exclude .gitkeep -Path $$args }"
 else
     UNAME_S := $(shell uname -s)
 
@@ -32,6 +32,10 @@ EPOCHS     	  ?= 5
 LEARNING_RATE ?= 1e-3
 
 ARTIFACTS := artifacts
+DATA_DIR ?= data
+TEST_MODELS_DIR ?= src/test/resources/models
+BUILD_DIRS ?= target project/target project/project/target
+TEST_RUN_DIR ?= test_run_dir
 
 FP32_ONNX := $(ARTIFACTS)/$(MODEL).onnx
 INT8_ONNX := $(ARTIFACTS)/$(MODEL)_int8.onnx
@@ -71,16 +75,20 @@ quantize:
 		--dataset $(DATASET)
 
 extract:
-	$(PYTHON) $(if $(strip $(ONNX_FILES)),-m extraction.extract $(ONNX_FILES),-m training.extract --model $(MODEL))
+	$(PYTHON) $(if $(strip $(ONNX_FILES)),-m training.extraction.extract $(ONNX_FILES),-m training.extract --model $(MODEL))
 
 inspect:
 	$(PYTHON) -m training.inspect_onnx $(MODEL)_int8
+
+coverage:
+	sbt coverageTest && open target/scala-2.13/scoverage-report/index.html
 
 ensure-dependencies:
 	$(PYTHON) -m pip install -r training/requirements.txt
 
 clean:
-	rm -rf artifacts/*
+	$(RM) "$(ARTIFACTS)"/*
+	$(RM) "$(TEST_MODELS_DIR)" "$(TEST_RUN_DIR)" $(foreach dir,$(BUILD_DIRS),"$(dir)")
 
 clean-all: clean
-	rm -rf data/*
+	$(RM) "$(DATA_DIR)"/*

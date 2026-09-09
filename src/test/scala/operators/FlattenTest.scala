@@ -2,44 +2,82 @@ package operators
 
 import chisel3._
 import chiseltest._
+import topHelper.DataTypes._
+import testHelper.RandomTestUtils._
 import org.scalatest.flatspec.AnyFlatSpec
 
 class FlattenTest extends AnyFlatSpec with ChiselScalatestTester {
+
   behavior of "Flatten"
 
-  it should "flatten in channel, row, column order and respond to input changes" in {
-    test(new Flatten(channels = 2, height = 2, width = 3, bitWidth = 8)) { dut =>
-      val frames = Seq(
-        Seq(
-          Seq(Seq(-128, -64, -1), Seq(0, 1, 2)),
-          Seq(Seq(3, 4, 5), Seq(63, 126, 127))
-        ),
-        Seq(
-          Seq(Seq(127, 126, 63), Seq(5, 4, 3)),
-          Seq(Seq(2, 1, 0), Seq(-1, -64, -128))
-        )
+  val repetitions = 10
+  val randomConfigurations = 6
+
+  // channels, height, width
+  val fixedConfigurations = Seq(
+    (2, 2, 3),
+    (1, 1, 1),
+    (1, 2, 4),
+    (3, 1, 2)
+  )
+
+  val configurations =
+    fixedConfigurations ++ Seq.tabulate(randomConfigurations) { _ =>
+      (
+        randomInt(1, 4),
+        randomInt(1, 6),
+        randomInt(1, 6)
       )
-
-      for (frame <- frames) {
-        for {
-          (channel, c) <- frame.zipWithIndex
-          (row, h) <- channel.zipWithIndex
-          (value, w) <- row.zipWithIndex
-        } dut.io.in(c)(h)(w).poke(value.S)
-
-        // No clock step: flattening is combinational wiring.
-        for ((value, index) <- frame.flatten.flatten.zipWithIndex) {
-          dut.io.out(index).expect(value.S)
-        }
-      }
     }
-  }
 
-  it should "support a single element and a different bit width" in {
-    test(new Flatten(channels = 1, height = 1, width = 1, bitWidth = 4)) { dut =>
-      for (value <- Seq(-8, -1, 0, 1, 7)) {
-        dut.io.in(0)(0)(0).poke(value.S)
-        dut.io.out(0).expect(value.S)
+  for (((channels, height, width), testIndex) <- configurations.zipWithIndex) {
+
+    it should
+      s"flatten ${channels}x${height}x$width in channel, row, column order - test $testIndex" in {
+
+      test(
+        new Flatten(channels, height, width)
+      ) { dut =>
+
+        val numElements = channels * height * width
+
+        for (_ <- 0 until repetitions) {
+
+          val values =
+            Array.fill(channels, height, width)(
+              randomSigned(activationBitWidth)
+            )
+
+          // Drive input tensor
+          for {
+            c <- 0 until channels
+            h <- 0 until height
+            w <- 0 until width
+          } {
+            dut.io.in(c)(h)(w).poke(
+              values(c)(h)(w).S
+            )
+          }
+
+          // Check flattened output
+          for {
+            c <- 0 until channels
+            h <- 0 until height
+            w <- 0 until width
+          } {
+
+            val index =
+              c * height * width +
+                h * width +
+                w
+
+            dut.io.out(index).expect(
+              values(c)(h)(w).S
+            )
+          }
+
+          assert(dut.io.out.length == numElements)
+        }
       }
     }
   }

@@ -10,7 +10,7 @@ import onnx
 from onnx import helper, numpy_helper
 
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 TEST_MODEL_DIR = ROOT / "src" / "test" / "resources" / "models"
 
 def parse_args():
