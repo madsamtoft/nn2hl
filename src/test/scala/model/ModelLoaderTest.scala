@@ -1,5 +1,7 @@
 package model
 
+import java.nio.file.{Files, Paths}
+import scala.sys.process._
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -7,7 +9,42 @@ class ModelLoaderTest extends AnyFlatSpec with Matchers {
 
   behavior of "ModelLoader"
 
+  private val modelName = "simple_mnist"
+
+  private def ensureModelExists(): Unit = {
+    val modelPath =
+      Paths.get("artifacts", modelName + "_int8", "model.json")
+
+    if (!Files.exists(modelPath)) {
+      println(s"Model artifacts not found at $modelPath")
+      println("Generating model artifacts...")
+
+      val exitCode =
+        Process(
+          Seq(
+            "make",
+            "all",
+            "MODEL=" + modelName,
+            "QAT=1"
+          )
+        ).!
+
+      require(
+        exitCode == 0,
+        s"Model generation failed with exit code $exitCode"
+      )
+
+      require(
+        Files.exists(modelPath),
+        s"Model generation completed, but $modelPath was not created"
+      )
+    }
+  }
+
   it should "load and print the imported model data" in {
+
+    ensureModelExists()
+
     val model = ModelLoader.load("simple_mnist_int8")
 
     // ========================================================================
