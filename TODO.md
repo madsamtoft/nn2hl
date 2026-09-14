@@ -3,6 +3,7 @@
 # Medium
 - Implement Randomized testing
 - Continiuous integration
+- Memory & Interface implementation
 # Low
 - Code Coverage
 - Evaluate NN in pytorch, onnx and hardware
