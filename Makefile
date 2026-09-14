@@ -3,18 +3,15 @@
 # ============================================================================
 
 ifeq ($(OS),Windows_NT)
-    PLATFORM := windows
-    PYTHON   ?= .venv/Scripts/python.exe
-    RM       := powershell -NoProfile -Command "& { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -Exclude .gitkeep -Path $$args }"
+    PYTHON ?= .venv/Scripts/python.exe
+    RM := powershell -NoProfile -Command "& { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -Exclude .gitkeep -Path $$args }"
 else
     UNAME_S := $(shell uname -s)
 
     ifeq ($(UNAME_S),Darwin)
-        PLATFORM := mac
-        PYTHON   ?= python3
+        PYTHON ?= python3
     else
-        PLATFORM := linux
-        PYTHON   ?= .venv/bin/python
+        PYTHON ?= .venv/bin/python
     endif
 
     RM := rm -rf
@@ -24,23 +21,19 @@ endif
 # Configuration
 # ============================================================================
 
-MODEL 	      ?= simple_mnist
+MODEL         ?= simple_mnist
 DATASET       ?= mnist
-QAT		      ?= 1
+QAT           ?= 1
 BATCH_SIZE    ?= 64
-EPOCHS     	  ?= 5
+EPOCHS        ?= 5
 LEARNING_RATE ?= 1e-3
+ONNX_FILES    ?=
 
 ARTIFACTS := artifacts
 DATA_DIR ?= data
 TEST_MODELS_DIR ?= src/test/resources/models
 BUILD_DIRS ?= target project/target project/project/target
 TEST_RUN_DIR ?= test_run_dir
-
-FP32_ONNX := $(ARTIFACTS)/$(MODEL).onnx
-INT8_ONNX := $(ARTIFACTS)/$(MODEL)_int8.onnx
-ONNX_FILES ?=
-
 
 # ============================================================================
 # FPGA Board
@@ -52,13 +45,14 @@ PART := xc7a200tfbv484-1
 # Targets
 # ============================================================================
 
-.PHONY: all train quantize inspect ensure-dependencies clean clean-all
+.PHONY: all train extract inspect coverage ensure-dependencies clean clean-all
 
-ifeq ($(QAT),1)
-all: train extract
-else
-all: train quantize extract
+all:
+ifneq ($(QAT),1)
+	$(error all requires QAT=1; use 'make train QAT=0' for floating-point training)
 endif
+	$(MAKE) train
+	$(MAKE) extract
 
 train:
 	$(PYTHON) -m training.train \
@@ -69,19 +63,14 @@ train:
 		--learning-rate $(LEARNING_RATE) \
 		$(if $(filter 1,$(QAT)),--qat,)
 
-quantize:
-	$(PYTHON) -m training.quantize_onnx \
-		--model $(MODEL) \
-		--dataset $(DATASET)
-
 extract:
-	$(PYTHON) $(if $(strip $(ONNX_FILES)),-m training.extraction.extract $(ONNX_FILES),-m training.extract --model $(MODEL))
+	$(PYTHON) -m training.extract $(if $(strip $(ONNX_FILES)),$(ONNX_FILES),--model $(MODEL))
 
 inspect:
-	$(PYTHON) -m training.inspect_onnx $(MODEL)_int8
+	$(PYTHON) -m training.inspect_onnx --model $(MODEL)
 
 coverage:
-	sbt coverageTest && open target/scala-2.13/scoverage-report/index.html
+	sbt coverageTest
 
 ensure-dependencies:
 	$(PYTHON) -m pip install -r training/requirements.txt

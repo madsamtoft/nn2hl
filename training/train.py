@@ -41,7 +41,7 @@ def parse_args():
     parser.add_argument("--max-batches", type=positive_int,
                         help="Limit batches per epoch for a smoke test")
     parser.add_argument("--output-dir", type=Path,
-                        help="Artifact directory (default: artifacts, or artifacts/gan for GAN)")
+                        help="Artifact directory (default: artifacts)")
     args = parser.parse_args()
     if not math.isfinite(args.learning_rate) or args.learning_rate <= 0:
         parser.error("--learning-rate must be positive and finite")
@@ -66,9 +66,7 @@ def main():
     task = get_task(getattr(model, "task", None))
     dataset, example_input = get_dataset(args.dataset, DATA_DIR)
     networks = task.networks(model, args.model, example_input)
-    output_dir = args.output_dir or (
-        ARTIFACT_DIR / task.artifact_subdir if task.artifact_subdir else ARTIFACT_DIR
-    )
+    output_dir = args.output_dir or ARTIFACT_DIR
     output_dir.mkdir(parents=True, exist_ok=True)
     device = get_device(args.qat)
     print(f"Model: {args.model}; Dataset: {args.dataset}; Task: {model.task}")
