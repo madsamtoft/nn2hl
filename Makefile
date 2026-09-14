@@ -27,6 +27,7 @@ QAT           ?= 1
 BATCH_SIZE    ?= 64
 EPOCHS        ?= 5
 LEARNING_RATE ?= 1e-3
+TEST_VECTORS  ?= 10
 ONNX_FILES    ?=
 
 ARTIFACTS := artifacts
@@ -68,6 +69,17 @@ extract:
 
 inspect:
 	$(PYTHON) -m training.inspect_onnx --model $(MODEL)
+
+reference:
+	$(PYTHON) verification/generate_reference.py \
+		--model $(MODEL)_int8 \
+		--tests $(TEST_VECTORS)
+
+verify-model: reference
+	sbt \
+		-Dmodel=$(MODEL) \
+		-Dtests=$(TEST_VECTORS) \
+		"testOnly ModelTopTest"
 
 coverage:
 	sbt coverageTest

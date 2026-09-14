@@ -100,6 +100,9 @@ object ModelLoader {
       case "Flatten" =>
         parseFlattenNode(json)
 
+      case "Reshape" =>
+        parseReshapeNode(json)
+
       case "Linear" =>
         parseLinearNode(json)
 
@@ -181,6 +184,15 @@ object ModelLoader {
         )
     )
   }
+
+  private def parseReshapeNode(json: JValue): ReshapeNode =
+    ReshapeNode(
+      index = int(json, "index"),
+      name = string(json, "name"),
+      input = string(json, "input"),
+      output = string(json, "output"),
+      shape = intSeq(json, "shape")
+    )
 
   private def parseLinearNode(json: JValue): LinearNode = {
     val attributes =

@@ -137,6 +137,13 @@ class ModelLoaderTest extends AnyFlatSpec with Matchers {
         println(s"Output: ${node.output}")
         println(s"Axis:   ${node.attributes.axis}")
 
+      case node: ReshapeNode =>
+        println(s"\n--- Node ${node.index}: ${node.nodeType} ---")
+        println(s"Name:   ${node.name}")
+        println(s"Input:  ${node.input}")
+        println(s"Output: ${node.output}")
+        println(s"Shape:  ${node.shape.mkString("[", ", ", "]")}")
+
       case node: LinearNode =>
         println(s"\n--- Node ${node.index}: ${node.nodeType} ---")
         println(s"Name:          ${node.name}")

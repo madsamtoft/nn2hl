@@ -49,6 +49,16 @@ case class FlattenNode(
   override val nodeType: String = "Flatten"
 }
 
+case class ReshapeNode(
+                        index: Int,
+                        name: String,
+                        input: String,
+                        output: String,
+                        shape: Seq[Int]
+                      ) extends ModelNode {
+  override val nodeType: String = "Reshape"
+}
+
 case class LinearNode(
                        index: Int,
                        name: String,
