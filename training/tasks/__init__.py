@@ -26,8 +26,6 @@ class RunSettings:
 
 
 class Task(Protocol):
-    artifact_subdir: str | None
-
     def networks(self, model: nn.Module, name: str, example_input: torch.Tensor) -> dict[str, Network]: ...
     def train(self, networks: dict[str, Network], loader: DataLoader, settings: RunSettings) -> None: ...
 

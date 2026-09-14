@@ -1,26 +1,27 @@
-from pathlib import Path
+import argparse
 
 import onnx
 from onnx import helper, numpy_helper
 
-import argparse
-
-ROOT = Path(__file__).resolve().parent.parent
-ARTIFACT_DIR = ROOT / "artifacts"
+from .extract import ARTIFACT_DIR, resolve_exports
 
 MAX_VALUES_TO_PRINT = 10
 
-def parse_args():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(
         description="Inspect an ONNX model"
     )
 
     parser.add_argument(
-        "model",
-        help="Model name without .onnx extension",
+        "artifact", nargs="?",
+        help="Artifact name under artifacts/ without the .onnx extension",
     )
+    parser.add_argument("--model", help="Training model name from an export manifest")
 
-    return parser.parse_args()
+    args = parser.parse_args(argv)
+    if bool(args.model) == bool(args.artifact):
+        parser.error("Provide either --model NAME or an artifact name")
+    return args
 
 def format_shape(value_info):
     tensor_type = value_info.type.tensor_type
@@ -170,12 +171,8 @@ def print_initializers(model):
                 "more values"
             )
 
-def main():
-    args = parse_args()
-
-    model_path = ARTIFACT_DIR / f"{args.model}.onnx"
-
-    if not model_path.exists():
+def inspect_model(model_path):
+    if not model_path.is_file():
         raise FileNotFoundError(
             f"ONNX model not found: {model_path}"
         )
@@ -195,6 +192,16 @@ def main():
     print_node_summary(model)
     print_nodes(model)
     print_initializers(model)
+
+
+def main():
+    args = parse_args()
+    paths = (
+        resolve_exports(args.model, ARTIFACT_DIR, require_qat=False)
+        if args.model else [ARTIFACT_DIR / f"{args.artifact}.onnx"]
+    )
+    for path in paths:
+        inspect_model(path)
 
 
 if __name__ == "__main__":

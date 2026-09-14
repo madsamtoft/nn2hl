@@ -90,8 +90,6 @@ def train(model, loader, device, epochs, learning_rate, task, max_batches=None):
 
 
 class StandardTask:
-    artifact_subdir = None
-
     def __init__(self, task):
         self.task = task
 

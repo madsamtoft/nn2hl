@@ -1,4 +1,3 @@
-import torch
 from torch import nn
 
 class DenoisingCNN(nn.Module):
@@ -52,4 +51,3 @@ class DenoisingCNN(nn.Module):
         x = self.conv3(x)
 
         return x
-

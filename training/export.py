@@ -1,6 +1,5 @@
 import json
 import os
-from pathlib import Path
 
 import torch
 from torch.ao.quantization import disable_observer

@@ -22,5 +22,18 @@ jobs:
       - name: Setup sbt
         uses: sbt/setup-sbt@v1
 
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: training/requirements.txt
+
+      - name: Create Python virtual environment
+        run: python -m venv .venv
+
+      - name: Install Python dependencies
+        run: make ensure-dependencies
+
       - name: Run tests
         run: sbt test

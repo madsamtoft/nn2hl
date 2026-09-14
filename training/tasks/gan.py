@@ -76,8 +76,6 @@ def train_gan(networks, loader, device, epochs, learning_rate, output_dir, max_b
 
 
 class GANTask:
-    artifact_subdir = "gan"
-
     def networks(self, model, name, example_input):
         if not isinstance(model, GAN):
             raise ValueError("GAN training requires both networks; use --model gan --dataset mnist")

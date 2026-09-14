@@ -165,11 +165,21 @@ The `.pt` files contain `state_dict()` values, not standalone model objects. Exp
 After QAT training, for example:
 
 ```bash
-python -m training.inspect_onnx simple_mnist_int8
-python -m training.extraction.extract artifacts/simple_mnist_int8.onnx
+python -m training.inspect_onnx --model simple_mnist
+python -m training.extract --model simple_mnist
 ```
 
-Substitute `mlp_int8` or `denoising_cnn_int8` for the other models. Both tools accept names without `.onnx`. Inspection checks ONNX validity and displays shapes, operators, and parameters. Extraction writes `model.json`, parameter `.hex` files, and `operators.txt` under `artifacts/<model>_int8/`. It also copies JSON and referenced parameter files into `src/test/resources/models/<model>_int8/` by default; add `--skip-test-resources` to disable copying.
+Substitute `mlp` or `denoising_cnn` for the other models. Both commands read `artifacts/<model>_exports.json`, which records the latest training export and resolves custom `--output-dir` locations. Inspection checks ONNX validity and displays shapes, operators, and parameters for the exported FP32 or QAT model. The positional inspection syntax remains available, for example `python -m training.inspect_onnx simple_mnist_int8`.
+
+Model-based extraction requires a QAT manifest; after floating-point training, rerun training with `--qat` before extracting. Extraction writes `model.json`, parameter `.hex` files, and `operators.txt` into a directory beside the ONNX file with the same stem, normally `artifacts/<model>_int8/`. It also copies JSON, referenced parameter files, and `operators.txt` into `src/test/resources/models/<model>_int8/` by default; add `--skip-test-resources` to disable copying.
+
+To extract compatible quantized ONNX files without a manifest, pass one or more explicit paths instead of `--model`:
+
+```bash
+python -m training.extract artifacts/simple_mnist_int8.onnx artifacts/mlp_int8.onnx
+```
+
+The extractor expects quantization metadata and floating-point weights feeding `QuantizeLinear`. It validates every graph in the batch before publishing outputs.
 
 The [Makefile](Makefile) offers equivalent QAT commands:
 
@@ -179,7 +189,21 @@ make inspect MODEL=simple_mnist
 make extract MODEL=simple_mnist
 ```
 
-Its defaults are `MODEL=simple_mnist`, `DATASET=mnist`, and `QAT=1`. `make all` trains and extracts with these defaults. A separate post-training quantization script exists, but this guide focuses on QAT: the current extractor expects quantization metadata and floating-point weights feeding `QuantizeLinear`, so compatibility with other exported graph forms must be checked.
+Its defaults are `MODEL=simple_mnist`, `DATASET=mnist`, and `QAT=1`. `make all` trains and then extracts, including under parallel Make execution, and stops if training fails. It rejects `QAT=0` before training; use `make train QAT=0` for floating-point experiments. To extract explicit paths through Make, use `make extract ONNX_FILES="artifacts/simple_mnist_int8.onnx artifacts/mlp_int8.onnx"`. Hardware generation uses QAT; there is no post-training quantization target or INT4 workflow.
+
+### GAN artifacts
+
+The paired GAN trains both networks and exports only the generator for inference:
+
+```bash
+python -m training.train --model gan --dataset mnist --qat
+python -m training.extract --model gan
+python -m training.inspect_onnx --model gan
+```
+
+The default files are `artifacts/gan_checkpoint.pt`, `artifacts/gan_generator_qat.pt`, `artifacts/gan_generator_int8.onnx`, and `artifacts/gan_exports.json`. Extraction writes `artifacts/gan_generator_int8/`; there is no intermediate `artifacts/gan/` directory. The checkpoint includes both networks and optimizers. Floating-point training instead exports `gan_generator.pt` and `gan_generator.onnx` in the same directory. A custom `--output-dir` relocates the checkpoint, weights, ONNX, and extraction directory; the manifest stays in `artifacts/`.
+
+Equivalent Makefile commands are `make all MODEL=gan QAT=1` and `make inspect MODEL=gan`. The Python extractor preserves the generator's Tanh and Reshape nodes, but the Scala model loader does not yet support those node types.
 
 ## Quantization mathematics and hardware boundary
 
@@ -194,7 +218,7 @@ $$
 
 QAT ONNX export represents quantization with QuantizeLinear/DequantizeLinear (QDQ) nodes. The `_int8` filename does not mean that all operations or external inputs are integer tensors. Inspect the graph to confirm its operators and quantization coverage.
 
-[training/extraction/extract.py](training/extraction/extract.py) uses input and weight scales $s_x,s_w$ to quantize bias and describe accumulation:
+[training/extract.py](training/extract.py) uses input and weight scales $s_x,s_w$ to quantize bias and describe accumulation:
 
 $$
 s_{\mathrm{acc}}=s_xs_w,\qquad b_q=\operatorname{round}\left(\frac{b}{s_xs_w}\right),\qquad
@@ -217,7 +241,7 @@ Hardware graph extraction handles ONNX `Conv`, `Gemm` (mapped to `Linear`), and 
 2. Set `task = "classification"` for class logits or `task = "denoising"` for reconstructed images. A new task implements the network-record and training interface in `training/tasks/` and is registered in `training/tasks/__init__.py`.
 3. Match the dataset input shape. For MNIST classification, return `[N, 10]` logits; for existing denoising preparation, return the same shape as the clean input. Check that `example_input` passes through the model.
 4. Add a unique entry to `MODELS` in `training/models/__init__.py`, such as `"my_mlp": MyMLP`, preserving existing entries. Store the class, not an instance.
-5. Train with `python -m training.train --model my_mlp --dataset mnist --qat`, then inspect and extract `my_mlp_int8`. Use supported layer patterns for hardware extraction and check their exported representation; training support alone does not imply hardware support.
+5. Train with `python -m training.train --model my_mlp --dataset mnist --qat`, then run `python -m training.inspect_onnx --model my_mlp` and `python -m training.extract --model my_mlp`. Use supported layer patterns for hardware extraction and check their exported representation; training support alone does not imply hardware support.
 
 This minimal extension example illustrates the interface; it is not another built-in model:
 
