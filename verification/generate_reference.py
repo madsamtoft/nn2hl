@@ -1,8 +1,10 @@
 import argparse
 import json
+import tempfile
 from pathlib import Path
 
 import numpy as np
+import onnx
 import onnxruntime as ort
 
 
@@ -52,7 +54,6 @@ def get_quantization(model_json):
     output_info = model_json["outputs"][0]
 
     input_name = input_info["name"]
-
     output_tensor = output_info.get("tensor")
 
     if output_tensor is None:
@@ -61,30 +62,48 @@ def get_quantization(model_json):
     quantization = model_json["quantization"]
 
     if input_name not in quantization:
-        raise ValueError(f"No quantization information for input '{input_name}'")
+        raise ValueError(
+            f"No quantization information for input '{input_name}'"
+        )
 
     if output_tensor not in quantization:
-        raise ValueError(f"No quantization information for output '{output_tensor}'")
+        raise ValueError(
+            f"No quantization information for output '{output_tensor}'"
+        )
 
     return quantization[input_name], quantization[output_tensor]
 
 
 def get_integer_range(data_type):
-    if data_type == "int8": return -128, 127, np.int8
-    if data_type == "uint8": return 0, 255, np.uint8
-    raise ValueError(f"Unsupported quantized type: {data_type}")
+    if data_type == "int8":
+        return -128, 127, np.int8
+
+    if data_type == "uint8":
+        return 0, 255, np.uint8
+
+    raise ValueError(
+        f"Unsupported quantized type: {data_type}"
+    )
 
 
 def dequantize(values, scale, zero_point):
-    return (values.astype(np.float32) - zero_point) * scale
+    return (
+            values.astype(np.float32) - zero_point
+    ) * scale
 
 
 def quantize(values, scale, zero_point, data_type):
     minimum, maximum, dtype = get_integer_range(data_type)
 
-    values = np.rint(values / scale) + zero_point
+    values = np.rint(
+        values / scale
+    ) + zero_point
 
-    values = np.clip(values, minimum, maximum,)
+    values = np.clip(
+        values,
+        minimum,
+        maximum,
+    )
 
     return values.astype(dtype)
 
@@ -99,9 +118,121 @@ def write_hex(path, values):
     with path.open("w") as file:
         for value in flat:
             unsigned = int(value) & mask
+
             file.write(
                 f"{unsigned:0{digits}X}\n"
             )
+
+
+def get_node_tensor(node, field):
+    value = node.get(field)
+
+    if isinstance(value, str):
+        return value
+
+    if isinstance(value, dict):
+        return value.get("tensor")
+
+    return None
+
+
+def get_operator_references(model_json):
+    quantization = model_json["quantization"]
+
+    operators = []
+
+    for node in model_json["nodes"]:
+        input_tensor = get_node_tensor(node, "input")
+        output_tensor = get_node_tensor(node, "output")
+
+        if input_tensor is None or output_tensor is None:
+            print(
+                f"Warning: could not determine input/output tensors "
+                f"for node {node['index']}, skipping"
+            )
+            continue
+
+        if input_tensor not in quantization:
+            print(
+                f"Warning: no quantization information for "
+                f"node {node['index']} input '{input_tensor}', skipping"
+            )
+            continue
+
+        if output_tensor not in quantization:
+            print(
+                f"Warning: no quantization information for "
+                f"node {node['index']} output '{output_tensor}', skipping"
+            )
+            continue
+
+        operators.append(
+            {
+                "index": node["index"],
+                "type": node["type"],
+                "input_tensor": input_tensor,
+                "output_tensor": output_tensor,
+            }
+        )
+
+    return operators
+
+
+def create_debug_model(source_path,output_path,tensor_names,):
+    model = onnx.load(source_path)
+
+    model = onnx.shape_inference.infer_shapes(model)
+
+    value_infos = {}
+
+    for value in list(model.graph.input):
+        value_infos[value.name] = value
+
+    for value in list(model.graph.output):
+        value_infos[value.name] = value
+
+    for value in list(model.graph.value_info):
+        value_infos[value.name] = value
+
+    existing_outputs = {
+        output.name
+        for output in model.graph.output
+    }
+
+    for tensor_name in tensor_names:
+
+        if tensor_name in existing_outputs:
+            continue
+
+        if tensor_name not in value_infos:
+            raise ValueError(
+                f"Could not determine ONNX type/shape for "
+                f"intermediate tensor '{tensor_name}'"
+            )
+
+        output = model.graph.output.add()
+        output.CopyFrom(value_infos[tensor_name])
+
+        existing_outputs.add(tensor_name)
+
+    onnx.save(model, output_path)
+
+def quantize_reference(values, quantization):
+    _, _, dtype = get_integer_range(
+        quantization["type"]
+    )
+
+    # Some ONNX graphs may expose an already-quantized
+    # integer tensor.
+    if np.issubdtype(values.dtype, np.integer):
+        return values.astype(dtype)
+
+    return quantize(
+        values,
+        scale=quantization["scale"],
+        zero_point=quantization["zero_point"],
+        data_type=quantization["type"],
+    )
 
 
 def main():
@@ -113,116 +244,272 @@ def main():
     # Paths
     # ========================================================================
 
-    onnx_path = (ARTIFACTS / f"{model_name}.onnx")
+    onnx_path = ARTIFACTS / f"{model_name}.onnx"
 
     if not onnx_path.exists():
         raise FileNotFoundError(
             f"ONNX model not found: {onnx_path}"
         )
 
-    output_directory = (VERIFICATION / "vectors" / model_name)
-    output_directory.mkdir(parents=True, exist_ok=True,)
+    output_directory = (
+            VERIFICATION
+            / "vectors"
+            / model_name
+    )
+
+    output_directory.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
 
     # ========================================================================
     # Load model metadata
     # ========================================================================
 
-    model_json = load_model_json(model_name)
-
-    input_shape = model_json["inputs"][0]["shape"]
-
-    if input_shape[0] != 1:
-        raise ValueError("Reference generator currently supports batch size 1")
-
-    input_quant, output_quant = get_quantization(model_json)
-
-    input_min, input_max, input_dtype = (get_integer_range(input_quant["type"]))
-
-    # ========================================================================
-    # ONNX Runtime
-    # ========================================================================
-
-    session = ort.InferenceSession(
-        str(onnx_path),
-        providers=[
-            "CPUExecutionProvider"
-        ],
+    model_json = load_model_json(
+        model_name
     )
 
-    onnx_input = session.get_inputs()[0]
+    input_shape = (
+        model_json["inputs"][0]["shape"]
+    )
 
-    print(f"Model:       {model_name}")
-    print(f"ONNX:        {onnx_path}")
-    print(f"Input:       {onnx_input.name}")
-    print(f"Input shape: {input_shape}")
-    print(f"Tests:       {args.tests}")
-    print(f"Vectors:     {output_directory}")
+    if input_shape[0] != 1:
+        raise ValueError(
+            "Reference generator currently supports batch size 1"
+        )
+
+    input_quant, output_quant = (
+        get_quantization(model_json)
+    )
+
+    input_min, input_max, input_dtype = (
+        get_integer_range(
+            input_quant["type"]
+        )
+    )
+
+    operators = get_operator_references(model_json)
+
+    input_name = model_json["inputs"][0]["name"]
+    output_tensor = model_json["outputs"][0]["tensor"]
+
+    # ========================================================================
+    # Collect ONNX intermediate tensors
+    # ========================================================================
+
+    reference_names = []
+
+    for operator in operators:
+        for tensor_name in (
+                operator["input_tensor"],
+                operator["output_tensor"],
+        ):
+            if (
+                    tensor_name != input_name
+                    and tensor_name not in reference_names
+            ):
+                reference_names.append(tensor_name)
+
+    # ========================================================================
+    # Create operator directories
+    # ========================================================================
+
+    for operator in operators:
+        operator_directory = (
+                output_directory
+                / f"{operator['index']:03d}_{operator['type'].lower()}"
+        )
+
+        operator_directory.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
 
     # ========================================================================
     # Random generator
     # ========================================================================
 
-    rng = np.random.default_rng(args.seed)
+    rng = np.random.default_rng(
+        args.seed
+    )
 
     # ========================================================================
-    # Generate reference vectors
+    # Temporary debug ONNX model
     # ========================================================================
 
-    for test_index in range(args.tests):
+    with tempfile.TemporaryDirectory() as temp_directory:
 
-        # --------------------------------------------------------------------
-        # Generate quantized input
-        # --------------------------------------------------------------------
-
-        quantized_input = rng.integers(
-            input_min,
-            input_max + 1,
-            size=input_shape,
-            dtype=np.int16,
-            ).astype(input_dtype)
-
-        # --------------------------------------------------------------------
-        # Convert quantized input to ONNX floating-point input
-        # --------------------------------------------------------------------
-
-        float_input = dequantize(
-            quantized_input,
-            scale=input_quant["scale"],
-            zero_point=input_quant["zero_point"],
+        debug_onnx_path = (
+                Path(temp_directory)
+                / f"{model_name}_debug.onnx"
         )
 
-        # --------------------------------------------------------------------
-        # Run ONNX
-        # --------------------------------------------------------------------
-
-        float_output = session.run(None, {onnx_input.name: float_input},)[0]
-
-        # --------------------------------------------------------------------
-        # Quantize ONNX output
-        # --------------------------------------------------------------------
-
-        quantized_output = quantize(
-            float_output,
-            scale=output_quant["scale"],
-            zero_point=output_quant["zero_point"],
-            data_type=output_quant["type"],
+        create_debug_model(
+            onnx_path,
+            debug_onnx_path,
+            reference_names,
         )
 
-        # --------------------------------------------------------------------
-        # Write vectors
-        # --------------------------------------------------------------------
+        # ====================================================================
+        # ONNX Runtime
+        # ====================================================================
 
-        input_path = (output_directory / f"input_{test_index:03d}.hex")
-        output_path = (output_directory / f"output_{test_index:03d}.hex")
-
-        write_hex(input_path, quantized_input,)
-        write_hex(output_path,quantized_output,)
-
-        print(
-            f"[{test_index:03d}] "
-            f"{input_path.name} -> "
-            f"{output_path.name}"
+        session = ort.InferenceSession(
+            str(debug_onnx_path),
+            providers=[
+                "CPUExecutionProvider"
+            ],
         )
+
+        onnx_input = session.get_inputs()[0]
+
+        print(f"Model:       {model_name}")
+        print(f"ONNX:        {onnx_path}")
+        print(f"Input:       {onnx_input.name}")
+        print(f"Input shape: {input_shape}")
+        print(f"Tests:       {args.tests}")
+        print(f"Vectors:     {output_directory}")
+
+        print("Operators:")
+
+        for operator in operators:
+            print(
+                f"  [{operator['index']:03d}] "
+                f"{operator['type']}: "
+                f"{operator['input_tensor']} -> "
+                f"{operator['output_tensor']}"
+            )
+
+        # ====================================================================
+        # Generate reference vectors
+        # ====================================================================
+
+        for test_index in range(args.tests):
+
+            # ----------------------------------------------------------------
+            # Generate quantized input
+            # ----------------------------------------------------------------
+
+            quantized_input = rng.integers(
+                input_min,
+                input_max + 1,
+                size=input_shape,
+                dtype=np.int16,
+                ).astype(input_dtype)
+
+            # ----------------------------------------------------------------
+            # Convert to ONNX floating-point input
+            # ----------------------------------------------------------------
+
+            float_input = dequantize(
+                quantized_input,
+                scale=input_quant["scale"],
+                zero_point=input_quant["zero_point"],
+            )
+
+            # ----------------------------------------------------------------
+            # Run ONNX
+            # ----------------------------------------------------------------
+
+            reference_outputs = session.run(
+                reference_names,
+                {
+                    onnx_input.name: float_input
+                },
+            )
+
+            # ----------------------------------------------------------------
+            # Build tensor lookup
+            # ----------------------------------------------------------------
+
+            quantized_tensors = {
+                input_name: quantized_input
+            }
+
+            for tensor_name, values in zip(
+                    reference_names,
+                    reference_outputs,
+            ):
+                tensor_quantization = (
+                    model_json["quantization"][tensor_name]
+                )
+
+                quantized_tensors[tensor_name] = (
+                    quantize_reference(
+                        values,
+                        tensor_quantization,
+                    )
+                )
+
+            # ----------------------------------------------------------------
+            # Write model input/output
+            # ----------------------------------------------------------------
+
+            model_input_path = (
+                    output_directory
+                    / f"input_{test_index:03d}.hex"
+            )
+
+            model_output_path = (
+                    output_directory
+                    / f"output_{test_index:03d}.hex"
+            )
+
+            write_hex(
+                model_input_path,
+                quantized_input,
+            )
+
+            write_hex(
+                model_output_path,
+                quantized_tensors[output_tensor],
+            )
+
+            # ----------------------------------------------------------------
+            # Write operator input/output vectors
+            # ----------------------------------------------------------------
+
+            for operator in operators:
+
+                operator_directory = (
+                        output_directory
+                        / f"{operator['index']:03d}_{operator['type'].lower()}"
+                )
+
+                operator_input = quantized_tensors[
+                    operator["input_tensor"]
+                ]
+
+                operator_output = quantized_tensors[
+                    operator["output_tensor"]
+                ]
+
+                operator_input_path = (
+                        operator_directory
+                        / f"input_{test_index:03d}.hex"
+                )
+
+                operator_output_path = (
+                        operator_directory
+                        / f"output_{test_index:03d}.hex"
+                )
+
+                write_hex(
+                    operator_input_path,
+                    operator_input,
+                )
+
+                write_hex(
+                    operator_output_path,
+                    operator_output,
+                )
+
+            print(
+                f"[{test_index:03d}] "
+                f"{model_input_path.name} -> "
+                f"{model_output_path.name}"
+            )
 
 if __name__ == "__main__":
     main()

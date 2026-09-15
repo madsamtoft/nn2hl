@@ -3,6 +3,7 @@ package operators
 import chisel3._
 import topHelper.DataTypes._
 import operatorHelper.TanhLUT
+import topHelper.TensorUtils._
 
 /** Applies a quantized hyperbolic tangent activation element-wise using a lookup table.
  *
@@ -24,18 +25,19 @@ import operatorHelper.TanhLUT
  * performed for each input element.
  */
 class Tanh(
-            numElements: Int,
+            shape: Seq[Int],
             inputScale: Double,
             outputScale: Double,
             inputZeroPoint: Int = 0,
             outputZeroPoint: Int = 0
           ) extends Module {
 
-  require(numElements > 0)
+  require(shape.nonEmpty, "Tanh shape must not be empty")
+  require(shape.forall(_ > 0), "Tanh dimensions must be positive")
 
   val io = IO(new Bundle {
-    val in = Input(Vec(numElements, SInt(activationBitWidth.W)))
-    val out = Output(Vec(numElements, SInt(activationBitWidth.W)))
+    val in = Input(tensor(shape, SInt(activationBitWidth.W)))
+    val out = Output(tensor(shape, SInt(activationBitWidth.W)))
   })
 
   val table = TanhLUT.generate(
@@ -49,8 +51,20 @@ class Tanh(
 
   val lut = VecInit(table.map(_.S(activationBitWidth.W)))
 
+  val numElements = shape.product
+
+  val flatIn = io.in.asTypeOf(
+    Vec(numElements, SInt(activationBitWidth.W))
+  )
+
+  val flatOut = Wire(
+    Vec(numElements, SInt(activationBitWidth.W))
+  )
+
   for (i <- 0 until numElements) {
-    val index = io.in(i).asUInt ^ (1 << (activationBitWidth - 1)).U
-    io.out(i) := lut(index)
+    val index = flatIn(i).asUInt ^ (1 << (activationBitWidth - 1)).U
+    flatOut(i) := lut(index)
   }
+
+  io.out := flatOut.asTypeOf(chiselTypeOf(io.out))
 }
