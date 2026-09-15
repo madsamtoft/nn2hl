@@ -147,25 +147,15 @@ class ModelTop(modelName: String) extends Module {
   // ReLU
   // ==========================================================================
 
-  private val relu = Module(new ReLu(Seq(outChannels, convHeight, convWidth)))
-  for { oc <- 0 until outChannels; h  <- 0 until convHeight; w  <- 0 until convWidth } {
-    val index = oc * convHeight * convWidth + h * convWidth + w
-    relu.io.in(index) := conv.io.out(oc)(h)(w)
-  }
+  private val convShape = Seq(outChannels, convHeight, convWidth)
+  private val relu = Module(new ReLu(convShape))
+  relu.io.in := conv.io.out
 
   // ==========================================================================
   // Conv requantization
   // ==========================================================================
 
-  private val convRequant = Module(
-    new Requantize(
-      shape = Seq(outChannels, convHeight, convWidth),
-      inputWidth = accumulatorBitWidth,
-      outputWidth = activationBitWidth,
-      scale = convNode.requantization.scale,
-      outputZeroPoint = convNode.output.zeroPoint
-    )
-  )
+  private val convRequant = Module(new Requantize(convShape, accumulatorBitWidth, activationBitWidth, convNode.requantization.scale, convNode.output.zeroPoint))
   convRequant.io.in := relu.io.out
 
   // ==========================================================================
@@ -173,11 +163,7 @@ class ModelTop(modelName: String) extends Module {
   // ==========================================================================
 
   private val flatten = Module(new Flatten(outChannels, convHeight, convWidth))
-
-  for { oc <- 0 until outChannels; h <- 0 until convHeight; w <- 0 until convWidth } {
-    val index = oc * convHeight * convWidth + h * convWidth + w
-    flatten.io.in(oc)(h)(w) := convRequant.io.out(index)
-  }
+  flatten.io.in := convRequant.io.out
 
   // ==========================================================================
   // Linear
@@ -198,14 +184,7 @@ class ModelTop(modelName: String) extends Module {
   // Linear requantization
   // ==========================================================================
 
-  private val linearRequant = Module(
-    new Requantize(
-      shape = Seq(outFeatures),
-      inputWidth = accumulatorBitWidth,
-      outputWidth = activationBitWidth,
-      scale = linearNode.requantization.scale,
-      outputZeroPoint = linearNode.output.zeroPoint
-    )
+  private val linearRequant = Module(new Requantize(Seq(outFeatures), accumulatorBitWidth, activationBitWidth, linearNode.requantization.scale, linearNode.output.zeroPoint)
   )
 
   linearRequant.io.in := linear.io.out
