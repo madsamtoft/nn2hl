@@ -1,8 +1,7 @@
-package operators
+package operators.operatorHelper
 
 import chisel3._
 import topHelper.DataTypes._
-import chisel3.util._
 
 class MAC(val dataWidth: Int = activationBitWidth, val accWidth: Int = accumulatorBitWidth
 ) extends Module {

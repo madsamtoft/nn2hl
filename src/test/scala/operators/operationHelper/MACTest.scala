@@ -1,10 +1,10 @@
-package operators
+package operators.operationHelper
 
 import chisel3._
 import chiseltest._
-import topHelper.DataTypes._
-import testHelper.RandomTestUtils._
+import operators.operatorHelper.MAC
 import org.scalatest.flatspec.AnyFlatSpec
+import testHelper.RandomTestUtils._
 
 class MACTest extends AnyFlatSpec with ChiselScalatestTester {
 //Test for if MAC module computes the correct result for a given input

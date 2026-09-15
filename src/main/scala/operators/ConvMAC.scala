@@ -3,6 +3,7 @@ package operators
 import chisel3._
 import chisel3.util._
 import topHelper.DataTypes._
+import operatorHelper._
 
 /** Sequential 2D cross-correlation with one shared MAC and one input/output channel.
   * Pulse start while idle; keep image, weights, and bias stable until done.
