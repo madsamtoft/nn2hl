@@ -36,6 +36,7 @@ jobs:
         run: make ensure-dependencies
 
       - name: Create ONNX reference set
+        run: make
         run: make reference
 
       - name: Run tests
