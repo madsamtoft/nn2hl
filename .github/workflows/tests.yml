@@ -26,7 +26,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y git help2man perl make autoconf g++ flex bison libfl-dev
-          git clone --depth 1 --branch v5.032 https://github.com/verilator/verilator.git /tmp/verilator
+          git clone --depth 1 --branch v5.018 https://github.com/verilator/verilator.git /tmp/verilator
           cd /tmp/verilator
           autoconf
           ./configure
