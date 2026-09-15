@@ -3,18 +3,20 @@ package operators
 import chisel3._
 
 class Requantize(
-                  numElements: Int,
+                  shape: Seq[Int],
                   inputWidth: Int,
                   outputWidth: Int,
                   scale: Double,
                   outputZeroPoint: Int
                 ) extends Module {
 
-  require(numElements > 0)
+  require(shape.nonEmpty, "Requantize shape must not be empty")
+  require(shape.forall(_ > 0), "Requantize dimensions must be positive")
   require(inputWidth > 0)
   require(outputWidth > 0)
   require(scale > 0.0)
 
+  private val numElements = shape.product
   private val fractionalBits = 30
   private val multiplier = BigInt(Math.round(scale * (1L << fractionalBits)))
 
@@ -34,8 +36,7 @@ class Requantize(
     val product = io.in(i) * multiplier.S(multiplierWidth.W)
     val half = (BigInt(1) << (fractionalBits - 1)).S
 
-    val rounded = product + half //Mux(product >= 0.S, product + half, product - half)
-
+    val rounded = product + half
     val shifted = rounded >> fractionalBits
     val shiftedZeroPoint = shifted.asSInt + outputZeroPoint.S
 

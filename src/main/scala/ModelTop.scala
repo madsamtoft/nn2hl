@@ -148,13 +148,24 @@ class ModelTop(modelName: String) extends Module {
   // ==========================================================================
 
   private val relu = Module(new ReLu(Seq(outChannels, convHeight, convWidth)))
-  relu.io.in := conv.io.out
+  for { oc <- 0 until outChannels; h  <- 0 until convHeight; w  <- 0 until convWidth } {
+    val index = oc * convHeight * convWidth + h * convWidth + w
+    relu.io.in(index) := conv.io.out(oc)(h)(w)
+  }
 
   // ==========================================================================
   // Conv requantization
   // ==========================================================================
 
-  private val convRequant = Module(new Requantize(numElements = convElements, inputWidth = accumulatorBitWidth, outputWidth = activationBitWidth, scale = convNode.requantization.scale, outputZeroPoint = convNode.output.zeroPoint))
+  private val convRequant = Module(
+    new Requantize(
+      shape = Seq(outChannels, convHeight, convWidth),
+      inputWidth = accumulatorBitWidth,
+      outputWidth = activationBitWidth,
+      scale = convNode.requantization.scale,
+      outputZeroPoint = convNode.output.zeroPoint
+    )
+  )
   convRequant.io.in := relu.io.out
 
   // ==========================================================================
@@ -187,7 +198,15 @@ class ModelTop(modelName: String) extends Module {
   // Linear requantization
   // ==========================================================================
 
-  private val linearRequant = Module(new Requantize(numElements = outFeatures, inputWidth = accumulatorBitWidth, outputWidth = activationBitWidth, scale = linearNode.requantization.scale, outputZeroPoint = linearNode.output.zeroPoint))
+  private val linearRequant = Module(
+    new Requantize(
+      shape = Seq(outFeatures),
+      inputWidth = accumulatorBitWidth,
+      outputWidth = activationBitWidth,
+      scale = linearNode.requantization.scale,
+      outputZeroPoint = linearNode.output.zeroPoint
+    )
+  )
 
   linearRequant.io.in := linear.io.out
 
