@@ -25,18 +25,29 @@ jobs:
       - name: Install Verilator
         run: |
           sudo apt-get update
-          sudo apt-get install -y git help2man perl make autoconf g++ flex bison libfl-dev
-          git clone --depth 1 --branch v5.044 https://github.com/verilator/verilator.git /tmp/verilator
+          sudo apt-get install -y \
+            git help2man perl make autoconf \
+            clang flex bison libfl-dev
+          
+          git clone --depth 1 --branch v5.044 \
+            https://github.com/verilator/verilator.git /tmp/verilator
+          
           cd /tmp/verilator
           autoconf
-          ./configure
+          CC=clang CXX=clang++ ./configure
           make -j$(nproc)
           sudo make install
 
-      - name: Check Verilator
+      - name: Check toolchain
         run: |
           which verilator
           verilator --version
+          
+          which clang++
+          clang++ --version
+          
+          which g++
+          g++ --version
 
       - name: Setup Python
         uses: actions/setup-python@v6
@@ -50,9 +61,6 @@ jobs:
 
       - name: Install Python dependencies
         run: make ensure-dependencies
-
-      - name: Build reference NN
-        run: make
 
       - name: Create ONNX reference set
         run: make reference

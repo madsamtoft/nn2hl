@@ -70,7 +70,7 @@ extract:
 inspect:
 	$(PYTHON) -m training.inspect_onnx --model $(MODEL)
 
-reference:
+reference: all
 	$(PYTHON) verification/generate_reference.py \
 		--model $(MODEL)_int8 \
 		--tests $(TEST_VECTORS)
