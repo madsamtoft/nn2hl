@@ -35,8 +35,10 @@ jobs:
       - name: Install Python dependencies
         run: make ensure-dependencies
 
-      - name: Create ONNX reference set
+      - name: Build reference NN
         run: make
+
+      - name: Create ONNX reference set
         run: make reference
 
       - name: Run tests
