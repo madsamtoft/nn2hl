@@ -2,6 +2,7 @@ package operators
 
 import chisel3._
 import chiseltest._
+import chiseltest.simulator.VerilatorBackendAnnotation
 import topHelper.DataTypes._
 import testHelper.RandomTestUtils._
 import org.scalatest.flatspec.AnyFlatSpec
@@ -13,45 +14,40 @@ class ReLuTest extends AnyFlatSpec with ChiselScalatestTester {
   val repetitions = 24
   val randomConfigurations = 6
 
-  // number of features
+  // Tensor shapes
   val fixedConfigurations = Seq(
-    1,
-    4,
-    6,
-    10
+    Seq(1),
+    Seq(4),
+    Seq(2, 3),
+    Seq(1, 8, 26, 26)
   )
 
-  val configurations =
-    fixedConfigurations ++ Seq.tabulate(randomConfigurations) { _ =>
-      randomInt(1, 16)
+  val configurations = fixedConfigurations ++ Seq.tabulate(randomConfigurations) { _ =>
+      val dimensions = randomInt(1, 4)
+      Seq.fill(dimensions)(randomInt(1, 8))
     }
 
-  for ((features, testIndex) <- configurations.zipWithIndex) {
+  for ((shape, testIndex) <- configurations.zipWithIndex) {
 
-    it should s"apply ReLU to $features features - test $testIndex" in {
+    val elements = shape.product
 
-      test(
-        new ReLu(features)
-      ) { dut =>
+    it should s"apply ReLU to shape ${shape.mkString("[", ", ", "]")} - test $testIndex" in {
+      test(new ReLu(shape)
+      ).withAnnotations(Seq(VerilatorBackendAnnotation)
+        ) { dut =>
 
         for (_ <- 0 until repetitions) {
 
-          val values =
-            Seq.fill(features)(
-              randomSigned(accumulatorBitWidth)
-            )
+          val values = Seq.fill(elements)(randomSigned(accumulatorBitWidth))
 
           // Drive inputs
-          for (i <- 0 until features) {
+          for (i <- 0 until elements) {
             dut.io.in(i).poke(values(i).S)
           }
 
           // Check outputs
-          for (i <- 0 until features) {
-
-            val expected =
-              values(i).max(BigInt(0))
-
+          for (i <- 0 until elements) {
+            val expected = values(i).max(BigInt(0))
             dut.io.out(i).expect(expected.S)
           }
         }

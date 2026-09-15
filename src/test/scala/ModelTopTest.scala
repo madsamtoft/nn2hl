@@ -219,8 +219,7 @@ class ModelTopTest
     // Chisel simulation
     // ------------------------------------------------------------------------
 
-    test(
-      new ModelTop(modelName)
+    test(new ModelTop(modelName)
     ).withAnnotations(Seq(VerilatorBackendAnnotation)
       ) { dut =>
 

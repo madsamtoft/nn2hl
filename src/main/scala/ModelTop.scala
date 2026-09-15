@@ -147,19 +147,14 @@ class ModelTop(modelName: String) extends Module {
   // ReLU
   // ==========================================================================
 
-  private val relu = Module(new ReLu(convElements))
-
-  for { oc <- 0 until outChannels; h <- 0 until convHeight; w <- 0 until convWidth } {
-    val index = oc * convHeight * convWidth + h * convWidth + w
-    relu.io.in(index) := conv.io.out(oc)(h)(w)
-  }
+  private val relu = Module(new ReLu(Seq(outChannels, convHeight, convWidth)))
+  relu.io.in := conv.io.out
 
   // ==========================================================================
   // Conv requantization
   // ==========================================================================
 
   private val convRequant = Module(new Requantize(numElements = convElements, inputWidth = accumulatorBitWidth, outputWidth = activationBitWidth, scale = convNode.requantization.scale, outputZeroPoint = convNode.output.zeroPoint))
-
   convRequant.io.in := relu.io.out
 
   // ==========================================================================
