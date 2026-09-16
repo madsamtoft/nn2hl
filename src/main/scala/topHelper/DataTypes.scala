@@ -6,3 +6,4 @@ object DataTypes {
   val biasBitWidth: Int = 32
   val accumulatorBitWidth: Int = 32
 }
+

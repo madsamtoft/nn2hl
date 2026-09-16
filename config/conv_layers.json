@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "layers": [
+    {
+      "name": "conv0",
+      "inChannels": 1,
+      "outChannels": 1,
+      "pixelX": 4,
+      "pixelY": 4,
+      "kernelSize": 2,
+      "stride": 1,
+      "padding": 0,
+      "weights": [1, 0, 0, 1],
+      "bias": [1],
+      "requantizationScale": 0.5,
+      "relu": false
+    },
+    {
+      "name": "conv1",
+      "inChannels": 1,
+      "outChannels": 1,
+      "pixelX": 3,
+      "pixelY": 3,
+      "kernelSize": 2,
+      "stride": 1,
+      "padding": 0,
+      "weights": [1, -1, 0, 1],
+      "bias": [-1],
+      "requantizationScale": 1.0,
+      "relu": false
+    }
+  ]
+}
