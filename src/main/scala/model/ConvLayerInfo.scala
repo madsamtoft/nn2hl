@@ -5,8 +5,8 @@ import org.json4s._
 import org.json4s.native.JsonMethods._
 
 /** One layer in the sequential ConvMAC program. All zero points are zero.
-  * pixelX/pixelY describe input width/height. Weights use flattened
-  * [output channel][input channel][kernel row][kernel column] order.
+  * pixelX/pixelY describe input width/height. Weights are stored separately.
+  * bias is one signed INT32 value shared by every output channel.
   */
 case class ConvLayerInfo(
   name: String,
@@ -17,8 +17,7 @@ case class ConvLayerInfo(
   kernelSize: Int,
   stride: Int = 1,
   padding: Int = 0,
-  weights: Vector[BigInt],
-  bias: Vector[BigInt],
+  bias: Int = 0,
   requantizationScale: Double = 1.0,
   relu: Boolean = false
 ) {
@@ -39,13 +38,12 @@ case class ConvLayerInfo(
 
   def inputElements: Int = checkedSize(BigInt(inChannels) * pixelY * pixelX, "input element count")
   def outputElements: Int = checkedSize(BigInt(outChannels) * outputHeight * outputWidth, "output element count")
-  def weightElements: Int = checkedSize(BigInt(outChannels) * inChannels * kernelSize * kernelSize, "weight element count")
 }
 
 object ConvLayerInfo {
   private val layerFields = Set(
     "name", "inChannels", "outChannels", "pixelX", "pixelY", "kernelSize",
-    "stride", "padding", "weights", "bias", "requantizationScale", "relu"
+    "stride", "padding", "bias", "requantizationScale", "relu"
   )
 
   /** Read and validate a version-1 layer document before elaborating hardware. */
@@ -69,8 +67,7 @@ object ConvLayerInfo {
         kernelSize = integer(entry \ "kernelSize", s"$name.kernelSize"),
         stride = optionalInt(entry, "stride", 1),
         padding = optionalInt(entry, "padding", 0),
-        weights = signedValues(entry \ "weights", s"$name.weights"),
-        bias = signedValues(entry \ "bias", s"$name.bias"),
+        bias = optionalInt(entry, "bias", 0),
         requantizationScale = entry \ "requantizationScale" match {
           case JNothing => 1.0
           case JInt(value) => value.toDouble
@@ -103,11 +100,6 @@ object ConvLayerInfo {
       require(paddedWidth.isValidInt && paddedHeight.isValidInt, s"$name: padded dimensions exceed Int range")
       require(paddedWidth >= kernelSize && paddedHeight >= kernelSize, s"$name: kernel does not fit padded input")
       require(inputElements > 0 && outputElements > 0, s"$name: invalid tensor size")
-      require(weights.size == weightElements, s"$name: expected $weightElements weights, found " + weights.size)
-      require(bias.size == outChannels, s"$name: expected $outChannels bias values, found " + bias.size)
-      require(weights.forall(v => v >= -128 && v <= 127), s"$name: weights must fit signed INT8")
-      require(bias.forall(v => v >= BigInt(Int.MinValue) && v <= BigInt(Int.MaxValue)),
-        s"$name: bias must fit signed INT32")
       val scaled = requantizationScale * (1L << 30).toDouble
       require(java.lang.Double.isFinite(requantizationScale) && requantizationScale > 0.0,
         s"$name: requantizationScale must be finite and positive")
@@ -147,9 +139,4 @@ object ConvLayerInfo {
     case _ => throw new IllegalArgumentException(s"$description must be an array")
   }
 
-  private def signedValues(json: JValue, description: String): Vector[BigInt] =
-    array(json, description).map {
-      case JInt(value) => value
-      case _ => throw new IllegalArgumentException(s"$description must contain integers")
-    }
 }
