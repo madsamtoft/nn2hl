@@ -7,6 +7,11 @@ class TopConvMACTest extends AnyFlatSpec with ChiselScalatestTester {
   it should "load each JSON layer into ConvMAC only when requested" in {
     val layers = ConvLayerInfo.load("config/conv_layers.json")
     test(new TopConvMAC(layers)).withAnnotations(Seq(WriteVcdAnnotation)) { dut =>
+      dut.io.bias.poke(0.S)
+      dut.io.start.poke(false.B)
+      dut.io.activationValid.poke(false.B)
+      dut.io.activation.poke(0.S)
+      dut.io.weight.poke(0.S)
       dut.io.layerIndex.poke(0.U)
       dut.io.load.poke(false.B)
       dut.io.loaded.expect(false.B)
@@ -16,6 +21,7 @@ class TopConvMACTest extends AnyFlatSpec with ChiselScalatestTester {
         dut.io.selectionValid.expect(true.B)
         dut.clock.step()
         dut.io.activeInfo.pixelX.expect((if (index == 0) 0 else layers(index-1).pixelX).U)
+        dut.io.bias.poke(layer.bias.S)
         dut.io.load.poke(true.B)
         dut.clock.step()
         dut.io.loaded.expect(true.B)
@@ -36,6 +42,11 @@ class TopConvMACTest extends AnyFlatSpec with ChiselScalatestTester {
   it should "ignore invalid indices without overwriting the stored entry" in {
     val layer = ConvLayerInfo.load("config/conv_layers.json").head
     test(new TopConvMAC(Seq(layer))) { dut =>
+      dut.io.bias.poke(0.S)
+      dut.io.start.poke(false.B)
+      dut.io.activationValid.poke(false.B)
+      dut.io.activation.poke(0.S)
+      dut.io.weight.poke(0.S)
       dut.io.layerIndex.poke(0.U)
       dut.io.load.poke(true.B)
       dut.clock.step()
