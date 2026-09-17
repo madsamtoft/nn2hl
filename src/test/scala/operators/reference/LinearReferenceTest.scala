@@ -9,8 +9,7 @@ import topHelper.DataTypes._
 import testHelper.ReferenceUtils._
 import org.scalatest.flatspec.AnyFlatSpec
 
-import java.nio.file.{Files, Paths}
-import scala.jdk.CollectionConverters._
+import java.nio.file.Paths
 
 class LinearReferenceTest extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "Linear ONNX reference"
@@ -25,58 +24,52 @@ class LinearReferenceTest extends AnyFlatSpec with ChiselScalatestTester {
   private val bias = model.parameter(linearNode.bias.name)
   private val vectorDirectory = Paths.get("verification", "vectors", modelName, "002_linear")
 
-  private val tests =
-    Files.list(vectorDirectory).iterator().asScala
-      .filter(_.getFileName.toString.startsWith("input_"))
-      .toSeq.sortBy(_.getFileName.toString)
+  it should "match all ONNX reference vectors" in {
+    val vectors = referenceVectorPaths(vectorDirectory)
 
-  for ((inputPath, testIndex) <- tests.zipWithIndex) {
+    test(new Module {
+      val io = IO(new Bundle {
+        val in = Input(Vec(inFeatures, SInt(activationBitWidth.W)))
+        val out = Output(Vec(outFeatures, SInt(activationBitWidth.W)))
+      })
 
-    it should s"match ONNX reference - test $testIndex" in {
+      val linear = Module(new Linear(inFeatures, outFeatures))
 
-      val outputPath =
-        vectorDirectory.resolve(
-          f"output_$testIndex%03d.hex"
-        )
+      linear.io.in := io.in
 
-      test(new Module {
-          val io = IO(new Bundle {
-            val in = Input(Vec(inFeatures, SInt(activationBitWidth.W)))
-            val out = Output(Vec(outFeatures, SInt(activationBitWidth.W)))
-          })
+      for { out <- 0 until outFeatures; in <- 0 until inFeatures } {
+        linear.io.weights(out)(in) := weights(out, in).S(weightBitWidth.W)
+      }
 
-          val linear = Module(new Linear(inFeatures, outFeatures))
+      for (out <- 0 until outFeatures) {
+        linear.io.bias(out) := bias(out).S(biasBitWidth.W)
+      }
 
-          linear.io.in := io.in
+      val requant = Module(new Requantize(Seq(outFeatures), accumulatorBitWidth, activationBitWidth,
+        linearNode.requantization.scale, linearNode.output.zeroPoint))
 
-          for { out <- 0 until outFeatures; in <- 0 until inFeatures } {
-            linear.io.weights(out)(in) := weights(out, in).S(weightBitWidth.W)
+      requant.io.in := linear.io.out
+      io.out := requant.io.out
+    }).withAnnotations(Seq(VerilatorBackendAnnotation)) { dut =>
+      for ((inputPath, outputPath) <- vectors) {
+        withClue(s"$inputPath -> $outputPath: ") {
+          val input = readSignedHex(inputPath, activationBitWidth)
+          val expected = readSignedHex(outputPath, activationBitWidth)
+          assert(input.size == inFeatures, s"Expected $inFeatures inputs, got ${input.size}")
+          assert(expected.size == outFeatures, s"Expected $outFeatures outputs, got ${expected.size}")
+
+          for (i <- input.indices) {
+            dut.io.in(i).poke(input(i).S)
           }
 
-          for (out <- 0 until outFeatures) {
-            linear.io.bias(out) := bias(out).S(biasBitWidth.W)
+          for (i <- expected.indices) {
+            dut.io.out(i).expect(expected(i).S, s"$inputPath -> $outputPath output[$i]")
           }
-
-          val requant = Module(new Requantize(Seq(outFeatures), accumulatorBitWidth, activationBitWidth,
-            linearNode.requantization.scale, linearNode.output.zeroPoint))
-
-          requant.io.in := linear.io.out
-          io.out := requant.io.out
-        }
-      ).withAnnotations(Seq(VerilatorBackendAnnotation)
-      ) { dut =>
-
-        val input = readSignedHex(inputPath, activationBitWidth)
-        val expected = readSignedHex(outputPath, activationBitWidth)
-
-        for (i <- input.indices) {
-          dut.io.in(i).poke(input(i).S)
-        }
-
-        for (i <- expected.indices) {
-          dut.io.out(i).expect(expected(i).S)
+          checkpoint()
         }
       }
     }
+
+    info(s"Checked ${vectors.size} reference vectors")
   }
 }

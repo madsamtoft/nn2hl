@@ -9,8 +9,7 @@ import topHelper.DataTypes._
 import testHelper.ReferenceUtils._
 import org.scalatest.flatspec.AnyFlatSpec
 
-import java.nio.file.{Files, Paths}
-import scala.jdk.CollectionConverters._
+import java.nio.file.Paths
 
 class ConvReferenceTest extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "Conv ONNX reference"
@@ -34,49 +33,56 @@ class ConvReferenceTest extends AnyFlatSpec with ChiselScalatestTester {
   private val bias = model.parameter(convNode.bias.name)
   private val vectorDirectory = Paths.get("verification", "vectors", modelName, "000_conv")
 
-  private val tests =
-    Files.list(vectorDirectory).iterator().asScala
-      .filter(_.getFileName.toString.startsWith("input_"))
-      .toSeq.sortBy(_.getFileName.toString)
+  it should "match all ONNX reference vectors" in {
+    val vectors = referenceVectorPaths(vectorDirectory)
 
-  for ((inputPath, testIndex) <- tests.zipWithIndex) {
-    it should s"match ONNX reference - test $testIndex" in {
-      val outputPath = vectorDirectory.resolve(f"output_$testIndex%03d.hex")
-      test(new Module {
-          val io = IO(new Bundle {
-            val in = Input(Vec(inChannels, Vec(inputHeight, Vec(inputWidth, SInt(activationBitWidth.W)))))
-            val out = Output(topHelper.TensorUtils.tensor(outputShape, SInt(activationBitWidth.W)))
-          })
+    test(new Module {
+      val io = IO(new Bundle {
+        val in = Input(Vec(inChannels, Vec(inputHeight, Vec(inputWidth, SInt(activationBitWidth.W)))))
+        val out = Output(topHelper.TensorUtils.tensor(outputShape, SInt(activationBitWidth.W)))
+      })
 
-          val conv = Module(new Conv(inChannels, outChannels,
-            inputHeight, inputWidth, kernelSize, stride, padding))
+      val conv = Module(new Conv(inChannels, outChannels,
+        inputHeight, inputWidth, kernelSize, stride, padding))
 
-          conv.io.in := io.in
+      conv.io.in := io.in
 
-          for { oc <- 0 until outChannels; ic <- 0 until inChannels
-                kh <- 0 until kernelSize; kw <- 0 until kernelSize } {
-            conv.io.weights(oc)(ic)(kh)(kw) := weights(oc, ic, kh, kw).S(weightBitWidth.W)
+      for { oc <- 0 until outChannels; ic <- 0 until inChannels
+            kh <- 0 until kernelSize; kw <- 0 until kernelSize } {
+        conv.io.weights(oc)(ic)(kh)(kw) := weights(oc, ic, kh, kw).S(weightBitWidth.W)
+      }
+
+      for (oc <- 0 until outChannels) {
+        conv.io.bias(oc) := bias(oc).S(biasBitWidth.W)
+      }
+
+      val relu = Module(new ReLu(outputShape))
+
+      relu.io.in := conv.io.out
+
+      val requant = Module(new Requantize(outputShape, accumulatorBitWidth,
+        activationBitWidth, convNode.requantization.scale, convNode.output.zeroPoint))
+
+      requant.io.in := relu.io.out
+      io.out := requant.io.out
+    }).withAnnotations(Seq(VerilatorBackendAnnotation)) { dut =>
+      val outputs = dut.io.out.asInstanceOf[Vec[_]].getElements
+        .flatMap {
+          case vec: Vec[_] => vec.getElements.flatMap {
+            case inner: Vec[_] => inner.getElements.map(_.asInstanceOf[SInt])
+            case _ => Seq.empty
           }
-
-          for (oc <- 0 until outChannels) {
-            conv.io.bias(oc) := bias(oc).S(biasBitWidth.W)
-          }
-
-          val relu = Module(new ReLu(outputShape))
-
-          relu.io.in := conv.io.out
-
-          val requant = Module(new Requantize(outputShape, accumulatorBitWidth,
-            activationBitWidth, convNode.requantization.scale, convNode.output.zeroPoint))
-
-          requant.io.in := relu.io.out
-          io.out := requant.io.out
+          case _ => Seq.empty
         }
-      ).withAnnotations(Seq(VerilatorBackendAnnotation))
-      { dut =>
 
+      assert(outputs.length == outputShape.product)
+
+      for ((inputPath, outputPath) <- vectors) withClue(s"$inputPath -> $outputPath: ") {
         val input = readSignedHex(inputPath, activationBitWidth)
         val expected = readSignedHex(outputPath, activationBitWidth)
+
+        assert(input.length == inChannels * inputHeight * inputWidth, "Incorrect input vector length")
+        assert(expected.length == outputShape.product, "Incorrect output vector length")
 
         var index = 0
 
@@ -85,18 +91,13 @@ class ConvReferenceTest extends AnyFlatSpec with ChiselScalatestTester {
           index += 1
         }
 
-        val outputs = dut.io.out.asInstanceOf[Vec[_]].getElements
-          .flatMap {
-            case vec: Vec[_] => vec.getElements.flatMap {
-                case inner: Vec[_] => inner.getElements.map(_.asInstanceOf[SInt])
-                case _ => Seq.empty
-              }
-            case _ => Seq.empty
-          }
-
-        assert(outputs.length == expected.length)
-        outputs.zip(expected).foreach { case (out, value) => out.expect(value.S) }
+        outputs.zip(expected).zipWithIndex.foreach { case ((out, value), i) =>
+          out.expect(value.S, s"$inputPath -> $outputPath output[$i]")
+        }
+        checkpoint()
       }
     }
+
+    info(s"Checked ${vectors.size} reference vectors")
   }
 }
