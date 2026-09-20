@@ -17,7 +17,9 @@ class LinearReferenceTest extends AnyFlatSpec with ChiselScalatestTester {
 
   private val modelName = "simple_mnist_int8"
   private val model = ModelLoader.load(modelName)
-  private val linearNode = model.nodes(2).asInstanceOf[LinearNode]
+
+  private val linearNode = findNode(model, "Linear node") { case node: LinearNode => node }
+  private val requantNode = findRequantizeAfter(model, linearNode.outputTensor)
   private val weightShape = linearNode.weight.shape
   private val outFeatures = weightShape(0)
   private val inFeatures = weightShape(1)
@@ -46,33 +48,22 @@ class LinearReferenceTest extends AnyFlatSpec with ChiselScalatestTester {
         linear.io.bias(out) := bias(out).S(biasBitWidth.W)
       }
 
-      private val linearNode =
-        model.nodes.collectFirst { case node: LinearNode => node }.getOrElse(
-          throw new IllegalArgumentException("Linear node not found")
-        )
-
-      private val requantNode = findRequantizeAfter(model, linearNode.outputTensor)
-
-      val requant = Module(new Requantize(Seq(outFeatures), accumulatorBitWidth, activationBitWidth,
-        requantNode.requantization.scale, requantNode.output.zeroPoint))
+      val requant = Module(new Requantize(Seq(outFeatures), linearNode.accumulator.bits,
+        requantNode.output.bits, requantNode.requantization.scale, requantNode.output.zeroPoint))
 
       requant.io.in := linear.io.out
       io.out := requant.io.out
     }).withAnnotations(Seq(VerilatorBackendAnnotation)) { dut =>
       for ((inputPath, outputPath) <- vectors) {
         withClue(s"$inputPath -> $outputPath: ") {
-          val input = readSignedHex(inputPath, activationBitWidth)
-          val expected = readSignedHex(outputPath, activationBitWidth)
+          val input = readSignedHex(inputPath, linearNode.input.bits)
+          val expected = readSignedHex(outputPath, requantNode.output.bits)
           assert(input.size == inFeatures, s"Expected $inFeatures inputs, got ${input.size}")
           assert(expected.size == outFeatures, s"Expected $outFeatures outputs, got ${expected.size}")
 
-          for (i <- input.indices) {
-            dut.io.in(i).poke(input(i).S)
-          }
+          pokeElements(dut.io.in, input)
+          expectElements(dut.io.out, expected, s"$inputPath -> $outputPath")
 
-          for (i <- expected.indices) {
-            dut.io.out(i).expect(expected(i).S, s"$inputPath -> $outputPath output[$i]")
-          }
           checkpoint()
         }
       }

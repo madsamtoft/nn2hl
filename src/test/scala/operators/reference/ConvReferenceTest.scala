@@ -17,7 +17,8 @@ class ConvReferenceTest extends AnyFlatSpec with ChiselScalatestTester {
 
   private val modelName = "simple_mnist_int8"
   private val model = ModelLoader.load(modelName)
-  private val convNode = model.nodes(0).asInstanceOf[ConvNode]
+  private val convNode = findNode(model, "Conv node") { case node: ConvNode => node }
+  private val requantNode = findRequantizeAfter(model, convNode.outputTensor)
   private val inputShape = model.inputs.head.shape
   private val inChannels = inputShape(1)
   private val inputHeight = inputShape(2)
@@ -67,34 +68,16 @@ class ConvReferenceTest extends AnyFlatSpec with ChiselScalatestTester {
       requant.io.in := relu.io.out
       io.out := requant.io.out
     }).withAnnotations(Seq(VerilatorBackendAnnotation)) { dut =>
-      val outputs = dut.io.out.asInstanceOf[Vec[_]].getElements
-        .flatMap {
-          case vec: Vec[_] => vec.getElements.flatMap {
-            case inner: Vec[_] => inner.getElements.map(_.asInstanceOf[SInt])
-            case _ => Seq.empty
-          }
-          case _ => Seq.empty
-        }
-
-      assert(outputs.length == outputShape.product)
-
       for ((inputPath, outputPath) <- vectors) withClue(s"$inputPath -> $outputPath: ") {
-        val input = readSignedHex(inputPath, activationBitWidth)
-        val expected = readSignedHex(outputPath, activationBitWidth)
+        val input = readSignedHex(inputPath, convNode.input.bits)
+        val expected = readSignedHex(outputPath, requantNode.output.bits)
 
         assert(input.length == inChannels * inputHeight * inputWidth, "Incorrect input vector length")
         assert(expected.length == outputShape.product, "Incorrect output vector length")
 
-        var index = 0
+        pokeElements(dut.io.in, input)
+        expectElements(dut.io.out, expected, s"$inputPath -> $outputPath")
 
-        for { c <- 0 until inChannels; h <- 0 until inputHeight; w <- 0 until inputWidth } {
-          dut.io.in(c)(h)(w).poke(input(index).S)
-          index += 1
-        }
-
-        outputs.zip(expected).zipWithIndex.foreach { case ((out, value), i) =>
-          out.expect(value.S, s"$inputPath -> $outputPath output[$i]")
-        }
         checkpoint()
       }
     }
