@@ -81,6 +81,9 @@ verify-model: reference
 		-Dtests=$(TEST_VECTORS) \
 		"testOnly ModelTopTest"
 
+verify-operators: reference
+	sbt "testOnly operators.reference.* -- -oD"
+
 coverage:
 	sbt coverageTest
 
