@@ -5,21 +5,21 @@ import chisel3.util.MixedVec
 import testHelper.TestUtils._
 import topHelper.TensorUtils.tensor
 
-class ModelReferenceTop(modelName: String) extends Module {
+class ModelReferenceTop(model: QuantizedModel, nodes: Seq[ModelNode], inputInfo: TensorInfo, outputInfos: Seq[TensorInfo]) extends Module {
+  require(nodes.nonEmpty,
+    "ModelReferenceTop requires at least one node"
+  )
 
-  private val model = ModelLoader.load(modelName)
-  private val inputName = model.inputs.head.name
-  private val outputName = model.outputs.head.tensor.getOrElse(model.outputs.head.name)
+  require(nodes.length == outputInfos.length,
+    s"Expected one output info per node, got " + s"${nodes.length} nodes and ${outputInfos.length} output infos"
+  )
 
-  private val inputInfo = tensorInfo(model, inputName)
-  private val outputInfo = tensorInfo(model, outputName)
-
-  private val nodeInfos = model.nodes.map { node =>nodeOutputInfo(model, node) }
+  private val finalOutputInfo = outputInfos.last
 
   val io = IO(new Bundle {
     val in = Input(tensor(inputInfo.shape, SInt(inputInfo.bits.W)))
-    val out = Output(tensor(outputInfo.shape, SInt(outputInfo.bits.W)))
-    val nodes = Output(MixedVec(nodeInfos.map { info => Vec(info.shape.product, SInt(info.bits.W)) }))
+    val out = Output(tensor(finalOutputInfo.shape, SInt(finalOutputInfo.bits.W)))
+    val nodes = Output(MixedVec(outputInfos.map { info => Vec(info.shape.product, SInt(info.bits.W)) }))
   })
 
   private def getElements(data: Data): Seq[SInt] =
@@ -29,16 +29,35 @@ class ModelReferenceTop(modelName: String) extends Module {
       case other => throw new IllegalArgumentException(s"Unsupported data type: $other")
     }
 
-  val input = HardwareTensor(io.in, inputInfo.shape, inputInfo.bits)
-  val graph = ModelGraph.build(model, input)
-  io.out := graph.output.data
+  // Block input
+  var current = HardwareTensor(io.in, inputInfo.shape, inputInfo.bits)
 
-  graph.nodeOutputs.zipWithIndex.foreach {
+  // Build nodes sequentially
+  val nodeOutputs = nodes.map { node =>
+      val output = ModelBuilder.build(model, node, current)
+      current = output
+      output
+    }
+
+  // Expose intermediate node outputs
+  nodeOutputs.zipWithIndex.foreach {
     case (output, index) =>
       val elements = getElements(output.data)
-      require(elements.length == nodeInfos(index).shape.product,
-        s"Node '${model.nodes(index).name}' " + s"produced ${elements.length} elements, " + s"expected ${nodeInfos(index).shape.product}")
+      val expectedInfo = outputInfos(index)
 
-      io.nodes(index) := VecInit(elements)
-  }
+      require(output.shape == expectedInfo.shape,
+        s"Node '${nodes(index).name}' produced shape " + s"${output.shape.mkString("[", ", ", "]")}, expected " + s"${expectedInfo.shape.mkString("[", ", ", "]")}"
+      )
+
+      require(output.bitWidth == expectedInfo.bits,
+        s"Node '${nodes(index).name}' produced ${output.bitWidth} bits, " + s"expected ${expectedInfo.bits}"
+      )
+
+      require(elements.length == expectedInfo.shape.product,
+        s"Node '${nodes(index).name}' produced ${elements.length} elements, " + s"expected ${expectedInfo.shape.product}"
+      )
+      io.nodes(index) := VecInit(elements)}
+
+  // Block output
+  io.out := nodeOutputs.last.data
 }
