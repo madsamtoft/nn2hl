@@ -7,7 +7,6 @@ import numpy as np
 import onnx
 import onnxruntime as ort
 
-
 ROOT = Path(__file__).resolve().parent.parent
 ARTIFACTS = ROOT / "artifacts"
 VERIFICATION = ROOT / "verification"
@@ -59,14 +58,10 @@ def get_quantization(model_json):
     quantization = model_json["quantization"]
 
     if input_name not in quantization:
-        raise ValueError(
-            f"No quantization information for input '{input_name}'"
-        )
+        raise ValueError(f"No quantization information for input '{input_name}'")
 
     if output_tensor not in quantization:
-        raise ValueError(
-            f"No quantization information for output '{output_tensor}'"
-        )
+        raise ValueError(f"No quantization information for output '{output_tensor}'")
 
     return quantization[input_name], quantization[output_tensor]
 
@@ -77,29 +72,10 @@ def get_integer_range(data_type):
     if data_type == "uint8":
         return 0, 255, np.uint8
 
-    raise ValueError(
-        f"Unsupported quantized type: {data_type}"
-    )
+    raise ValueError(f"Unsupported quantized type: {data_type}")
 
 def dequantize(values, scale, zero_point):
-    return (
-            values.astype(np.float32) - zero_point
-    ) * scale
-
-def quantize(values, scale, zero_point, data_type):
-    minimum, maximum, dtype = get_integer_range(data_type)
-
-    values = np.rint(
-        values / scale
-    ) + zero_point
-
-    values = np.clip(
-        values,
-        minimum,
-        maximum,
-    )
-
-    return values.astype(dtype)
+    return (values.astype(np.float32) - zero_point) * scale
 
 def write_hex(path, values):
     flat = values.reshape(-1)
@@ -111,10 +87,7 @@ def write_hex(path, values):
     with path.open("w") as file:
         for value in flat:
             unsigned = int(value) & mask
-
-            file.write(
-                f"{unsigned:0{digits}X}\n"
-            )
+            file.write(f"{unsigned:0{digits}X}\n")
 
 def get_node_tensor(node, field):
     value = node.get(field)
@@ -170,9 +143,7 @@ def get_operator_references(model_json):
 
 def create_debug_model(source_path,output_path,tensor_names,):
     model = onnx.load(source_path)
-
     model = onnx.shape_inference.infer_shapes(model)
-
     value_infos = {}
 
     for value in list(model.graph.input):
@@ -184,21 +155,16 @@ def create_debug_model(source_path,output_path,tensor_names,):
     for value in list(model.graph.value_info):
         value_infos[value.name] = value
 
-    existing_outputs = {
-        output.name
-        for output in model.graph.output
-    }
+    existing_outputs = {output.name for output in model.graph.output}
 
     for tensor_name in tensor_names:
-
         if tensor_name in existing_outputs:
             continue
 
         if tensor_name not in value_infos:
             raise ValueError(
                 f"Could not determine ONNX type/shape for "
-                f"intermediate tensor '{tensor_name}'"
-            )
+                f"intermediate tensor '{tensor_name}'")
 
         output = model.graph.output.add()
         output.CopyFrom(value_infos[tensor_name])
@@ -208,21 +174,64 @@ def create_debug_model(source_path,output_path,tensor_names,):
     onnx.save(model, output_path)
 
 def quantize_reference(values, quantization):
-    _, _, dtype = get_integer_range(
-        quantization["type"]
-    )
+    _, _, dtype = get_integer_range(quantization["type"])
 
-    # Some ONNX graphs may expose an already-quantized
-    # integer tensor.
     if np.issubdtype(values.dtype, np.integer):
         return values.astype(dtype)
 
-    return quantize(
-        values,
+    session = create_quantize_session(
         scale=quantization["scale"],
         zero_point=quantization["zero_point"],
         data_type=quantization["type"],
+        shape=values.shape,
     )
+
+    return session.run(["output"], { "input": values.astype(np.float32)})[0]
+
+def create_quantize_session(scale, zero_point, data_type, shape):
+    type_map = {
+        "int8": (onnx.TensorProto.INT8, np.int8),
+        "uint8": (onnx.TensorProto.UINT8, np.uint8)
+    }
+
+    if data_type not in type_map:
+        raise ValueError(f"Unsupported quantized type: {data_type}")
+
+    output_type, zero_point_dtype = type_map[data_type]
+
+    input_info = onnx.helper.make_tensor_value_info("input", onnx.TensorProto.FLOAT, list(shape))
+    output_info = onnx.helper.make_tensor_value_info("output", output_type, list(shape))
+
+    scale_tensor = onnx.numpy_helper.from_array(np.array(scale, dtype=np.float32),name="scale",)
+
+    zero_point_tensor = onnx.numpy_helper.from_array(
+        np.array(zero_point, dtype=zero_point_dtype),
+        name="zero_point",
+    )
+
+    quantize_node = onnx.helper.make_node(
+        "QuantizeLinear",
+        inputs=["input", "scale", "zero_point"],
+        outputs=["output"]
+    )
+
+    graph = onnx.helper.make_graph(
+        [quantize_node],
+        "quantize_reference",
+        [input_info],
+        [output_info],
+        initializer=[scale_tensor, zero_point_tensor]
+    )
+
+    model = onnx.helper.make_model(
+        graph,
+        opset_imports=[onnx.helper.make_operatorsetid("", 13)],
+        ir_version=13
+    )
+
+    onnx.checker.check_model(model)
+
+    return ort.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
 
 def create_requantize_session(scale, zero_point, vector_size):
     input_info = onnx.helper.make_tensor_value_info("input", onnx.TensorProto.INT32, [vector_size])
@@ -246,33 +255,22 @@ def create_requantize_session(scale, zero_point, vector_size):
     )
 
     graph = onnx.helper.make_graph(
-        [
-            cast_node,
-            quantize_node,
-        ],
+        [cast_node, quantize_node],
         "requantize_reference",
         [input_info],
         [output_info],
-        initializer=[
-            scale_tensor,
-            zero_point_tensor,
-        ],
+        initializer=[scale_tensor, zero_point_tensor]
     )
 
     model = onnx.helper.make_model(
         graph,
-        opset_imports=[
-            onnx.helper.make_operatorsetid("", 13)
-        ],
-        ir_version=13,
+        opset_imports=[onnx.helper.make_operatorsetid("", 13)],
+        ir_version=13
     )
 
     onnx.checker.check_model(model)
 
-    return ort.InferenceSession(
-        model.SerializeToString(),
-        providers=["CPUExecutionProvider"],
-    )
+    return ort.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
 
 def generate_requantize_inputs(scale, zero_point):
     values = {-1, 0, 1}
@@ -299,16 +297,9 @@ def generate_requantize_references(model_json, output_directory):
         scale = node["requantization"]["scale"]
         zero_point = node["output"]["zero_point"]
 
-        values = generate_requantize_inputs(
-            scale,
-            zero_point,
-        )
+        values = generate_requantize_inputs(scale, zero_point)
 
-        session = create_requantize_session(
-            scale,
-            zero_point,
-            len(values),
-        )
+        session = create_requantize_session(scale, zero_point,len(values),)
 
         outputs = session.run(
             ["output"],
@@ -404,9 +395,7 @@ def main():
     # ========================================================================
 
     with tempfile.TemporaryDirectory() as temp_directory:
-
         debug_onnx_path = (Path(temp_directory) / f"{model_name}_debug.onnx")
-
         create_debug_model(onnx_path, debug_onnx_path, reference_names)
 
         # ONNX Runtime
