@@ -264,6 +264,7 @@ def create_requantize_session(scale, zero_point, vector_size):
         opset_imports=[
             onnx.helper.make_operatorsetid("", 13)
         ],
+        ir_version=13,
     )
 
     onnx.checker.check_model(model)
