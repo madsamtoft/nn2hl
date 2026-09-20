@@ -21,7 +21,7 @@ endif
 # Configuration
 # ============================================================================
 
-MODEL         ?= simple_mnist
+MODEL         ?= denoising_cnn #simple_mnist
 QUANT_MODEL   := $(MODEL)_int8
 DATASET       ?= mnist
 QAT           ?= 1
@@ -74,9 +74,9 @@ extract:
 inspect:
 	$(PYTHON) -m training.inspect_onnx --model $(MODEL)
 
-reference: all
+reference:
 	$(PYTHON) verification/generate_reference.py \
-		--model $(MODEL)_int8 \
+		--model $(QUANT_MODEL) \
 		--tests $(TEST_VECTORS)
 
 verify-model: reference

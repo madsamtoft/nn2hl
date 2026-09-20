@@ -15,6 +15,7 @@ class ModelNodeReferenceTest
     with Matchers {
 
   private val modelName = sys.props.getOrElse("model", "simple_mnist_int8")
+  println(s"Testing model: $modelName")
   private val model = ModelLoader.load(modelName)
 
   model.nodes.foreach { node =>

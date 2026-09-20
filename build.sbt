@@ -1,7 +1,12 @@
 scalaVersion := "2.13.14"
 
 Test / fork := true
-Test / javaOptions += "-Xmx4G"
+Test / javaOptions ++= Seq(
+  "-Xmx4G"
+) ++ Seq(
+  sys.props.get("model").map(value => s"-Dmodel=$value"),
+  sys.props.get("tests").map(value => s"-Dtests=$value")
+).flatten
 
 Compile / run / fork := true
 Compile / run / javaOptions += "-Xmx4G"
