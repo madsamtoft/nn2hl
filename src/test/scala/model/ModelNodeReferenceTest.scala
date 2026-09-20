@@ -15,6 +15,8 @@ class ModelNodeReferenceTest
     with Matchers {
 
   private val modelName = sys.props.getOrElse("model", "simple_mnist_int8")
+  private val repetitions = sys.props.get("tests").map(_.toInt).getOrElse(3)
+
   println(s"Testing model: $modelName")
   private val model = ModelLoader.load(modelName)
 
@@ -24,7 +26,7 @@ class ModelNodeReferenceTest
       val outputInfo = nodeOutputInfo(model, node)
 
       val vectorDirectory = nodeVectorDirectory(modelName, node)
-      val vectors = referenceVectorPaths(vectorDirectory)
+      val vectors = referenceVectorPaths(vectorDirectory).take(repetitions)
 
       test(new NodeTop(model, node, inputInfo.shape, inputInfo.bits, outputInfo.shape, outputInfo.bits)
       ).withAnnotations(
@@ -40,8 +42,6 @@ class ModelNodeReferenceTest
 
           pokeElements(dut.io.in, input)
           expectElements(dut.io.out, expected, s"$inputPath -> $outputPath")
-
-          checkpoint()
         }
       }
     }

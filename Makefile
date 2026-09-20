@@ -20,8 +20,8 @@ endif
 # ============================================================================
 # Configuration
 # ============================================================================
-
-MODEL         ?= denoising_cnn #simple_mnist
+#simple_mnist
+MODEL         ?= denoising_cnn
 QUANT_MODEL   := $(MODEL)_int8
 DATASET       ?= mnist
 QAT           ?= 1
