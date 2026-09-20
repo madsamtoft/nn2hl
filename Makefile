@@ -47,7 +47,7 @@ PART := xc7a200tfbv484-1
 # Targets
 # ============================================================================
 
-.PHONY: all train extract inspect coverage ensure-dependencies clean clean-all
+.PHONY: all train extract inspect reference test verify-model verify-nodes coverage ensure-dependencies clean clean-all
 
 all:
 ifneq ($(QAT),1)
@@ -78,6 +78,12 @@ reference: all
 	$(PYTHON) verification/generate_reference.py \
 		--model $(QUANT_MODEL) \
 		--tests $(TEST_VECTORS)
+
+test: reference
+	sbt \
+		-Dmodel=$(QUANT_MODEL) \
+		-Dtests=$(TEST_VECTORS) \
+		test
 
 verify-model: reference
 	sbt \
