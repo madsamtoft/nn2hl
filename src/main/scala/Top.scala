@@ -3,9 +3,11 @@ import chisel3.util._
 import bundles.{ConvLayerConfigBundle, MemoryBlockIOBundle}
 import model.ConvLayerInfo
 
-/** Runs one selected layer per start pulse, reading sourceBank and writing the other.
+/** Integration scaffold: a window generator with flow control is still required between
+  * the sequential MemHandler stream and TopConvMAC before general convolution can run.
   * While idle, memoryAccess grants external activation preload/readback.
-  * Load CHW activations at address zero; supply OIHW weights directly by weightAddress.
+  * Weights are requested through weightAddress/weightReadEnable and bias is
+  * sampled on load; both are supplied by the external parameter memory.
   * Pulse load, then start on a later cycle. finish pulses after the last write.
   * Results are requantized INT8 values sign-extended in 32-bit activation banks.
   */
@@ -32,6 +34,7 @@ class Top(val layers: Seq[ConvLayerInfo] = ConvLayerInfo.load("config/conv_layer
     val layerIndex = Input(UInt(math.max(1, log2Ceil(layers.size)).W))
     val load = Input(Bool())
     val selectionValid = Output(Bool())
+    val inputCount = Output(UInt(32.W))
     val activeInfo = Output(new ConvLayerConfigBundle)
     val loaded = Output(Bool())
   })
@@ -46,6 +49,7 @@ class Top(val layers: Seq[ConvLayerInfo] = ConvLayerInfo.load("config/conv_layer
   topconv.io.load := io.load
   topconv.io.start := startAccepted
   io.selectionValid := topconv.io.selectionValid
+  io.inputCount := topconv.io.inputCount
   io.activeInfo := topconv.io.activeInfo
   io.loaded := topconv.io.loaded
   io.busy := topconv.io.busy
@@ -68,7 +72,7 @@ class Top(val layers: Seq[ConvLayerInfo] = ConvLayerInfo.load("config/conv_layer
   }
   memHandler.io.sourceBank := sourceBank
   memHandler.io.start := startAccepted
-  memHandler.io.inputCount := topconv.io.activeInfo.inChannels * topconv.io.activeInfo.pixelY * topconv.io.activeInfo.pixelX
+  memHandler.io.inputCount := topconv.io.inputCount
   memHandler.io.writeEnable := topconv.io.resultValid
   memHandler.io.writeData := topconv.io.result
   topconv.io.activationValid := memHandler.io.dataValid

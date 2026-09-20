@@ -1,0 +1,35 @@
+// UNTRAINED EXAMPLE ONLY. Signed INT8 weights, hexadecimal, OIHW per layer.
+// conv0
+01
+01
+01
+01
+01
+01
+01
+01
+// conv1
+01
+01
+01
+01
+01
+01
+01
+01
+01
+01
+01
+01
+01
+01
+01
+01
+01
+01
+01
+01
+01
+01
+01
+01

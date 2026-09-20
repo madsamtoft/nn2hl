@@ -1,0 +1,7 @@
+{
+  "description": "UNTRAINED EXAMPLE ONLY: all weights equal one; replace with exported signed INT8 OIHW weights.",
+  "layers": [
+    { "name": "conv0", "weights": [1, 1, 1, 1, 1, 1, 1, 1] },
+    { "name": "conv1", "weights": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1] }
+  ]
+}

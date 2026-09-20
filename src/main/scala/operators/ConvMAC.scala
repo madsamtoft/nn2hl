@@ -3,7 +3,7 @@ package operators
 import chisel3._
 import chisel3.util._
 import bundles.ConvLayerConfigBundle
-import helpers._
+import helpers.Functions._
 import operators.operatorHelper.MAC
 
 /** Sequential streaming CHW cross-correlation MAC.
@@ -52,7 +52,7 @@ class ConvMAC extends Module {
     val result = Output(SInt(32.W))
   })
 
-  val mac = Module(new MAC)
+  val mac = Module(new MAC(dataWidth = 8, accWidth = 32))
 
   val sIdle :: sCompute :: sEmit :: Nil = Enum(3)
   val state = RegInit(sIdle)
@@ -70,7 +70,6 @@ class ConvMAC extends Module {
   val ky = RegInit(0.U(32.W))
   val kx = RegInit(0.U(32.W))
 
-  val accumulator = RegInit(0.U(32.W))
   val finishReg = RegInit(false.B)
 
   io.info_o := infoReg
@@ -79,19 +78,21 @@ class ConvMAC extends Module {
   io.finish := finishReg
   io.pairReady := state === sCompute
   io.resultValid := state === sEmit
-  io.result := accumulator
+  // MAC stores the product sum; add the shared bias once with 32-bit wrapping.
+  io.result := mac.io.result +% infoReg.bias
 
   // finish is a one-cycle pulse.
   finishReg := false.B
 
   val pairFire = io.pairReady && io.activationValid && io.weightValid
 
-  mac.io.a := io.activation
-  mac.io.b := io.weight
-  mac.io.acc := accumulator
+  mac.io.x_input := io.activation
+  mac.io.y_input := io.weight
+  mac.io.enable := pairFire
+  // Clearing at the end of emit preserves the completed sum for that cycle.
+  // Idle also clears the MAC on the edge that accepts a new start.
+  mac.io.clear := state === sIdle || state === sEmit
 
-  // True while emitting the final output element.
-  val lastOutput = oc === infoReg.outChannels - 1.U && oy === infoReg.outputHeight - 1.U && ox === infoReg.outputWidth - 1.U
 
   switch(state) {
     is(sIdle) {
@@ -116,15 +117,13 @@ class ConvMAC extends Module {
         ic := 0.U
         ky := 0.U
         kx := 0.U
-        accumulator := infoReg.bias
         state := sCompute
       }
     }
 
     is(sCompute) {
       when(pairFire) {
-        accumulator := mac.io.out
-        advanceTap()
+        advanceTap(infoReg, kx, ky, ic, state, sEmit)
       }
     }
 
@@ -133,7 +132,7 @@ class ConvMAC extends Module {
        * resultValid is asserted throughout this state, so the current
        * accumulator value is presented for one complete cycle.
        */
-      advanceOutput()
+      advanceOutput(infoReg, ox, oy, oc, state, sIdle, sCompute, finishReg)
     }
   }
 }

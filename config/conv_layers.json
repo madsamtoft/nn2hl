@@ -10,8 +10,7 @@
       "kernelSize": 2,
       "stride": 1,
       "padding": 0,
-      "bias": 2,
-      "requantizationScale": 0.5,
+      "requantizationScale": 1,
       "relu": false
     },
     {
@@ -23,7 +22,6 @@
       "kernelSize": 2,
       "stride": 1,
       "padding": 0,
-      "bias": -1,
       "requantizationScale": 1.0,
       "relu": false
     }
