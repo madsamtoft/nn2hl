@@ -1,0 +1,48 @@
+package model
+
+import chiseltest._
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
+import chiseltest.simulator.VerilatorBackendAnnotation
+
+import testHelper.TestUtils._
+import testHelper.ReferenceUtils._
+import testHelper._
+
+class ModelNodeReferenceTest
+  extends AnyFlatSpec
+    with ChiselScalatestTester
+    with Matchers {
+
+  private val modelName = sys.props.getOrElse("model", "simple_mnist_int8")
+  private val model = ModelLoader.load(modelName)
+
+  model.nodes.foreach { node =>
+    it should s"match the reference for ${node.name}" in {
+      val inputInfo = nodeInputInfo(model, node)
+      val outputInfo = nodeOutputInfo(model, node)
+
+      val vectorDirectory = nodeVectorDirectory(modelName, node)
+      val vectors = referenceVectorPaths(vectorDirectory)
+
+      test(new NodeTop(model, node, inputInfo.shape, inputInfo.bits, outputInfo.shape, outputInfo.bits)
+      ).withAnnotations(
+        Seq(VerilatorBackendAnnotation)
+      ) { dut =>
+
+        for ((inputPath, outputPath) <- vectors) {
+          val input = readHex(inputPath, inputInfo.bits, inputInfo.signed)
+          val expected = readHex(outputPath, outputInfo.bits, outputInfo.signed)
+
+          input.length shouldBe inputInfo.shape.product
+          expected.length shouldBe outputInfo.shape.product
+
+          pokeElements(dut.io.in, input)
+          expectElements(dut.io.out, expected, s"$inputPath -> $outputPath")
+
+          checkpoint()
+        }
+      }
+    }
+  }
+}

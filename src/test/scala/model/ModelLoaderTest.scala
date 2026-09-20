@@ -203,6 +203,27 @@ class ModelLoaderTest extends AnyFlatSpec with Matchers {
             println(s"Alpha:         ${node.attributes.alpha}")
             println(s"Beta:          ${node.attributes.beta}")
             println(s"TransB:        ${node.attributes.transB}")
+
+            // Tanh
+          case node: TanhNode =>
+            println(s"\n--- Node $index: ${node.nodeType} ---")
+            println(s"Name:          ${node.name}")
+
+            println(s"Input tensor:  ${node.input.tensor}")
+            println(s"Input type:    ${node.input.dataType}")
+            println(s"Input bits:    ${node.input.bits}")
+            println(s"Input signed:  ${node.input.signed}")
+            println(s"Input scale:   ${node.input.scale}")
+            println(s"Input zero pt: ${node.input.zeroPoint}")
+
+            println(s"Output tensor: ${node.output.tensor}")
+            println(s"Output type:   ${node.output.dataType}")
+            println(s"Output bits:   ${node.output.bits}")
+            println(s"Output signed: ${node.output.signed}")
+            println(s"Output scale:  ${node.output.scale}")
+            println(s"Output zero pt:${node.output.zeroPoint}")
+
+            println(s"Output shape:  ${node.outputShape.mkString("[", ", ", "]")}")
         }
     }
 

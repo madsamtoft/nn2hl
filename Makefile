@@ -22,6 +22,7 @@ endif
 # ============================================================================
 
 MODEL         ?= simple_mnist
+QUANT_MODEL   := $(MODEL)_int8
 DATASET       ?= mnist
 QAT           ?= 1
 BATCH_SIZE    ?= 64
@@ -55,6 +56,9 @@ endif
 	$(MAKE) train
 	$(MAKE) extract
 
+compile-model:
+	sbt "runMain ModelTop $(QUANT_MODEL)"
+
 train:
 	$(PYTHON) -m training.train \
 		--model $(MODEL) \
@@ -77,12 +81,20 @@ reference: all
 
 verify-model: reference
 	sbt \
-		-Dmodel=$(MODEL) \
+		-Dmodel=$(QUANT_MODEL) \
 		-Dtests=$(TEST_VECTORS) \
 		"testOnly ModelTopTest"
 
-verify-operators: reference
-	sbt "testOnly operators.reference.* -- -oD"
+verify-nodes: reference
+	sbt \
+		-Dmodel=$(QUANT_MODEL) \
+		"testOnly model.ModelNodeReferenceTest"
+
+verify: reference
+	sbt \
+		-Dmodel=$(QUANT_MODEL) \
+		-Dtests=$(TEST_VECTORS) \
+		"testOnly ModelTopTest model.ModelNodeReferenceTest"
 
 coverage:
 	sbt coverageTest

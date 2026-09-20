@@ -6,6 +6,8 @@ import scala.io.Source
 import org.json4s._
 import org.json4s.native.JsonMethods._
 
+import model.ModelShapes._
+
 object ModelLoader {
 
   implicit private val formats: Formats = DefaultFormats
@@ -45,7 +47,7 @@ object ModelLoader {
     val parameterFormat = ParameterFormat(string(parameterFormatJson, "encoding"), int(parameterFormatJson, "values_per_line"))
     val inputs = array(json, "inputs").map(parseModelIO)
     val outputs = array(json, "outputs").map(parseModelIO)
-    val expandedNodes = array(json, "nodes").flatMap(parseNode)
+    val expandedNodes = parseNodes(array(json, "nodes"), inputs)
     val nodes = orderNodes(expandedNodes, modelInputs = inputs.map(_.name).toSet)
     val quantization = parseQuantization(json \ "quantization")
     val parameters = parseParameters(json \ "parameters", modelDirectory)
@@ -57,16 +59,59 @@ object ModelLoader {
   // Graph
   // ==========================================================================
 
-  private def parseNode(json: JValue): Seq[ModelNode] =
+  private def parseNodes(jsonNodes: Seq[JValue], inputs: Seq[ModelIO]): Seq[ModelNode] = {
+    val tensorShapes = scala.collection.mutable.Map.empty[String, Seq[Int]]
+    inputs.foreach { input =>
+      require(input.shape.nonEmpty && input.shape.head == 1, s"Expected batch size 1 for input '${input.name}', " + s"got ${input.shape.mkString("[", ", ", "]")}")
+      tensorShapes(input.name) = input.shape.tail
+    }
+
+    val parsedNodes = scala.collection.mutable.ArrayBuffer.empty[ModelNode]
+    var remaining = jsonNodes.toVector
+
+    while (remaining.nonEmpty) {
+      val ready = remaining.filter { json =>tensorShapes.contains(nodeTensor(json, "input")) }
+      require(ready.nonEmpty, s"Could not resolve node shapes. Remaining nodes: ${remaining.map(json => string(json, "name")).mkString(", ")}")
+
+      ready.foreach { json =>
+        val inputTensor = nodeTensor(json, "input")
+        val inputShape = tensorShapes(inputTensor)
+        val nodes = parseNode(json, inputShape)
+        var currentShape = inputShape
+
+        nodes.foreach { node =>
+          currentShape =
+            node match {
+              case node: ConvNode => node.outputShape
+              case node: FlattenNode => node.outputShape
+              case node: LinearNode => node.outputShape
+              case node: ReshapeNode => node.shape
+              case node: TanhNode => node.outputShape
+              case _: ReLuNode => currentShape
+              case _: RequantizeNode => currentShape
+              case other => throw new IllegalArgumentException(s"Unsupported node type '${other.nodeType}'")
+            }
+          tensorShapes(node.outputTensor) = currentShape
+        }
+        parsedNodes ++= nodes
+      }
+      remaining = remaining.filterNot(ready.contains)
+    }
+
+    parsedNodes.toSeq
+  }
+
+  private def parseNode(json: JValue, inputShape: Seq[Int]): Seq[ModelNode] =
     string(json, "type") match {
-      case "Conv" => parseConvNodes(json)
-      case "Flatten" => Seq(parseFlattenNode(json))
+      case "Conv" => parseConvNodes(json, inputShape)
+      case "Flatten" => Seq(parseFlattenNode(json, inputShape))
+      case "Linear" => parseLinearNodes(json, inputShape)
       case "Reshape" => Seq(parseReshapeNode(json))
-      case "Linear" => parseLinearNodes(json)
+      case "Tanh" => Seq(parseTanhNode(json, inputShape))
       case other => throw new IllegalArgumentException(s"Unsupported model node type: '$other'")
     }
 
-  private def parseConvNodes(json: JValue): Seq[ModelNode] = {
+  private def parseConvNodes(json: JValue, inputShape: Seq[Int]): Seq[ModelNode] = {
     val name = string(json, "name")
     val attributes = json \ "attributes"
 
@@ -92,7 +137,9 @@ object ModelLoader {
     val convAttributes = ConvAttributes(intSeq(attributes, "dilations"), int(attributes, "group"),
       intSeq(attributes, "kernel_shape"), intSeq(attributes, "pads"), intSeq(attributes, "strides"))
 
-    val conv = ConvNode(name, input, weight, bias, accumulator, convOutput, convAttributes)
+    val outputShape = convOutputShape(inputShape, weight.shape, convAttributes)
+
+    val conv = ConvNode(name, input, weight, bias, accumulator, convOutput, outputShape, convAttributes)
     var currentTensor = conv.outputTensor
 
     val extraNodes = scala.collection.mutable.ArrayBuffer.empty[ModelNode]
@@ -119,15 +166,18 @@ object ModelLoader {
     Seq(conv) ++ extraNodes
   }
 
-  private def parseFlattenNode(json: JValue): FlattenNode = {
+  private def parseFlattenNode(json: JValue, inputShape: Seq[Int]): FlattenNode = {
     val attributes = json \ "attributes"
-    FlattenNode(string(json, "name"), string(json, "input"), string(json, "output"), FlattenAttributes(int(attributes, "axis")))
+
+    val axis = int(attributes, "axis")
+    require(axis == 1, s"Flatten currently supports axis=1, found $axis")
+
+    val outputShape = Seq(inputShape.product)
+
+    FlattenNode(string(json, "name"), string(json, "input"), string(json, "output"), outputShape, FlattenAttributes(int(attributes, "axis")))
   }
 
-  private def parseReshapeNode(json: JValue): ReshapeNode =
-    ReshapeNode(string(json, "name"), string(json, "input"), string(json, "output"), intSeq(json, "shape"))
-
-  private def parseLinearNodes(json: JValue): Seq[ModelNode] = {
+  private def parseLinearNodes(json: JValue, inputShape: Seq[Int]): Seq[ModelNode] = {
     val name = string(json, "name")
     val attributes = json \ "attributes"
 
@@ -150,7 +200,13 @@ object ModelLoader {
 
     val linearAttributes = LinearAttributes(double(attributes, "alpha"), double(attributes, "beta"), int(attributes, "transB"))
 
-    val linear = LinearNode(name, input, weight, bias, accumulator, linearOutput, linearAttributes)
+    require(weight.shape.length == 2, s"Linear '$name' expects weights [OF,IF], got ${ weight.shape.mkString("[", ", ", "]") }")
+    require(inputShape.length == 1, s"Linear '$name' expects input [features], got ${ inputShape.mkString("[", ", ", "]") }")
+    require(inputShape.head == weight.shape(1), s"Linear '$name' expects ${weight.shape(1)} input features, " + s"got ${inputShape.head}")
+
+    val outputShape = Seq(weight.shape(0))
+
+    val linear = LinearNode(name, input, weight, bias, accumulator, linearOutput, outputShape, linearAttributes)
 
     var currentTensor = linear.outputTensor
 
@@ -171,6 +227,15 @@ object ModelLoader {
 
     requantization.foreach { info =>extraNodes += RequantizeNode(s"$name/Requantize", currentTensor, output, info) }
     Seq(linear) ++ extraNodes
+  }
+
+  private def parseReshapeNode(json: JValue): ReshapeNode =
+    ReshapeNode(string(json, "name"), string(json, "input"), string(json, "output"), intSeq(json, "shape"))
+
+  private def parseTanhNode(json: JValue, inputShape: Seq[Int]): TanhNode = {
+    val input = parseQuantizedTensor(json \ "input")
+    val output = parseQuantizedTensor(json \ "output")
+    TanhNode(string(json, "name"), input, output, inputShape)
   }
 
   // ==========================================================================
@@ -286,22 +351,29 @@ object ModelLoader {
       case other => throw new IllegalArgumentException(s"Expected optional string '$field', found $other")
     }
 
-  private def int(json: JValue, field: String): Int
-    = (json \ field).extract[Int]
+  private def int(json: JValue, field: String): Int =
+    (json \ field).extract[Int]
 
-  private def double(json: JValue, field: String): Double
-    = (json \ field).extract[Double]
+  private def double(json: JValue, field: String): Double =
+    (json \ field).extract[Double]
 
-  private def boolean(json: JValue, field: String): Boolean
-    = (json \ field).extract[Boolean]
+  private def boolean(json: JValue, field: String): Boolean =
+    (json \ field).extract[Boolean]
 
-  private def intSeq(json: JValue, field: String): Seq[Int]
-    = (json \ field).extract[List[Int]]
+  private def intSeq(json: JValue, field: String): Seq[Int] =
+    (json \ field).extract[List[Int]]
 
   private def array(json: JValue, field: String): Seq[JValue] =
     (json \ field) match {
       case JArray(values) => values
       case JNothing | JNull => Seq.empty
       case other => throw new IllegalArgumentException(s"Expected array '$field', found $other")
+    }
+
+  private def nodeTensor(json: JValue, field: String): String =
+    (json \ field) match {
+      case JString(value) => value
+      case value: JObject => string(value, "tensor")
+      case other => throw new IllegalArgumentException(s"Expected tensor reference '$field', found: $other")
     }
 }

@@ -1,6 +1,6 @@
-import chisel3._
+package model
 
-import model._
+import chisel3._
 import operators._
 import topHelper.DataTypes._
 
@@ -33,11 +33,12 @@ object ModelBuilder {
   def build(model: QuantizedModel, node: ModelNode, input: HardwareTensor): HardwareTensor =
     node match {
       case node: ConvNode => buildConv(model, node, input)
+      case node: FlattenNode => buildFlatten(node, input)
+      case node: LinearNode => buildLinear(model, node, input)
       case node: ReLuNode => buildReLu(node, input)
       case node: RequantizeNode => buildRequantize(node, input)
-      case node: FlattenNode => buildFlatten(node, input)
       case node: ReshapeNode => buildReshape(node, input)
-      case node: LinearNode => buildLinear(model, node, input)
+      case node: TanhNode => buildTanh(node, input)
       case other => throw new IllegalArgumentException(s"Unsupported node type: ${other.nodeType}")
     }
 
@@ -103,26 +104,6 @@ object ModelBuilder {
   }
 
   // ==========================================================================
-  // ReLu
-  // ==========================================================================
-
-  private def buildReLu(node: ReLuNode, input: HardwareTensor): HardwareTensor = {
-    val relu = Module(new ReLu(input.shape))
-    relu.io.in := input.data
-    HardwareTensor(relu.io.out, input.shape, input.bitWidth)
-  }
-
-  // ==========================================================================
-  // Requantize
-  // ==========================================================================
-
-  private def buildRequantize(node: RequantizeNode, input: HardwareTensor): HardwareTensor = {
-    val requant = Module(new Requantize(input.shape, input.bitWidth, node.output.bits, node.requantization.scale, node.output.zeroPoint))
-    requant.io.in := input.data
-    HardwareTensor(requant.io.out, input.shape, node.output.bits)
-  }
-
-  // ==========================================================================
   // Flatten
   // ==========================================================================
 
@@ -136,29 +117,6 @@ object ModelBuilder {
     flatten.io.in := input.data
 
     HardwareTensor(flatten.io.out, Seq(channels * height * width), input.bitWidth)
-  }
-
-  // ==========================================================================
-  // Reshape
-  // ==========================================================================
-
-  private def buildReshape(node: ReshapeNode, input: HardwareTensor): HardwareTensor = {
-    require(node.shape.nonEmpty, s"Reshape '${node.name}' output shape must not be empty")
-    require(node.shape.forall(_ > 0), s"Reshape '${node.name}' dimensions must be positive, got ${node.shape}")
-
-    val inputElements = input.shape.product
-    val outputElements = node.shape.product
-    require(inputElements == outputElements, s"Reshape '${node.name}' cannot reshape ${input.shape} ($inputElements elements) into ${node.shape} ($outputElements elements)")
-
-    val reshaped = Wire(topHelper.TensorUtils.tensor(node.shape, SInt(input.bitWidth.W)))
-
-    val inputData = getElements(input.data)
-    val outputData = getElements(reshaped)
-    require(inputData.length == outputData.length, s"Reshape '${node.name}' element count mismatch")
-
-    outputData.zip(inputData).foreach { case (out, in) => out := in }
-
-    HardwareTensor(reshaped, node.shape, input.bitWidth)
   }
 
   // ==========================================================================
@@ -203,5 +161,58 @@ object ModelBuilder {
 
     // Linear output
     HardwareTensor(data = linear.io.out, shape = Seq(outFeatures), bitWidth = node.accumulator.bits)
+  }
+
+  // ==========================================================================
+  // ReLu
+  // ==========================================================================
+
+  private def buildReLu(node: ReLuNode, input: HardwareTensor): HardwareTensor = {
+    val relu = Module(new ReLu(input.shape))
+    relu.io.in := input.data
+    HardwareTensor(relu.io.out, input.shape, input.bitWidth)
+  }
+
+  // ==========================================================================
+  // Requantize
+  // ==========================================================================
+
+  private def buildRequantize(node: RequantizeNode, input: HardwareTensor): HardwareTensor = {
+    val requant = Module(new Requantize(input.shape, input.bitWidth, node.output.bits, node.requantization.scale, node.output.zeroPoint))
+    requant.io.in := input.data
+    HardwareTensor(requant.io.out, input.shape, node.output.bits)
+  }
+
+  // ==========================================================================
+  // Reshape
+  // ==========================================================================
+
+  private def buildReshape(node: ReshapeNode, input: HardwareTensor): HardwareTensor = {
+    require(node.shape.nonEmpty, s"Reshape '${node.name}' output shape must not be empty")
+    require(node.shape.forall(_ > 0), s"Reshape '${node.name}' dimensions must be positive, got ${node.shape}")
+
+    val inputElements = input.shape.product
+    val outputElements = node.shape.product
+    require(inputElements == outputElements, s"Reshape '${node.name}' cannot reshape ${input.shape} ($inputElements elements) into ${node.shape} ($outputElements elements)")
+
+    val reshaped = Wire(topHelper.TensorUtils.tensor(node.shape, SInt(input.bitWidth.W)))
+
+    val inputData = getElements(input.data)
+    val outputData = getElements(reshaped)
+    require(inputData.length == outputData.length, s"Reshape '${node.name}' element count mismatch")
+
+    outputData.zip(inputData).foreach { case (out, in) => out := in }
+
+    HardwareTensor(reshaped, node.shape, input.bitWidth)
+  }
+
+  // ==========================================================================
+  // Tanh
+  // ==========================================================================
+
+  private def buildTanh(node: TanhNode, input: HardwareTensor): HardwareTensor = {
+    val tanh = Module(new Tanh(input.shape, node.input.scale, node.output.scale, node.input.zeroPoint, node.output.zeroPoint))
+    tanh.io.in := input.data
+    HardwareTensor(tanh.io.out, input.shape, node.output.bits)
   }
 }

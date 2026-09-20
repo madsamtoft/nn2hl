@@ -3,10 +3,38 @@ package testHelper
 import chisel3._
 import chiseltest._
 import model._
+import java.nio.file.{Path, Paths}
 
 object TestUtils {
 
   case class QuantizedFormat(bits: Int, signed: Boolean)
+
+  case class TensorInfo(shape: Seq[Int], bits: Int, signed: Boolean)
+
+  private def tensorInfo(model: QuantizedModel, tensorName: String): TensorInfo = {
+    model.inputs.find(_.name == tensorName) match {
+      case Some(input) =>
+        require(input.shape.nonEmpty && input.shape.head == 1, s"Expected batch size 1 for model input '$tensorName', got " + input.shape.mkString("[", ", ", "]"))
+        val quantization = model.quantization.getOrElse(tensorName, throw new IllegalArgumentException(s"No quantization information for tensor '$tensorName'"))
+        val (bits, signed) =
+          quantization.dataType.toLowerCase match {
+            case "int8"   => (8, true)
+            case "uint8"  => (8, false)
+            case "int16"  => (16, true)
+            case "uint16" => (16, false)
+            case "int32"  => (32, true)
+            case "uint32" => (32, false)
+            case other => throw new IllegalArgumentException(s"Unsupported quantized type '$other' for tensor '$tensorName'")
+          }
+        TensorInfo(input.shape.tail, bits, signed)
+
+      case None =>
+        val producer = model.nodes.find(_.outputTensor == tensorName).getOrElse(
+          throw new IllegalArgumentException(s"No producer found for tensor '$tensorName' in model '${model.name}'")
+        )
+        nodeOutputInfo(model, producer)
+    }
+  }
 
   def getElements(data: Data): Seq[SInt] =
     data match {
@@ -30,10 +58,14 @@ object TestUtils {
     }
   }
 
-  def findNode[T](model: QuantizedModel, description: String)(select: PartialFunction[ModelNode, T]): T =
+  def findNodeOfType[T](model: QuantizedModel, description: String)(select: PartialFunction[ModelNode, T]): T =
     model.nodes.collectFirst(select).getOrElse(
-      throw new IllegalArgumentException(s"$description not found in model '${model.name}'"
+      throw new IllegalArgumentException(s"$description not found in model '${model.name}'")
     )
+
+  def findNode(model: QuantizedModel, name: String): ModelNode =
+    model.nodes.find(_.name == name).getOrElse(
+      throw new IllegalArgumentException(s"Node '$name' not found in model '${model.name}'")
     )
 
   def findRequantizeAfter(model: QuantizedModel, startTensor: String): RequantizeNode = {
@@ -53,25 +85,38 @@ object TestUtils {
   }
 
   def inputFormat(model: QuantizedModel): QuantizedFormat = {
-    val inputName = model.inputs.head.name
-
-    model.nodes.find(_.inputTensor == inputName) match {
-      case Some(node: ConvNode) => QuantizedFormat(node.input.bits, node.input.signed)
-      case Some(node: LinearNode) => QuantizedFormat(node.input.bits, node.input.signed)
-      case Some(other) => throw new IllegalArgumentException(s"Cannot determine model input representation from ${other.nodeType}")
-      case None => throw new IllegalArgumentException(s"No node consumes model input '$inputName'")
-    }
+    val info = tensorInfo(model, model.inputs.head.name)
+    QuantizedFormat(info.bits, info.signed)
   }
 
   def outputFormat(model: QuantizedModel): QuantizedFormat = {
-    val outputName = model.outputs.head.tensor.getOrElse(model.outputs.head.name)
+    val outputTensor = model.outputs.head.tensor.getOrElse(model.outputs.head.name)
+    val info = tensorInfo(model, outputTensor)
+    QuantizedFormat(info.bits, info.signed)
+  }
 
-    model.nodes.find(_.outputTensor == outputName) match {
-      case Some(node: RequantizeNode) => QuantizedFormat(node.output.bits, node.output.signed)
-      case Some(node: ConvNode) => QuantizedFormat(node.accumulator.bits, node.accumulator.signed)
-      case Some(node: LinearNode) => QuantizedFormat(node.accumulator.bits, node.accumulator.signed)
-      case Some(other) => throw new IllegalArgumentException(s"Cannot determine model output representation from ${other.nodeType}")
-      case None => throw new IllegalArgumentException(s"No node produces model output '$outputName'")
+  def nodeInputInfo (model: QuantizedModel, node: ModelNode): TensorInfo =
+    tensorInfo(model, node.inputTensor)
+
+  def nodeOutputInfo(model: QuantizedModel, node: ModelNode): TensorInfo = {
+    val input = nodeInputInfo(model, node)
+
+    node match {
+      case node: ConvNode => TensorInfo(node.outputShape, node.accumulator.bits, node.accumulator.signed)
+      case _: ReLuNode => input
+      case node: RequantizeNode => TensorInfo(input.shape, node.output.bits, node.output.signed)
+      case node: FlattenNode => TensorInfo(node.outputShape, input.bits, input.signed)
+      case node: LinearNode => TensorInfo(node.outputShape, node.accumulator.bits, node.accumulator.signed)
+      case node: ReshapeNode =>
+        require(input.shape.product == node.shape.product, s"Reshape '${node.name}' changes element count from " + s"${input.shape.product} to ${node.shape.product}")
+        TensorInfo(node.shape, input.bits, input.signed)
+      case node: TanhNode => TensorInfo(node.outputShape, node.output.bits, node.output.signed)
+      case other => throw new IllegalArgumentException(s"Unsupported node type '${other.nodeType}'")
     }
+  }
+
+  def nodeVectorDirectory(modelName: String, node: ModelNode): Path = {
+    val directoryName = node.name.replaceAll("[^A-Za-z0-9._-]+", "_").stripPrefix("_").stripSuffix("_")
+    Paths.get("verification", "vectors", modelName, "nodes", directoryName)
   }
 }

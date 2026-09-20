@@ -28,27 +28,36 @@ class ModelTopTest
     require(model.outputs.length == 1, "ModelTopTest currently expects one model output")
 
     val inputShape = model.inputs.head.shape
+    val outputShape = model.outputs.head.shape
 
-    require(inputShape.nonEmpty && inputShape.head == 1, s"Expected batch size 1, found ${inputShape.mkString("[", ", ", "]")}")
+    require(inputShape.nonEmpty && inputShape.head == 1, s"Expected input batch size 1, found ${inputShape.mkString("[", ", ", "]")}")
+    require(outputShape.nonEmpty && outputShape.head == 1, s"Expected output batch size 1, found ${outputShape.mkString("[", ", ", "]")}")
 
     val inputElements = inputShape.tail.product
-    val outputElements = model.outputs.head.shape.tail.product
+    val outputElements = outputShape.tail.product
 
     val inputRepresentation = inputFormat(model)
     val outputRepresentation = outputFormat(model)
 
     val vectorDirectory = Paths.get("verification", "vectors", modelName)
 
-    require(Files.exists(vectorDirectory), s"Reference vector directory not found: $vectorDirectory\nGenerate the vectors before running this test.")
+    require(Files.exists(vectorDirectory), s"Reference vector directory not found: $vectorDirectory\n" + "Generate the vectors before running this test.")
 
     val vectors = Vector.tabulate(repetitions) { testIndex =>
       val indexString = f"$testIndex%03d"
+
       val inputPath = vectorDirectory.resolve(s"input_$indexString.hex")
+
       val outputPath = vectorDirectory.resolve(s"output_$indexString.hex")
 
-      withClue(s"Model $modelName, $inputPath -> $outputPath: ") {
-        val input = readHex(inputPath, inputRepresentation.bits, inputRepresentation.signed)
-        val expected = readHex(outputPath, outputRepresentation.bits, outputRepresentation.signed)
+      require(Files.exists(inputPath), s"Reference input not found: $inputPath")
+      require(Files.exists(outputPath), s"Reference output not found: $outputPath")
+
+      withClue(
+        s"Model $modelName, $inputPath -> $outputPath: "
+      ) {
+        val input = readHex( inputPath, inputRepresentation.bits, inputRepresentation.signed)
+        val expected =readHex( outputPath, outputRepresentation.bits, outputRepresentation.signed)
 
         input.length shouldBe inputElements
         expected.length shouldBe outputElements
@@ -58,10 +67,12 @@ class ModelTopTest
     }
 
     test(new ModelTop(modelName))
-      .withAnnotations(Seq(VerilatorBackendAnnotation, CachingAnnotation)) { dut =>
+      .withAnnotations(Seq(VerilatorBackendAnnotation, CachingAnnotation)
+      ) { dut =>
         for ((inputPath, outputPath, input, expected) <- vectors) {
           pokeElements(dut.io.in, input)
           expectElements(dut.io.out, expected, s"Model $modelName, $inputPath -> $outputPath")
+
           checkpoint()
         }
       }
