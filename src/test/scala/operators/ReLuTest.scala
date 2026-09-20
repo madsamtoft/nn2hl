@@ -5,6 +5,7 @@ import chiseltest._
 import chiseltest.simulator.VerilatorBackendAnnotation
 import topHelper.DataTypes._
 import testHelper.RandomTestUtils._
+import testHelper.TestUtils._
 import org.scalatest.flatspec.AnyFlatSpec
 
 class ReLuTest extends AnyFlatSpec with ChiselScalatestTester {
@@ -29,26 +30,11 @@ class ReLuTest extends AnyFlatSpec with ChiselScalatestTester {
       Seq.fill(dimensions)(randomInt(1, 5))
     }
 
-  private def getElements(data: Data): Seq[SInt] =
-    data match {
-      case value: SInt =>
-        Seq(value)
-
-      case vec: Vec[_] =>
-        vec.getElements.flatMap(getElements)
-
-      case _ =>
-        throw new IllegalArgumentException(
-          "Unsupported tensor structure"
-        )
-    }
-
   for ((shape, testIndex) <- configurations.zipWithIndex) {
-
     it should s"apply ReLU to shape ${shape.mkString("[", ", ", "]")} - test $testIndex" in {
       test(new ReLu(shape)
       ).withAnnotations(Seq(VerilatorBackendAnnotation)
-        ) { dut =>
+      ) { dut =>
 
         val inputs = getElements(dut.io.in)
         val outputs = getElements(dut.io.out)
@@ -57,17 +43,12 @@ class ReLuTest extends AnyFlatSpec with ChiselScalatestTester {
         assert(outputs.length == shape.product)
 
         for (_ <- 0 until repetitions) {
-
           val values = Seq.fill(shape.product)(randomSigned(accumulatorBitWidth))
-
-          inputs.zip(values).foreach { case (input, value) =>
-              input.poke(value.S)
-            }
-
+          inputs.zip(values).foreach { case (input, value) => input.poke(value.S) }
           outputs.zip(values).foreach { case (output, value) =>
-              val expected = value.max(BigInt(0))
-              output.expect(expected.S)
-            }
+            val expected = value.max(BigInt(0))
+            output.expect(expected.S)
+          }
         }
       }
     }

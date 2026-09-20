@@ -5,6 +5,7 @@ import chiseltest._
 import chiseltest.simulator.VerilatorBackendAnnotation
 import topHelper.DataTypes._
 import testHelper.RandomTestUtils._
+import testHelper.TestUtils._
 import org.scalatest.flatspec.AnyFlatSpec
 
 class TanhTest extends AnyFlatSpec with ChiselScalatestTester {
@@ -32,16 +33,7 @@ class TanhTest extends AnyFlatSpec with ChiselScalatestTester {
       (shape, randomDouble(0.01, 1.0), randomDouble(0.005, 0.02), 0, 0)
     }
 
-  private def getElements(data: Data): Seq[SInt] =
-    data match {
-      case value: SInt => Seq(value)
-      case vec: Vec[_] => vec.getElements.flatMap(getElements)
-      case _ => throw new IllegalArgumentException("Unsupported tensor structure")
-    }
-
-  for (((shape, inputScale, outputScale, inputZeroPoint, outputZeroPoint), testIndex
-       ) <- configurations.zipWithIndex) {
-
+  for (((shape, inputScale, outputScale, inputZeroPoint, outputZeroPoint), testIndex) <- configurations.zipWithIndex) {
     it should s"apply Tanh to shape ${shape.mkString("[", ", ", "]")} - test $testIndex" in {
       test(new Tanh(shape, inputScale, outputScale, inputZeroPoint, outputZeroPoint)
       ).withAnnotations(Seq(VerilatorBackendAnnotation)) { dut =>
@@ -74,16 +66,13 @@ class TanhTest extends AnyFlatSpec with ChiselScalatestTester {
     val inputScale = 0.5457602143287659
     val outputScale = 0.007843113504350185
 
-    test(
-      new Tanh(Seq(1), inputScale, outputScale)
+    test(new Tanh(Seq(1), inputScale, outputScale)
     ).withAnnotations(Seq(VerilatorBackendAnnotation)) { dut =>
-
       val input = getElements(dut.io.in).head
       val output = getElements(dut.io.out).head
 
       for (value <- minValue to maxValue) {
         input.poke(value.S)
-
         val realInput = value.toDouble * inputScale
         val realOutput = math.tanh(realInput)
         val expected = math.round(realOutput / outputScale).toInt.max(minValue).min(maxValue)

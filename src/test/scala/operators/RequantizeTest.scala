@@ -3,6 +3,7 @@ package operators
 import chisel3._
 import chiseltest._
 import testHelper.RandomTestUtils._
+import testHelper.TestUtils._
 import org.scalatest.flatspec.AnyFlatSpec
 
 class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
@@ -20,22 +21,8 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
     (Seq(4, 4),       16, 8, 0.1, 5)
   )
 
-  private def getElements(data: Data): Seq[SInt] =
-    data match {
-      case value: SInt => Seq(value)
-      case vec: Vec[_] => vec.getElements.flatMap(getElements)
-      case _ => throw new IllegalArgumentException("Unsupported tensor structure")
-    }
-
-  private def reference(
-                         value: BigInt,
-                         outputWidth: Int,
-                         scale: Double,
-                         outputZeroPoint: Int
-                       ): BigInt = {
-
+  private def reference(value: BigInt, outputWidth: Int, scale: Double, outputZeroPoint: Int): BigInt = {
     val fractionalBits = 30
-
     val multiplier = BigInt(Math.round(scale * (1L << fractionalBits)))
     val product = value * multiplier
     val half = BigInt(1) << (fractionalBits - 1)
@@ -89,15 +76,7 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
 
         for (value <- edgeValues) {
           inputs.foreach(_.poke(value.S))
-
-          val expected =
-            reference(
-              value,
-              outputWidth,
-              scale,
-              outputZeroPoint
-            )
-
+          val expected = reference(value, outputWidth, scale, outputZeroPoint)
           outputs.foreach(_.expect(expected.S))
         }
 
@@ -106,11 +85,8 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
         // ================================================================
 
         for (_ <- 0 until repetitions) {
-
           val values = Seq.fill(shape.product)(randomSigned(inputWidth))
-
           inputs.zip(values).foreach { case (input, value) => input.poke(value.S)}
-
           outputs.zip(values).foreach { case (output, value) =>
             val expected = reference(value, outputWidth, scale, outputZeroPoint)
             output.expect(expected.S)

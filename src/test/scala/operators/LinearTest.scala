@@ -25,13 +25,9 @@ class LinearTest extends AnyFlatSpec with ChiselScalatestTester {
     }
 
   for (((inputs, outputs), index) <- configurations.zipWithIndex) {
-
     it should s"compute $inputs inputs and $outputs outputs - test $index" in {
-
       test(new Linear(inputs, outputs)) { dut =>
-
         for (_ <- 0 until repetitions) {
-
           val values = Seq.fill(inputs)(randomSigned(activationBitWidth))
           val weights = Seq.fill(outputs, inputs)(randomSigned(weightBitWidth))
           val biases = Seq.fill(outputs)(randomSigned(biasBitWidth))
@@ -49,12 +45,7 @@ class LinearTest extends AnyFlatSpec with ChiselScalatestTester {
           }
 
           for (o <- 0 until outputs) {
-            val expected =
-              biases(o) +
-                values.zip(weights(o)).map {
-                  case (value, weight) => value * weight
-                }.sum
-
+            val expected = biases(o) + values.zip(weights(o)).map { case (value, weight) => value * weight }.sum
             dut.io.out(o).expect(expected.S)
           }
         }

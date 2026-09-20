@@ -35,14 +35,8 @@ class ReshapeTest extends AnyFlatSpec with ChiselScalatestTester {
     }
 
   for (((inputShape, outputShape), testIndex) <- configurations.zipWithIndex) {
-
-    it should
-      s"reshape ${inputShape.mkString("x")} to ${outputShape.mkString("x")} without changing element order - test $testIndex" in {
-
-      test(
-        new Reshape(inputShape, outputShape)
-      ) { dut =>
-
+    it should s"reshape ${inputShape.mkString("x")} to ${outputShape.mkString("x")} without changing element order - test $testIndex" in {
+      test(new Reshape(inputShape, outputShape)) { dut =>
         val numElements = inputShape.product
 
         assert(inputShape.product == outputShape.product)
@@ -50,7 +44,6 @@ class ReshapeTest extends AnyFlatSpec with ChiselScalatestTester {
         assert(dut.io.out.length == numElements)
 
         for (_ <- 0 until repetitions) {
-
           val values = Array.fill(numElements)(randomSigned(activationBitWidth))
 
           // Drive input

@@ -7,7 +7,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import testHelper.RandomTestUtils._
 
 class MACTest extends AnyFlatSpec with ChiselScalatestTester {
-//Test for if MAC module computes the correct result for a given input
+  //Test for if MAC module computes the correct result for a given input
   it should "compute MAC operation correctly" in {
     test(new MAC()) { dut =>
       val repetitions = 10
@@ -31,7 +31,7 @@ class MACTest extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-//Test for if MAC module clears the accumulator when clear signal is high
+  //Test for if MAC module clears the accumulator when clear signal is high
   it should "clear the accumulator when clear signal is high" in {
     test(new MAC()) { dut =>
       val x = randomSigned(dut.dataWidth)
@@ -53,7 +53,7 @@ class MACTest extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-//test for if MAC module does not update the accumulator when enable signal is low
+  //test for if MAC module does not update the accumulator when enable signal is low
   it should "not update the accumulator when enable signal is low" in {
     test(new MAC()) { dut =>
       val x = randomSigned(dut.dataWidth)
@@ -71,7 +71,7 @@ class MACTest extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-//test for if MAC module accumulates the result correctly over multiple cycles
+  //test for if MAC module accumulates the result correctly over multiple cycles
   it should "accumulate the result correctly over multiple cycles" in {
     test(new MAC()) { dut =>
       val repetitions = 5

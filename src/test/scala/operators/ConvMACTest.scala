@@ -7,7 +7,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 class ConvMACTest extends AnyFlatSpec with ChiselScalatestTester {
   // Include a single output, rectangular image, stride, padding, and singleton axes.
   for ((h, w, k, s, p) <- Seq((3,3,3,1,0), (3,4,2,1,0), (4,5,3,2,1),
-                             (1,1,1,1,0), (1,2,3,1,2))) {
+    (1,1,1,1,0), (1,2,3,1,2))) {
     it should s"compute and handshake for $h x $w, kernel $k, stride $s, padding $p" in {
       test(new ConvMAC(h, w, k, s, p)).withAnnotations(Seq(WriteVcdAnnotation)) { dut =>
         val oh = (h + 2*p - k)/s + 1

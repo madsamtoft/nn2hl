@@ -37,101 +37,46 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
     }
 
   for (((channels, outputs, height, width, kernel, stride, padding), index) <- configurations.zipWithIndex) {
-
     it should
       s"match reference for ${channels}x${height}x$width, " +
         s"$outputs outputs, kernel $kernel, stride $stride, " +
         s"padding $padding - test $index" in {
 
-      test(
-        new Conv(
-          channels,
-          outputs,
-          height,
-          width,
-          kernel,
-          stride = stride,
-          padding = padding
-        )
+      test(new Conv(channels, outputs, height, width, kernel, stride = stride, padding = padding)
       ) { dut =>
-
-        val outH =
-          (height + 2 * padding - kernel) / stride + 1
-
-        val outW =
-          (width + 2 * padding - kernel) / stride + 1
+        val outH = (height + 2 * padding - kernel) / stride + 1
+        val outW = (width + 2 * padding - kernel) / stride + 1
 
         for (_ <- 0 until repetitions) {
-
-          val values =
-            Array.fill(channels, height, width)(
-              randomSigned(activationBitWidth)
-            )
-
-          val weights =
-            Array.fill(outputs, channels, kernel, kernel)(
-              randomSigned(weightBitWidth)
-            )
-
-          val biases =
-            Array.fill(outputs)(
-              randomSigned(biasBitWidth)
-            )
+          val values = Array.fill(channels, height, width)(randomSigned(activationBitWidth))
+          val weights = Array.fill(outputs, channels, kernel, kernel)(randomSigned(weightBitWidth))
+          val biases = Array.fill(outputs)(randomSigned(biasBitWidth))
 
           // Drive input tensor
-          for {
-            c <- 0 until channels
-            y <- 0 until height
-            x <- 0 until width
-          } {
-            dut.io.in(c)(y)(x).poke(
-              values(c)(y)(x).S
-            )
+          for {c <- 0 until channels; y <- 0 until height; x <- 0 until width} {
+            dut.io.in(c)(y)(x).poke(values(c)(y)(x).S)
           }
 
           // Drive weights and biases
           for (o <- 0 until outputs) {
-
             dut.io.bias(o).poke(biases(o).S)
-
-            for {
-              c <- 0 until channels
-              ky <- 0 until kernel
-              kx <- 0 until kernel
-            } {
-              dut.io.weights(o)(c)(ky)(kx).poke(
-                weights(o)(c)(ky)(kx).S
-              )
+            for {c <- 0 until channels; ky <- 0 until kernel; kx <- 0 until kernel} {
+              dut.io.weights(o)(c)(ky)(kx).poke(weights(o)(c)(ky)(kx).S)
             }
           }
 
           // Check output tensor
-          for {
-            o <- 0 until outputs
-            y <- 0 until outH
-            x <- 0 until outW
+          for {o <- 0 until outputs; y <- 0 until outH; x <- 0 until outW
           } {
 
             var expected = biases(o)
 
-            for {
-              c <- 0 until channels
-              ky <- 0 until kernel
-              kx <- 0 until kernel
-            } {
-
+            for {c <- 0 until channels; ky <- 0 until kernel; kx <- 0 until kernel} {
               val iy = y * stride + ky - padding
               val ix = x * stride + kx - padding
 
-              if (
-                iy >= 0 &&
-                  iy < height &&
-                  ix >= 0 &&
-                  ix < width
-              ) {
-                expected +=
-                  values(c)(iy)(ix) *
-                    weights(o)(c)(ky)(kx)
+              if (iy >= 0 && iy < height && ix >= 0 && ix < width) {
+                expected += values(c)(iy)(ix) * weights(o)(c)(ky)(kx)
               }
             }
 
