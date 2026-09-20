@@ -11,7 +11,7 @@ object TestUtils {
 
   case class TensorInfo(shape: Seq[Int], bits: Int, signed: Boolean)
 
-  private def tensorInfo(model: QuantizedModel, tensorName: String): TensorInfo = {
+  def tensorInfo(model: QuantizedModel, tensorName: String): TensorInfo = {
     model.inputs.find(_.name == tensorName) match {
       case Some(input) =>
         require(input.shape.nonEmpty && input.shape.head == 1, s"Expected batch size 1 for model input '$tensorName', got " + input.shape.mkString("[", ", ", "]"))

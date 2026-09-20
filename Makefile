@@ -74,7 +74,7 @@ extract:
 inspect:
 	$(PYTHON) -m training.inspect_onnx --model $(MODEL)
 
-reference:
+reference: all
 	$(PYTHON) verification/generate_reference.py \
 		--model $(QUANT_MODEL) \
 		--tests $(TEST_VECTORS)
@@ -88,7 +88,7 @@ verify-model: reference
 verify-nodes: reference
 	sbt \
 		-Dmodel=$(QUANT_MODEL) \
-		"testOnly model.ModelNodeReferenceTest"
+		"testOnly model.ModelReferenceTest"
 
 verify: reference
 	sbt \

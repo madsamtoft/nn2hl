@@ -9,11 +9,7 @@ import testHelper.TestUtils._
 
 import java.nio.file.{Files, Paths}
 
-class ModelTopTest
-  extends AnyFlatSpec
-    with ChiselScalatestTester
-    with Matchers {
-
+class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers {
   behavior of "ModelTop"
 
   private val modelName = sys.props.getOrElse("model", "simple_mnist_int8")
@@ -53,9 +49,7 @@ class ModelTopTest
       require(Files.exists(inputPath), s"Reference input not found: $inputPath")
       require(Files.exists(outputPath), s"Reference output not found: $outputPath")
 
-      withClue(
-        s"Model $modelName, $inputPath -> $outputPath: "
-      ) {
+      withClue(s"Model $modelName, $inputPath -> $outputPath: ") {
         val input = readHex( inputPath, inputRepresentation.bits, inputRepresentation.signed)
         val expected =readHex( outputPath, outputRepresentation.bits, outputRepresentation.signed)
 
