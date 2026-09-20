@@ -65,5 +65,14 @@ jobs:
       - name: Create ONNX reference set
         run: make reference
 
+      - name: Check compiler environment
+        run: |
+          echo "CC=$CC"
+          echo "CXX=$CXX"
+          echo "CFLAGS=$CFLAGS"
+          echo "CXXFLAGS=$CXXFLAGS"
+          echo "LDFLAGS=$LDFLAGS"
+          env | grep -E 'CC|CXX|CFLAGS|CXXFLAGS|LDFLAGS' || true
+
       - name: Run tests
         run: sbt test
