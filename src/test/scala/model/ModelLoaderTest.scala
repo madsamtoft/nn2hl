@@ -91,92 +91,119 @@ class ModelLoaderTest extends AnyFlatSpec with Matchers {
 
     println(s"\n================ GRAPH ================")
 
-    model.nodes.foreach {
-      case node: ConvNode =>
-        println(s"\n--- Node ${node.index}: ${node.nodeType} ---")
-        println(s"Name:          ${node.name}")
-        println(s"Input tensor:  ${node.input.tensor}")
-        println(s"Input type:    ${node.input.dataType}")
-        println(s"Input bits:    ${node.input.bits}")
-        println(s"Input scale:   ${node.input.scale}")
-        println(s"Input zero pt: ${node.input.zeroPoint}")
+    model.nodes.zipWithIndex.foreach {
+      case (node, index) =>
+        node match {
+          // Conv
+          case node: ConvNode =>
+            println(s"\n--- Node $index: ${node.nodeType} ---")
+            println(s"Name:          ${node.name}")
 
-        println(s"Weight:        ${node.weight.name}")
-        println(s"Weight file:   ${node.weight.file}")
-        println(s"Weight shape:  ${node.weight.shape.mkString("[", ", ", "]")}")
-        println(s"Weight scale:  ${node.weight.scale}")
+            println(s"Input tensor:  ${node.input.tensor}")
+            println(s"Input type:    ${node.input.dataType}")
+            println(s"Input bits:    ${node.input.bits}")
+            println(s"Input signed:  ${node.input.signed}")
+            println(s"Input scale:   ${node.input.scale}")
+            println(s"Input zero pt: ${node.input.zeroPoint}")
 
-        println(s"Bias:          ${node.bias.name}")
-        println(s"Bias file:     ${node.bias.file}")
-        println(s"Bias shape:    ${node.bias.shape.mkString("[", ", ", "]")}")
-        println(s"Bias scale:    ${node.bias.scale}")
+            println(s"Weight:        ${node.weight.name}")
+            println(s"Weight file:   ${node.weight.file}")
+            println(s"Weight shape:  ${node.weight.shape.mkString("[", ", ", "]")}")
+            println(s"Weight bits:   ${node.weight.bits}")
+            println(s"Weight scale:  ${node.weight.scale}")
 
-        println(s"Accumulator:")
-        println(s"  Type:        ${node.accumulator.dataType}")
-        println(s"  Bits:        ${node.accumulator.bits}")
-        println(s"  Signed:      ${node.accumulator.signed}")
-        println(s"  Scale:       ${node.accumulator.scale}")
+            println(s"Bias:          ${node.bias.name}")
+            println(s"Bias file:     ${node.bias.file}")
+            println(s"Bias shape:    ${node.bias.shape.mkString("[", ", ", "]")}")
+            println(s"Bias bits:     ${node.bias.bits}")
+            println(s"Bias scale:    ${node.bias.scale}")
 
-        println(s"Activation:    ${node.activation.getOrElse("None")}")
-        println(s"Requant scale: ${node.requantization.scale}")
+            println(s"Accumulator:")
+            println(s"  Type:        ${node.accumulator.dataType}")
+            println(s"  Bits:        ${node.accumulator.bits}")
+            println(s"  Signed:      ${node.accumulator.signed}")
+            println(s"  Scale:       ${node.accumulator.scale}")
 
-        println(s"Output tensor: ${node.output.tensor}")
-        println(s"Output scale:  ${node.output.scale}")
-        println(s"Output zero pt:${node.output.zeroPoint}")
+            println(s"Output tensor: ${node.output}")
 
-        println(s"Kernel:        ${node.attributes.kernelShape.mkString("[", ", ", "]")}")
-        println(s"Stride:        ${node.attributes.strides.mkString("[", ", ", "]")}")
-        println(s"Padding:       ${node.attributes.pads.mkString("[", ", ", "]")}")
-        println(s"Dilation:      ${node.attributes.dilations.mkString("[", ", ", "]")}")
-        println(s"Groups:        ${node.attributes.group}")
+            println(s"Kernel:        ${node.attributes.kernelShape.mkString("[", ", ", "]")}")
+            println(s"Stride:        ${node.attributes.strides.mkString("[", ", ", "]")}")
+            println(s"Padding:       ${node.attributes.pads.mkString("[", ", ", "]")}")
+            println(s"Dilation:      ${node.attributes.dilations.mkString("[", ", ", "]")}")
+            println(s"Groups:        ${node.attributes.group}")
 
-      case node: FlattenNode =>
-        println(s"\n--- Node ${node.index}: ${node.nodeType} ---")
-        println(s"Name:   ${node.name}")
-        println(s"Input:  ${node.input}")
-        println(s"Output: ${node.output}")
-        println(s"Axis:   ${node.attributes.axis}")
+          // ReLU
+          case node: ReLuNode =>
+            println(s"\n--- Node $index: ${node.nodeType} ---")
+            println(s"Name:   ${node.name}")
+            println(s"Input:  ${node.input}")
+            println(s"Output: ${node.output}")
 
-      case node: ReshapeNode =>
-        println(s"\n--- Node ${node.index}: ${node.nodeType} ---")
-        println(s"Name:   ${node.name}")
-        println(s"Input:  ${node.input}")
-        println(s"Output: ${node.output}")
-        println(s"Shape:  ${node.shape.mkString("[", ", ", "]")}")
+          // Requantize
+          case node: RequantizeNode =>
+            println(s"\n--- Node $index: ${node.nodeType} ---")
+            println(s"Name:          ${node.name}")
+            println(s"Input tensor:  ${node.input}")
+            println(s"Output tensor: ${node.output.tensor}")
+            println(s"Output type:   ${node.output.dataType}")
+            println(s"Output bits:   ${node.output.bits}")
+            println(s"Output signed: ${node.output.signed}")
+            println(s"Output scale:  ${node.output.scale}")
+            println(s"Output zero pt:${node.output.zeroPoint}")
+            println(s"Requant scale: ${node.requantization.scale}")
 
-      case node: LinearNode =>
-        println(s"\n--- Node ${node.index}: ${node.nodeType} ---")
-        println(s"Name:          ${node.name}")
-        println(s"Input tensor:  ${node.input.tensor}")
-        println(s"Input scale:   ${node.input.scale}")
-        println(s"Input zero pt: ${node.input.zeroPoint}")
+          // Flatten
+          case node: FlattenNode =>
+            println(s"\n--- Node $index: ${node.nodeType} ---")
+            println(s"Name:   ${node.name}")
+            println(s"Input:  ${node.input}")
+            println(s"Output: ${node.output}")
+            println(s"Axis:   ${node.attributes.axis}")
 
-        println(s"Weight:        ${node.weight.name}")
-        println(s"Weight file:   ${node.weight.file}")
-        println(s"Weight shape:  ${node.weight.shape.mkString("[", ", ", "]")}")
-        println(s"Weight scale:  ${node.weight.scale}")
+          // Reshape
+          case node: ReshapeNode =>
+            println(s"\n--- Node $index: ${node.nodeType} ---")
+            println(s"Name:   ${node.name}")
+            println(s"Input:  ${node.input}")
+            println(s"Output: ${node.output}")
+            println(s"Shape:  ${node.shape.mkString("[", ", ", "]")}")
 
-        println(s"Bias:          ${node.bias.name}")
-        println(s"Bias file:     ${node.bias.file}")
-        println(s"Bias shape:    ${node.bias.shape.mkString("[", ", ", "]")}")
-        println(s"Bias scale:    ${node.bias.scale}")
+          // Linear
+          case node: LinearNode =>
+            println(s"\n--- Node $index: ${node.nodeType} ---")
+            println(s"Name:          ${node.name}")
 
-        println(s"Accumulator:")
-        println(s"  Type:        ${node.accumulator.dataType}")
-        println(s"  Bits:        ${node.accumulator.bits}")
-        println(s"  Signed:      ${node.accumulator.signed}")
-        println(s"  Scale:       ${node.accumulator.scale}")
+            println(s"Input tensor:  ${node.input.tensor}")
+            println(s"Input type:    ${node.input.dataType}")
+            println(s"Input bits:    ${node.input.bits}")
+            println(s"Input signed:  ${node.input.signed}")
+            println(s"Input scale:   ${node.input.scale}")
+            println(s"Input zero pt: ${node.input.zeroPoint}")
 
-        println(s"Activation:    ${node.activation.getOrElse("None")}")
-        println(s"Requant scale: ${node.requantization.scale}")
+            println(s"Weight:        ${node.weight.name}")
+            println(s"Weight file:   ${node.weight.file}")
+            println(s"Weight shape:  ${node.weight.shape.mkString("[", ", ", "]")}")
+            println(s"Weight bits:   ${node.weight.bits}")
+            println(s"Weight scale:  ${node.weight.scale}")
 
-        println(s"Output tensor: ${node.output.tensor}")
-        println(s"Output scale:  ${node.output.scale}")
-        println(s"Output zero pt:${node.output.zeroPoint}")
+            println(s"Bias:          ${node.bias.name}")
+            println(s"Bias file:     ${node.bias.file}")
+            println(s"Bias shape:    ${node.bias.shape.mkString("[", ", ", "]")}")
+            println(s"Bias bits:     ${node.bias.bits}")
+            println(s"Bias scale:    ${node.bias.scale}")
 
-        println(s"Alpha:         ${node.attributes.alpha}")
-        println(s"Beta:          ${node.attributes.beta}")
-        println(s"TransB:        ${node.attributes.transB}")
+            println(s"Accumulator:")
+            println(s"  Type:        ${node.accumulator.dataType}")
+            println(s"  Bits:        ${node.accumulator.bits}")
+            println(s"  Signed:      ${node.accumulator.signed}")
+            println(s"  Scale:       ${node.accumulator.scale}")
+
+            println(s"Output tensor: ${node.output}")
+
+            println(s"Alpha:         ${node.attributes.alpha}")
+            println(s"Beta:          ${node.attributes.beta}")
+            println(s"TransB:        ${node.attributes.transB}")
+        }
     }
 
     // ========================================================================

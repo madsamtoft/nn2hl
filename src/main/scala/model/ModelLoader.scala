@@ -10,465 +10,264 @@ object ModelLoader {
 
   implicit private val formats: Formats = DefaultFormats
 
-  def load(modelName: String): QuantizedModel = {
-    val modelPath =
-      Paths
-        .get("artifacts", modelName, "model.json")
-        .toAbsolutePath
-        .normalize()
+  private def orderNodes(nodes: Seq[ModelNode], modelInputs: Set[String]): Seq[ModelNode] = {
+    def visit(remaining: Seq[ModelNode], available: Set[String], ordered: Vector[ModelNode]): Vector[ModelNode] = {
+      if (remaining.isEmpty) {
+        ordered
+      } else {
+        val ready = remaining.filter(node => available.contains(node.inputTensor))
+        require(ready.nonEmpty, s"Could not resolve model graph. Remaining nodes: ${
+          remaining.map(node => s"${node.name} <- ${node.inputTensor}").mkString(", ")}")
+        val produced = ready.map(_.outputTensor).toSet
+        visit(remaining.filterNot(ready.contains), available ++ produced, ordered ++ ready)
+      }
+    }
 
+    visit(remaining = nodes, available = modelInputs, ordered = Vector.empty)
+  }
+
+  def load(modelName: String): QuantizedModel = {
+    val modelPath = Paths.get("artifacts", modelName, "model.json").toAbsolutePath.normalize()
     loadFrom(modelPath)
   }
 
   def loadFrom(modelPath: Path): QuantizedModel = {
-    require(
-      Files.exists(modelPath),
-      s"Model JSON not found: $modelPath"
-    )
+    require(Files.exists(modelPath), s"Model JSON not found: $modelPath")
+    val source = Source.fromFile(modelPath.toFile, "UTF-8")
+    val json = try { parse(source.mkString) } finally { source.close() }
 
-    val source =
-      Source.fromFile(modelPath.toFile, "UTF-8")
+    val modelDirectory = modelPath.getParent
 
-    val json =
-      try {
-        parse(source.mkString)
-      } finally {
-        source.close()
-      }
+    val name = string(json, "name")
+    val sourceFile = string(json, "source")
+    val parameterFormatJson = json \ "parameter_format"
 
-    val modelDirectory =
-      modelPath.getParent
+    val parameterFormat = ParameterFormat(string(parameterFormatJson, "encoding"), int(parameterFormatJson, "values_per_line"))
+    val inputs = array(json, "inputs").map(parseModelIO)
+    val outputs = array(json, "outputs").map(parseModelIO)
+    val expandedNodes = array(json, "nodes").flatMap(parseNode)
+    val nodes = orderNodes(expandedNodes, modelInputs = inputs.map(_.name).toSet)
+    val quantization = parseQuantization(json \ "quantization")
+    val parameters = parseParameters(json \ "parameters", modelDirectory)
 
-    val name =
-      string(json, "name")
-
-    val sourceFile =
-      string(json, "source")
-
-    val parameterFormatJson =
-      json \ "parameter_format"
-
-    val parameterFormat =
-      ParameterFormat(
-        encoding = string(parameterFormatJson, "encoding"),
-        valuesPerLine = int(parameterFormatJson, "values_per_line")
-      )
-
-    val inputs =
-      array(json, "inputs").map(parseModelIO)
-
-    val outputs =
-      array(json, "outputs").map(parseModelIO)
-
-    val nodes =
-      array(json, "nodes")
-        .map(parseNode)
-        .sortBy(_.index)
-
-    val quantization =
-      parseQuantization(
-        json \ "quantization"
-      )
-
-    val parameters =
-      parseParameters(
-        json \ "parameters",
-        modelDirectory
-      )
-
-    new QuantizedModel(
-      name = name,
-      source = sourceFile,
-      parameterFormat = parameterFormat,
-      inputs = inputs,
-      outputs = outputs,
-      nodes = nodes,
-      quantization = quantization,
-      parameters = parameters
-    )
+    new QuantizedModel(name, sourceFile, parameterFormat, inputs, outputs, nodes, quantization, parameters)
   }
 
   // ==========================================================================
   // Graph
   // ==========================================================================
 
-  private def parseNode(json: JValue): ModelNode = {
+  private def parseNode(json: JValue): Seq[ModelNode] =
     string(json, "type") match {
-      case "Conv" =>
-        parseConvNode(json)
+      case "Conv" => parseConvNodes(json)
+      case "Flatten" => Seq(parseFlattenNode(json))
+      case "Reshape" => Seq(parseReshapeNode(json))
+      case "Linear" => parseLinearNodes(json)
+      case other => throw new IllegalArgumentException(s"Unsupported model node type: '$other'")
+    }
 
-      case "Flatten" =>
-        parseFlattenNode(json)
+  private def parseConvNodes(json: JValue): Seq[ModelNode] = {
+    val name = string(json, "name")
+    val attributes = json \ "attributes"
 
-      case "Reshape" =>
-        parseReshapeNode(json)
+    val input = parseQuantizedTensor(json \ "input")
+    val weight = parseParameterRef(json \ "weight")
+    val bias = parseParameterRef(json \ "bias")
+    val accumulator = parseAccumulator(json \ "accumulator")
 
-      case "Linear" =>
-        parseLinearNode(json)
+    val activation = optionalString(json, "activation")
+    val requantization = optionalRequantization(json \ "requantization")
+
+    val output = parseQuantizedTensor(json \ "output")
+
+    val accumulatorTensor = s"${name}_accumulator"
+
+    val convOutput = {
+      if (activation.isEmpty && requantization.isEmpty)
+        output.tensor
+      else
+        accumulatorTensor
+    }
+
+    val convAttributes = ConvAttributes(intSeq(attributes, "dilations"), int(attributes, "group"),
+      intSeq(attributes, "kernel_shape"), intSeq(attributes, "pads"), intSeq(attributes, "strides"))
+
+    val conv = ConvNode(name, input, weight, bias, accumulator, convOutput, convAttributes)
+    var currentTensor = conv.outputTensor
+
+    val extraNodes = scala.collection.mutable.ArrayBuffer.empty[ModelNode]
+
+    activation.foreach {
+      case value if value.equalsIgnoreCase("relu") =>
+        val activationOutput =
+          if (requantization.isDefined)
+            s"${name}_relu"
+          else
+            output.tensor
+
+        extraNodes += ReLuNode(s"$name/ReLU", currentTensor, activationOutput)
+        currentTensor = activationOutput
 
       case other =>
-        throw new IllegalArgumentException(
-          s"Unsupported model node type: '$other'"
-        )
+        throw new IllegalArgumentException(s"Unsupported activation '$other' in node '$name'")
     }
-  }
 
-  private def parseConvNode(json: JValue): ConvNode = {
-    val attributes =
-      json \ "attributes"
+    requantization.foreach { info =>
+      extraNodes += RequantizeNode(s"$name/Requantize", currentTensor, output, info)
+    }
 
-    ConvNode(
-      index = int(json, "index"),
-      name = string(json, "name"),
-
-      input =
-        parseQuantizedTensor(
-          json \ "input"
-        ),
-
-      weight =
-        parseParameterRef(
-          json \ "weight"
-        ),
-
-      bias =
-        parseParameterRef(
-          json \ "bias"
-        ),
-
-      accumulator =
-        parseAccumulator(
-          json \ "accumulator"
-        ),
-
-      activation =
-        optionalString(
-          json,
-          "activation"
-        ),
-
-      requantization =
-        parseRequantization(
-          json \ "requantization"
-        ),
-
-      output =
-        parseQuantizedTensor(
-          json \ "output"
-        ),
-
-      attributes =
-        ConvAttributes(
-          dilations = intSeq(attributes, "dilations"),
-          group = int(attributes, "group"),
-          kernelShape = intSeq(attributes, "kernel_shape"),
-          pads = intSeq(attributes, "pads"),
-          strides = intSeq(attributes, "strides")
-        )
-    )
+    Seq(conv) ++ extraNodes
   }
 
   private def parseFlattenNode(json: JValue): FlattenNode = {
-    val attributes =
-      json \ "attributes"
-
-    FlattenNode(
-      index = int(json, "index"),
-      name = string(json, "name"),
-      input = string(json, "input"),
-      output = string(json, "output"),
-
-      attributes =
-        FlattenAttributes(
-          axis = int(attributes, "axis")
-        )
-    )
+    val attributes = json \ "attributes"
+    FlattenNode(string(json, "name"), string(json, "input"), string(json, "output"), FlattenAttributes(int(attributes, "axis")))
   }
 
   private def parseReshapeNode(json: JValue): ReshapeNode =
-    ReshapeNode(
-      index = int(json, "index"),
-      name = string(json, "name"),
-      input = string(json, "input"),
-      output = string(json, "output"),
-      shape = intSeq(json, "shape")
-    )
+    ReshapeNode(string(json, "name"), string(json, "input"), string(json, "output"), intSeq(json, "shape"))
 
-  private def parseLinearNode(json: JValue): LinearNode = {
-    val attributes =
-      json \ "attributes"
+  private def parseLinearNodes(json: JValue): Seq[ModelNode] = {
+    val name = string(json, "name")
+    val attributes = json \ "attributes"
 
-    LinearNode(
-      index = int(json, "index"),
-      name = string(json, "name"),
+    val input = parseQuantizedTensor(json \ "input")
+    val weight = parseParameterRef(json \ "weight")
+    val bias = parseParameterRef(json \ "bias")
+    val accumulator = parseAccumulator(json \ "accumulator")
 
-      input =
-        parseQuantizedTensor(
-          json \ "input"
-        ),
+    val activation = optionalString(json, "activation")
+    val requantization = optionalRequantization(json \ "requantization")
+    val output = parseQuantizedTensor(json \ "output")
 
-      weight =
-        parseParameterRef(
-          json \ "weight"
-        ),
+    val accumulatorTensor = s"${name}_accumulator"
 
-      bias =
-        parseParameterRef(
-          json \ "bias"
-        ),
+    val linearOutput =
+      if (activation.isEmpty && requantization.isEmpty)
+        output.tensor
+      else
+        accumulatorTensor
 
-      accumulator =
-        parseAccumulator(
-          json \ "accumulator"
-        ),
+    val linearAttributes = LinearAttributes(double(attributes, "alpha"), double(attributes, "beta"), int(attributes, "transB"))
 
-      activation =
-        optionalString(
-          json,
-          "activation"
-        ),
+    val linear = LinearNode(name, input, weight, bias, accumulator, linearOutput, linearAttributes)
 
-      requantization =
-        parseRequantization(
-          json \ "requantization"
-        ),
+    var currentTensor = linear.outputTensor
 
-      output =
-        parseQuantizedTensor(
-          json \ "output"
-        ),
+    val extraNodes =scala.collection.mutable.ArrayBuffer.empty[ModelNode]
 
-      attributes =
-        LinearAttributes(
-          alpha = double(attributes, "alpha"),
-          beta = double(attributes, "beta"),
-          transB = int(attributes, "transB")
-        )
-    )
+    activation.foreach {
+      case value if value.equalsIgnoreCase("relu") =>
+        val activationOutput =
+          if (requantization.isDefined)
+            s"${name}_relu"
+          else
+            output.tensor
+
+        extraNodes +=ReLuNode(s"$name/ReLU", currentTensor, activationOutput)
+        currentTensor = activationOutput
+      case other => throw new IllegalArgumentException(s"Unsupported activation '$other' in node '$name'")
+    }
+
+    requantization.foreach { info =>extraNodes += RequantizeNode(s"$name/Requantize", currentTensor, output, info) }
+    Seq(linear) ++ extraNodes
   }
 
   // ==========================================================================
   // Tensor metadata
   // ==========================================================================
 
-  private def parseQuantizedTensor(
-                                    json: JValue
-                                  ): QuantizedTensor =
-    QuantizedTensor(
-      tensor = string(json, "tensor"),
-      dataType = string(json, "type"),
-      bits = int(json, "bits"),
-      signed = boolean(json, "signed"),
-      scale = double(json, "scale"),
-      zeroPoint = int(json, "zero_point")
-    )
+  private def parseQuantizedTensor(json: JValue): QuantizedTensor =
+    QuantizedTensor(string(json, "tensor"), string(json, "type"), int(json, "bits"),
+      boolean(json, "signed"), double(json, "scale"), int(json, "zero_point"))
 
-  private def parseParameterRef(
-                                 json: JValue
-                               ): ParameterRef =
-    ParameterRef(
-      name = string(json, "name"),
-      file = string(json, "file"),
-      shape = intSeq(json, "shape"),
-      elements = int(json, "elements"),
-      dataType = string(json, "type"),
-      bits = int(json, "bits"),
-      signed = boolean(json, "signed"),
-      scale = double(json, "scale"),
-      zeroPoint = int(json, "zero_point")
-    )
+  private def parseParameterRef(json: JValue): ParameterRef =
+    ParameterRef(string(json, "name"), string(json, "file"), intSeq(json, "shape"), int(json, "elements"),
+      string(json, "type"), int(json, "bits"), boolean(json, "signed"), double(json, "scale"), int(json, "zero_point"))
 
-  private def parseAccumulator(
-                                json: JValue
-                              ): AccumulatorInfo =
-    AccumulatorInfo(
-      dataType = string(json, "type"),
-      bits = int(json, "bits"),
-      signed = boolean(json, "signed"),
-      scale = double(json, "scale")
-    )
+  private def parseAccumulator(json: JValue): AccumulatorInfo =
+    AccumulatorInfo(string(json, "type"), int(json, "bits"), boolean(json, "signed"), double(json, "scale"))
 
-  private def parseRequantization(
-                                   json: JValue
-                                 ): RequantizationInfo =
-    RequantizationInfo(
-      scale = double(json, "scale")
-    )
+  private def parseRequantization(json: JValue): RequantizationInfo =
+    RequantizationInfo(double(json, "scale"))
 
   // ==========================================================================
   // Model I/O
   // ==========================================================================
 
-  private def parseModelIO(
-                            json: JValue
-                          ): ModelIO =
-    ModelIO(
-      name = string(json, "name"),
-      shape = intSeq(json, "shape"),
-      dataType = string(json, "type"),
-      tensor = optionalString(json, "tensor")
-    )
+  private def parseModelIO(json: JValue): ModelIO =
+    ModelIO(string(json, "name"), intSeq(json, "shape"), string(json, "type"), optionalString(json, "tensor"))
 
   // ==========================================================================
   // Quantization
   // ==========================================================================
 
-  private def parseQuantization(
-                                 json: JValue
-                               ): Map[String, QuantizationInfo] =
+  private def parseQuantization(json: JValue): Map[String, QuantizationInfo] =
     json match {
-
       case JObject(fields) =>
-        fields.map { case (name, value) =>
-          name ->
-            QuantizationInfo(
-              scale = double(value, "scale"),
-              zeroPoint = int(value, "zero_point"),
-              dataType = string(value, "type")
-            )
+        fields.map {
+          case (name, value) =>
+            name -> QuantizationInfo(double(value, "scale"), int(value, "zero_point"), string(value, "type"))
         }.toMap
+      case JNothing | JNull => Map.empty
+      case other => throw new IllegalArgumentException(s"Expected quantization object, found: $other")
+    }
 
-      case JNothing | JNull =>
-        Map.empty
-
-      case other =>
-        throw new IllegalArgumentException(
-          s"Expected quantization object, found: $other"
-        )
+  private def optionalRequantization(json: JValue): Option[RequantizationInfo] =
+    json match {
+      case JNothing | JNull => None
+      case value: JObject => Some(parseRequantization(value))
+      case other => throw new IllegalArgumentException(s"Expected optional requantization object, found: $other")
     }
 
   // ==========================================================================
   // Parameters
   // ==========================================================================
 
-  private def parseParameters(
-                               json: JValue,
-                               modelDirectory: Path
-                             ): Map[String, QuantizedParameter] =
+  private def parseParameters(json: JValue, modelDirectory: Path): Map[String, QuantizedParameter] =
     json match {
-
       case JObject(fields) =>
         fields.map { case (name, value) =>
+          val file = string(value, "file")
+          val shape = intSeq(value, "shape")
+          val elements = int(value, "elements")
+          val bits = int(value, "bits")
+          val signed = boolean(value, "signed")
+          val scale = double(value, "scale")
+          val zeroPoint = int(value, "zero_point")
+          val parameterPath = modelDirectory.resolve(file).normalize()
+          val values = loadHex(parameterPath, bits, signed)
 
-          val file =
-            string(value, "file")
+          require(values.length == elements, s"$name expected $elements values, found ${values.length}")
+          require(shape.product == elements, s"$name shape ${shape.mkString("[", ", ", "]")} contains ${shape.product} elements, JSON specifies $elements")
 
-          val shape =
-            intSeq(value, "shape")
-
-          val elements =
-            int(value, "elements")
-
-          val bits =
-            int(value, "bits")
-
-          val signed =
-            boolean(value, "signed")
-
-          val scale =
-            double(value, "scale")
-
-          val zeroPoint =
-            int(value, "zero_point")
-
-          val parameterPath =
-            modelDirectory
-              .resolve(file)
-              .normalize()
-
-          val values =
-            loadHex(
-              parameterPath,
-              bits,
-              signed
-            )
-
-          require(
-            values.length == elements,
-            s"$name expected $elements values, found ${values.length}"
-          )
-
-          require(
-            shape.product == elements,
-            s"$name shape ${shape.mkString("[", ", ", "]")} contains ${shape.product} elements, JSON specifies $elements"
-          )
-
-          name ->
-            QuantizedParameter(
-              name = name,
-              file = parameterPath,
-              shape = shape,
-              bits = bits,
-              signed = signed,
-              scale = scale,
-              zeroPoint = zeroPoint,
-              values = values
-            )
+          name -> QuantizedParameter(name, parameterPath, shape, bits, signed, scale, zeroPoint, values)
         }.toMap
-
-      case other =>
-        throw new IllegalArgumentException(
-          s"Expected parameters object, found: $other"
-        )
+      case other => throw new IllegalArgumentException(s"Expected parameters object, found: $other")
     }
 
   // ==========================================================================
   // HEX
   // ==========================================================================
 
-  private def loadHex(
-                       path: Path,
-                       bits: Int,
-                       signed: Boolean
-                     ): Vector[BigInt] = {
-
-    require(
-      Files.exists(path),
-      s"HEX file not found: $path"
-    )
-
-    require(
-      bits > 0,
-      s"Invalid bit width: $bits"
-    )
-
-    val source =
-      Source.fromFile(
-        path.toFile,
-        "UTF-8"
-      )
+  private def loadHex(path: Path, bits: Int, signed: Boolean): Vector[BigInt] = {
+    require(Files.exists(path), s"HEX file not found: $path")
+    require(bits > 0, s"Invalid bit width: $bits")
+    val source = Source.fromFile(path.toFile, "UTF-8")
 
     try {
-      source
-        .getLines()
-        .map(_.trim)
-        .filter(_.nonEmpty)
-        .filterNot(_.startsWith("#"))
-        .map { line =>
+      source.getLines().map(_.trim).filter(_.nonEmpty).filterNot(_.startsWith("#")).map { line =>
+          val cleaned = line.stripPrefix("0x").stripPrefix("0X")
+          val raw = BigInt(cleaned, 16)
+          val modulus = BigInt(1) << bits
 
-          val cleaned =
-            line
-              .stripPrefix("0x")
-              .stripPrefix("0X")
-
-          val raw =
-            BigInt(cleaned, 16)
-
-          val modulus =
-            BigInt(1) << bits
-
-          require(
-            raw >= 0 && raw < modulus,
-            s"Value '$line' in $path does not fit in $bits bits"
-          )
+          require(raw >= 0 && raw < modulus, s"Value '$line' in $path does not fit in $bits bits")
 
           if (signed && raw.testBit(bits - 1))
             raw - modulus
           else
             raw
-        }
-        .toVector
-
+      }.toVector
     } finally {
       source.close()
     }
@@ -478,67 +277,31 @@ object ModelLoader {
   // JSON helpers
   // ==========================================================================
 
-  private def string(
-                      json: JValue,
-                      field: String
-                    ): String =
-    (json \ field).extract[String]
+  private def string(json: JValue, field: String): String = (json \ field).extract[String]
 
-  private def optionalString(
-                              json: JValue,
-                              field: String
-                            ): Option[String] =
+  private def optionalString(json: JValue, field: String): Option[String] =
     (json \ field) match {
-      case JString(value) =>
-        Some(value)
-
-      case JNull | JNothing =>
-        None
-
-      case other =>
-        throw new IllegalArgumentException(
-          s"Expected optional string '$field', found $other"
-        )
+      case JString(value) => Some(value)
+      case JNull | JNothing => None
+      case other => throw new IllegalArgumentException(s"Expected optional string '$field', found $other")
     }
 
-  private def int(
-                   json: JValue,
-                   field: String
-                 ): Int =
-    (json \ field).extract[Int]
+  private def int(json: JValue, field: String): Int
+    = (json \ field).extract[Int]
 
-  private def double(
-                      json: JValue,
-                      field: String
-                    ): Double =
-    (json \ field).extract[Double]
+  private def double(json: JValue, field: String): Double
+    = (json \ field).extract[Double]
 
-  private def boolean(
-                       json: JValue,
-                       field: String
-                     ): Boolean =
-    (json \ field).extract[Boolean]
+  private def boolean(json: JValue, field: String): Boolean
+    = (json \ field).extract[Boolean]
 
-  private def intSeq(
-                      json: JValue,
-                      field: String
-                    ): Seq[Int] =
-    (json \ field).extract[List[Int]]
+  private def intSeq(json: JValue, field: String): Seq[Int]
+    = (json \ field).extract[List[Int]]
 
-  private def array(
-                     json: JValue,
-                     field: String
-                   ): Seq[JValue] =
+  private def array(json: JValue, field: String): Seq[JValue] =
     (json \ field) match {
-      case JArray(values) =>
-        values
-
-      case JNothing | JNull =>
-        Seq.empty
-
-      case other =>
-        throw new IllegalArgumentException(
-          s"Expected array '$field', found $other"
-        )
+      case JArray(values) => values
+      case JNothing | JNull => Seq.empty
+      case other => throw new IllegalArgumentException(s"Expected array '$field', found $other")
     }
 }

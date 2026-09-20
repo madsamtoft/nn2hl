@@ -7,6 +7,7 @@ import model._
 import operators._
 import topHelper.DataTypes._
 import testHelper.ReferenceUtils._
+import testHelper.TestUtils._
 import org.scalatest.flatspec.AnyFlatSpec
 
 import java.nio.file.Paths
@@ -60,8 +61,8 @@ class ConvReferenceTest extends AnyFlatSpec with ChiselScalatestTester {
 
       relu.io.in := conv.io.out
 
-      val requant = Module(new Requantize(outputShape, accumulatorBitWidth,
-        activationBitWidth, convNode.requantization.scale, convNode.output.zeroPoint))
+      private val requantNode = findRequantizeAfter(model, convNode.outputTensor)
+      val requant = Module(new Requantize( outputShape, convNode.accumulator.bits, requantNode.output.bits, requantNode.requantization.scale, requantNode.output.zeroPoint))
 
       requant.io.in := relu.io.out
       io.out := requant.io.out

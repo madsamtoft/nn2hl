@@ -2,6 +2,7 @@ import chisel3._
 import chiseltest._
 import chiseltest.internal.CachingAnnotation
 import model._
+import testHelper.TestUtils._
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import chiseltest.simulator.VerilatorBackendAnnotation
@@ -66,52 +67,42 @@ class ModelTopTest
 
     val inputShape = model.inputs.head.shape
 
-    require(inputShape.length == 4, s"Expected NCHW input shape, found ${inputShape.mkString("[", ", ", "]")}")
+    require(inputShape.nonEmpty && inputShape.head == 1, s"Expected batch size 1, found ${inputShape.mkString("[", ", ", "]")}")
 
-    val batch = inputShape(0)
-    val channels = inputShape(1)
-    val height = inputShape(2)
-    val width = inputShape(3)
-
-    require(batch == 1, "ModelTopTest currently only supports batch size 1")
-
-    val inputElements = channels * height * width
-    val outputElements = model.outputs.head.shape.product
+    val inputElements = inputShape.tail.product
+    val outputElements = model.outputs.head.shape.tail.product
 
     // ------------------------------------------------------------------------
     // Determine quantized input/output representation
     // ------------------------------------------------------------------------
 
-    val firstNode = model.nodes.head
+    val modelInputName = model.inputs.head.name
 
-    val inputBits =
-      firstNode match {
-        case node: ConvNode => node.input.bits
-        case node: LinearNode => node.input.bits
-        case other => throw new IllegalArgumentException(s"Cannot determine input bit width from ${other.nodeType}")
+    val inputNode = model.nodes.find(_.inputTensor == modelInputName).getOrElse(
+      throw new IllegalArgumentException(s"No node consumes model input '$modelInputName'")
+    )
+
+    val (inputBits, inputSigned) =
+      inputNode match {
+        case node: ConvNode => (node.input.bits, node.input.signed)
+        case node: LinearNode => (node.input.bits, node.input.signed)
+        case other => throw new IllegalArgumentException(s"Cannot determine quantized input representation from ${other.nodeType}")
       }
 
-    val inputSigned =
-      firstNode match {
-        case node: ConvNode => node.input.signed
-        case node: LinearNode => node.input.signed
-        case other => throw new IllegalArgumentException(s"Cannot determine input signedness from ${other.nodeType}")
-      }
+    // ------------------------------------------------------------------------
+    // Determine quantized output representation
+    // ------------------------------------------------------------------------
 
-    val lastNode = model.nodes.last
+    val modelOutputName = model.outputs.head.tensor.getOrElse(model.outputs.head.name)
 
-    val outputBits =
-      lastNode match {
-        case node: ConvNode => node.output.bits
-        case node: LinearNode => node.output.bits
-        case other => throw new IllegalArgumentException(s"Cannot determine output bit width from ${other.nodeType}")
-      }
+    val outputNode = model.nodes.find(_.outputTensor == modelOutputName).getOrElse(
+      throw new IllegalArgumentException(s"No node produces model output '$modelOutputName'")
+    )
 
-    val outputSigned =
-      lastNode match {
-        case node: ConvNode => node.output.signed
-        case node: LinearNode => node.output.signed
-        case other => throw new IllegalArgumentException(s"Cannot determine output signedness from ${other.nodeType}")
+    val (outputBits, outputSigned) =
+      outputNode match {
+        case node: RequantizeNode => (node.output.bits, node.output.signed)
+        case other => throw new IllegalArgumentException(s"Cannot determine quantized output representation from ${other.nodeType}")
       }
 
     // ------------------------------------------------------------------------
@@ -158,17 +149,19 @@ class ModelTopTest
         // Drive Chisel input
         // ====================================================================
 
-        for {c <- 0 until channels; h <- 0 until height; w <- 0 until width} {
-          val index = c * height * width + h * width + w
-          dut.io.in(c)(h)(w).poke(input(index).S)
-        }
+        val dutInput = getElements(dut.io.in)
+        dutInput.length shouldBe input.length
+        dutInput.zip(input).foreach { case (port, value) => port.poke(value.S) }
 
         // ====================================================================
         // Compare Chisel output with ONNX reference
         // ====================================================================
 
-        for (i <- expected.indices) {
-          dut.io.out(i).expect(expected(i).S, s"Model $modelName, $inputPath -> $outputPath output[$i]")
+        val dutOutput = getElements(dut.io.out)
+
+        dutOutput.length shouldBe expected.length
+        dutOutput.zip(expected).zipWithIndex.foreach {
+          case ((port, value), index) => port.expect(value.S, s"Model $modelName, $inputPath -> $outputPath output[$index]")
         }
         checkpoint()
       }

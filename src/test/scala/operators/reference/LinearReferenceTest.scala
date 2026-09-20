@@ -7,6 +7,7 @@ import model._
 import operators._
 import topHelper.DataTypes._
 import testHelper.ReferenceUtils._
+import testHelper.TestUtils._
 import org.scalatest.flatspec.AnyFlatSpec
 
 import java.nio.file.Paths
@@ -45,8 +46,15 @@ class LinearReferenceTest extends AnyFlatSpec with ChiselScalatestTester {
         linear.io.bias(out) := bias(out).S(biasBitWidth.W)
       }
 
+      private val linearNode =
+        model.nodes.collectFirst { case node: LinearNode => node }.getOrElse(
+          throw new IllegalArgumentException("Linear node not found")
+        )
+
+      private val requantNode = findRequantizeAfter(model, linearNode.outputTensor)
+
       val requant = Module(new Requantize(Seq(outFeatures), accumulatorBitWidth, activationBitWidth,
-        linearNode.requantization.scale, linearNode.output.zeroPoint))
+        requantNode.requantization.scale, requantNode.output.zeroPoint))
 
       requant.io.in := linear.io.out
       io.out := requant.io.out

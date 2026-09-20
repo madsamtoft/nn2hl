@@ -2,8 +2,8 @@ import chisel3._
 import chisel3.stage.ChiselStage
 
 import model._
-import operators._
 import topHelper.DataTypes._
+import topHelper.TensorUtils._
 
 object ModelTop extends App {
   require(args.nonEmpty, "Usage: GenerateModelTop <model-name>")
@@ -26,179 +26,61 @@ class ModelTop(modelName: String) extends Module {
   require(model.inputs.length == 1, "Currently only models with one input are supported")
   require(model.outputs.length == 1, "Currently only models with one output are supported")
 
-  // ==========================================================================
-  // Validate current supported graph
-  // ==========================================================================
-
-  require(model.nodes.length == 3, s"Current trial expects 3 nodes, found ${model.nodes.length}")
-
-  private val convNode =
-    model.nodes(0) match {
-      case node: ConvNode => node
-      case other =>
-        throw new IllegalArgumentException(
-          s"Expected Conv as node 0, found ${other.nodeType}"
-        )
-    }
-
-  private val flattenNode =
-    model.nodes(1) match {
-      case node: FlattenNode => node
-      case other =>
-        throw new IllegalArgumentException(
-          s"Expected Flatten as node 1, found ${other.nodeType}"
-        )
-    }
-
-  private val linearNode =
-    model.nodes(2) match {
-      case node: LinearNode => node
-      case other =>
-        throw new IllegalArgumentException(
-          s"Expected Linear as node 2, found ${other.nodeType}"
-        )
-    }
+  private val modelInput = model.inputs.head
+  private val modelOutput = model.outputs.head
 
   // ==========================================================================
-  // Input dimensions
+  // Top-level shapes
   // ==========================================================================
 
-  private val inputShape = model.inputs.head.shape
+  require(modelInput.shape.nonEmpty, "Model input shape must not be empty")
+  require(modelOutput.shape.nonEmpty, "Model output shape must not be empty")
 
-  require(inputShape.length == 4, s"Expected NCHW input, got ${inputShape.mkString("[", ", ", "]")}")
+  require(modelInput.shape.head == 1, "Current hardware generator only supports batch size 1")
+  require(modelOutput.shape.head == 1, "Current hardware generator only supports batch size 1")
 
-  private val batch = inputShape(0)
-  private val inChannels = inputShape(1)
-  private val inputHeight = inputShape(2)
-  private val inputWidth = inputShape(3)
-
-  require(batch == 1, "Current hardware generator only supports batch size 1")
-
-  // ==========================================================================
-  // Conv dimensions
-  // ==========================================================================
-
-  private val convWeightShape = convNode.weight.shape
-
-  require(convWeightShape.length == 4, "Conv weights must have shape [OC, IC, KH, KW]")
-
-  private val outChannels = convWeightShape(0)
-  private val weightInChannels = convWeightShape(1)
-  private val kernelHeight = convWeightShape(2)
-  private val kernelWidth = convWeightShape(3)
-
-  require(weightInChannels == inChannels, s"Conv expects $weightInChannels input channels, model input has $inChannels")
-  require(kernelHeight == kernelWidth, "Current Conv implementation requires a square kernel")
-
-  private val kernelSize = kernelHeight
-  private val strideHeight = convNode.attributes.strides(0)
-  private val strideWidth = convNode.attributes.strides(1)
-
-  require(strideHeight == strideWidth, "Current Conv implementation requires equal horizontal and vertical stride")
-
-  private val stride = strideHeight
-  private val pads = convNode.attributes.pads
-
-  require(pads.length == 4, "Expected Conv padding [top, left, bottom, right]")
-  require(pads(0) == pads(1) && pads(1) == pads(2) && pads(2) == pads(3),
-          "Current Conv implementation requires equal padding on all sides")
-
-  private val padding = pads.head
-  private val convHeight = ((inputHeight + 2 * padding - kernelSize) / stride) + 1
-  private val convWidth = ((inputWidth + 2 * padding - kernelSize) / stride) + 1
-  private val convElements = outChannels * convHeight * convWidth
-
-  // ==========================================================================
-  // Linear dimensions
-  // ==========================================================================
-
-  private val linearWeightShape = linearNode.weight.shape
-
-  require(linearWeightShape.length == 2, "Linear weights must have shape [OF, IF]")
-
-  private val outFeatures =linearWeightShape(0)
-  private val inFeatures = linearWeightShape(1)
-
-  require(inFeatures == convElements, s"Flatten produces $convElements elements but Linear expects $inFeatures")
+  private val inputShape = modelInput.shape.tail
+  private val outputShape = modelOutput.shape.tail
 
   // ==========================================================================
   // Top-level IO
   // ==========================================================================
 
   val io = IO(new Bundle {
-    val in = Input(Vec(inChannels, Vec(inputHeight, Vec(inputWidth, SInt(activationBitWidth.W)))))
-    val out = Output(Vec(outFeatures, SInt(activationBitWidth.W)))
+    val in = Input(tensor(inputShape, SInt(activationBitWidth.W)))
+    val out = Output(tensor(outputShape, SInt(activationBitWidth.W)))
   })
 
   // ==========================================================================
-  // Parameters
+  // Tensor registry
   // ==========================================================================
 
-  private val convWeightData = model.parameter(convNode.weight.name)
-  private val convBiasData = model.parameter(convNode.bias.name)
-  private val linearWeightData = model.parameter(linearNode.weight.name)
-  private val linearBiasData = model.parameter(linearNode.bias.name)
+  private val tensors = scala.collection.mutable.Map[String, HardwareTensor]()
+
+  tensors(modelInput.name) = HardwareTensor(io.in, inputShape, activationBitWidth)
 
   // ==========================================================================
-  // Conv
+  // Construct model
   // ==========================================================================
 
-  private val conv = Module(new Conv(inChannels, outChannels, inputHeight, inputWidth, kernelSize, stride, padding))
-  conv.io.in := io.in
+  model.nodes.foreach { node =>
+    val input = tensors.getOrElse(node.inputTensor, throw new IllegalArgumentException(s"Input tensor '${node.inputTensor}' for node '${node.name}' has not been generated"))
 
-  for { oc <- 0 until outChannels; ic <- 0 until inChannels; kh <- 0 until kernelSize; kw <- 0 until kernelSize } {
-    conv.io.weights(oc)(ic)(kh)(kw) := convWeightData(oc, ic, kh, kw).S(weightBitWidth.W)
-  }
+    val output = ModelBuilder.build(model, node, input)
 
-  for (oc <- 0 until outChannels) {
-    conv.io.bias(oc) := convBiasData(oc).S(biasBitWidth.W)
+    tensors(node.outputTensor) = output
   }
 
   // ==========================================================================
-  // ReLU
+  // Model output
   // ==========================================================================
 
-  private val convShape = Seq(outChannels, convHeight, convWidth)
-  private val relu = Module(new ReLu(convShape))
-  relu.io.in := conv.io.out
+  private val outputTensorName = modelOutput.tensor.getOrElse(modelOutput.name)
 
-  // ==========================================================================
-  // Conv requantization
-  // ==========================================================================
+  private val generatedOutput = tensors.getOrElse(outputTensorName, throw new IllegalArgumentException(s"Model output tensor '$outputTensorName' has not been generated"))
 
-  private val convRequant = Module(new Requantize(convShape, accumulatorBitWidth, activationBitWidth, convNode.requantization.scale, convNode.output.zeroPoint))
-  convRequant.io.in := relu.io.out
+  require(generatedOutput.shape == outputShape, s"Generated output shape ${generatedOutput.shape} does not match model output shape $outputShape")
+  require(generatedOutput.bitWidth == activationBitWidth, s"Generated output width ${generatedOutput.bitWidth} does not match top-level output width $activationBitWidth")
 
-  // ==========================================================================
-  // Flatten
-  // ==========================================================================
-
-  private val flatten = Module(new Flatten(outChannels, convHeight, convWidth))
-  flatten.io.in := convRequant.io.out
-
-  // ==========================================================================
-  // Linear
-  // ==========================================================================
-
-  private val linear = Module(new Linear(inFeatures, outFeatures))
-  linear.io.in := flatten.io.out
-
-  for { out <- 0 until outFeatures; in <- 0 until inFeatures } {
-    linear.io.weights(out)(in) := linearWeightData(out, in).S(weightBitWidth.W)
-  }
-
-  for (out <- 0 until outFeatures) {
-    linear.io.bias(out) := linearBiasData(out).S(biasBitWidth.W)
-  }
-
-  // ==========================================================================
-  // Linear requantization
-  // ==========================================================================
-
-  private val linearRequant = Module(new Requantize(Seq(outFeatures), accumulatorBitWidth, activationBitWidth, linearNode.requantization.scale, linearNode.output.zeroPoint)
-  )
-
-  linearRequant.io.in := linear.io.out
-
-  io.out := linearRequant.io.out
+  io.out := generatedOutput.data
 }

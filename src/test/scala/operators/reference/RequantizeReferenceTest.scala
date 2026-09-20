@@ -7,6 +7,7 @@ import model._
 import operators._
 import topHelper.DataTypes._
 import testHelper.ReferenceUtils._
+import testHelper.TestUtils._
 import org.scalatest.flatspec.AnyFlatSpec
 
 import java.nio.file.Paths
@@ -17,9 +18,15 @@ class RequantizeReferenceTest extends AnyFlatSpec with ChiselScalatestTester {
 
   private val modelName = "simple_mnist_int8"
   private val model = ModelLoader.load(modelName)
-  private val convNode = model.nodes(0).asInstanceOf[ConvNode]
-  private val scale = convNode.requantization.scale
-  private val zeroPoint = convNode.output.zeroPoint
+
+  private val convNode = model.nodes.collectFirst { case node: ConvNode => node }.getOrElse(
+    throw new IllegalArgumentException("Conv node not found")
+  )
+
+  private val requantNode = findRequantizeAfter(model, convNode.outputTensor)
+
+  private val scale = requantNode.requantization.scale
+  private val zeroPoint = requantNode.output.zeroPoint
   private val vectorDirectory = Paths.get("verification", "vectors", modelName, "000_conv_requantize")
 
   private def getElements(data: Data): Seq[SInt] =
@@ -32,7 +39,7 @@ class RequantizeReferenceTest extends AnyFlatSpec with ChiselScalatestTester {
   it should "match ONNX QuantizeLinear reference vectors" in {
     val vectors = referenceVectorPaths(vectorDirectory)
 
-    test(new Requantize(Seq(1), accumulatorBitWidth, activationBitWidth, scale, zeroPoint)
+    test(new Requantize(Seq(1), convNode.accumulator.bits, requantNode.output.bits, scale, zeroPoint)
     ).withAnnotations(Seq(VerilatorBackendAnnotation)
     ) { dut =>
 
