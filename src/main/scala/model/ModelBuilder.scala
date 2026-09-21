@@ -36,7 +36,7 @@ object ModelBuilder {
     node match {
       case node: ConvNode => buildConv(model, node, input, operatorMacs)
       case node: FlattenNode => buildFlatten(node, input)
-      case node: LinearNode => buildLinear(model, node, input)
+      case node: LinearNode => buildLinear(model, node, input, operatorMacs)
       case node: ReLuNode => buildReLu(node, input)
       case node: RequantizeNode => buildRequantize(node, input)
       case node: ReshapeNode => buildReshape(node, input)
@@ -48,7 +48,7 @@ object ModelBuilder {
   // Conv
   // ==========================================================================
 
-  private def buildConv(model: QuantizedModel, node: ConvNode, input: HardwareTensor, macCount: Int = 1): HardwareTensor = {
+  private def buildConv(model: QuantizedModel, node: ConvNode, input: HardwareTensor, macCount: Int): HardwareTensor = {
     require(input.bitWidth == node.input.bits, s"Conv '${node.name}' expects ${node.input.bits}-bit input, got ${input.bitWidth}-bit"
     )
     // Input dimensions
@@ -141,7 +141,7 @@ object ModelBuilder {
   // Linear
   // ==========================================================================
 
-  private def buildLinear(model: QuantizedModel, node: LinearNode, input: HardwareTensor): HardwareTensor = {
+  private def buildLinear(model: QuantizedModel, node: LinearNode, input: HardwareTensor, macCount: Int): HardwareTensor = {
     // Input dimensions
     require(input.shape.length == 1, s"Linear expects input shape [features], got ${input.shape.mkString("[", ", ", "]")}")
     val inFeatures = input.shape.head
@@ -162,8 +162,11 @@ object ModelBuilder {
     require(node.accumulator.bits == accumulatorBitWidth, s"Current Linear implementation requires $accumulatorBitWidth-bit accumulator, model specifies ${node.accumulator.bits}")
 
     // Create Linear
-    val linear = Module(new Linear(inFeatures, outFeatures))
-    linear.io.in := input.data
+    val linear = Module(new Linear(inFeatures, outFeatures, macCount))
+    linear.io.in.bits := input.data
+    linear.io.in.valid := input.valid
+
+    input.ready := linear.io.in.ready
 
     // Parameters
     val weightData = model.parameter(node.weight.name)
@@ -178,7 +181,10 @@ object ModelBuilder {
     }
 
     // Linear output
-    combinationalOutput(input, linear.io.out, Seq(outFeatures), node.accumulator.bits)
+    val outputReady = Wire(Bool())
+    linear.io.out.ready := outputReady
+
+    HardwareTensor(linear.io.out.bits, Seq(outFeatures), node.accumulator.bits, linear.io.out.valid, outputReady)
   }
 
   // ==========================================================================

@@ -159,8 +159,12 @@ object TestUtils {
         val macCycles = inChannels * kernelHeight * kernelWidth
         val outputBatches =  (totalOutputs + macCount - 1L) / macCount
         1L + outputBatches * (macCycles + 2L)
-
-      // Current operators are combinational
+      case linear: LinearNode =>
+        val inFeatures = inputInfo.shape.head.toLong
+        val outFeatures = outputInfo.shape.head.toLong
+        val outputBatches = (outFeatures + macCount - 1L) / macCount
+        1L + outputBatches * (inFeatures + 2L)
+      // Remaining operators are combinational
       case _ => 0L
     }
   }

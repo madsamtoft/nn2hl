@@ -54,9 +54,9 @@ PART := xc7a200tfbv484-1
 # Targets
 # ============================================================================
 
-.PHONY: all train extract inspect reference test compile-model \
-        verify verify-model verify-nodes coverage \
-        ensure-dependencies clean clean-all
+.PHONY: all train extract inspect reference test test-operators compile-model \
+        verify verify-model verify-nodes coverage ensure-dependencies \
+        clean clean-all
 
 all:
 ifneq ($(QAT),1)
@@ -90,6 +90,9 @@ reference: all
 
 test: reference
 	$(SBT) test
+
+test-operators:
+	$(SBT) "testOnly operators.*"
 
 verify-model: reference
 	$(SBT) "testOnly ModelTopTest"

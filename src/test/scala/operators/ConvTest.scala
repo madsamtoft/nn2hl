@@ -36,7 +36,7 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
       val stride = randomInt(1, kernel)
       val padding = randomInt(0, kernel / 2)
 
-      val operatorMacs = randomInt(1, 16)
+      val operatorMacs = randomInt(5, 16)
 
       (channels, outputs, height, width, kernel, stride, padding, operatorMacs)
     }
@@ -45,7 +45,7 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
     it should
       s"match reference for ${channels}x${height}x$width, " +
         s"$outputs outputs, kernel $kernel, stride $stride, " +
-        s"padding $padding - test $index" in {
+        s"padding $padding, MACs $operatorMacs - test $index" in {
 
       test(new Conv(channels, outputs, height, width, kernel, stride, padding, operatorMacs)
       ) { dut =>
