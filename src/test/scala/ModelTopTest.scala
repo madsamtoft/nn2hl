@@ -69,31 +69,42 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
       ) { dut =>
 
         dut.clock.setTimeout(0)
-        dut.io.start.poke(false.B)
+        dut.io.in.valid.poke(false.B)
+        dut.io.out.ready.poke(false.B)
         dut.clock.step()
 
         for ((inputPath, outputPath, input, expected) <- vectors) {
-          pokeElements(dut.io.in, input)
+          pokeElements(dut.io.in.bits, input)
 
-          dut.io.start.poke(true.B)
+          dut.io.in.ready.expect(true.B)
+          dut.io.in.valid.poke(true.B)
           dut.clock.step()
-          dut.io.start.poke(false.B)
+          dut.io.in.valid.poke(false.B)
 
           var cycles = 1L
           val maxCycles = timeoutModelCycles(model, operatorMacs)
 
-          while (!dut.io.done.peek().litToBoolean && (cycles < maxCycles)) {
+          while (!dut.io.out.valid.peek().litToBoolean && cycles < maxCycles) {
             dut.clock.step()
             cycles += 1
           }
 
-          withClue(s"Model $modelName did not finish within $maxCycles cycles") {
-            dut.io.done.peek().litToBoolean shouldBe true
+          withClue(s"Model did not produce output within $maxCycles cycles") {
+            dut.io.out.valid.peek().litToBoolean shouldBe true
           }
 
-          expectElements(dut.io.out, expected, s"Model $modelName, $inputPath -> $outputPath")
+          expectElements(dut.io.out.bits, expected, s"Model $modelName, $inputPath -> $outputPath")
 
+          // Consume Result
+          dut.io.out.valid.expect(true.B)
+
+          dut.io.out.ready.poke(true.B)
           dut.clock.step()
+
+          dut.io.out.ready.poke(false.B)
+
+          dut.io.out.valid.expect(false.B)
+          dut.io.in.ready.expect(true.B)
         }
       }
     info(s"Checked ${vectors.size} reference vectors for $modelName")
