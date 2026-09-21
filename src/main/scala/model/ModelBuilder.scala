@@ -213,15 +213,14 @@ object ModelBuilder {
   // ==========================================================================
 
   private def buildReshape(node: ReshapeNode, input: HardwareTensor): HardwareTensor = {
-    val outputShape = resolveReshapeShape(input.shape, node.shape)
-
+    val outputShape = node.outputShape
     val reshaped = Wire(tensor(outputShape, SInt(input.bitWidth.W)))
-
     val inputData = getElements(input.data)
     val outputData = getElements(reshaped)
 
-    outputData.zip(inputData).foreach { case (out, in) => out := in }
+    require(inputData.length == outputData.length, s"Reshape '${node.name}' element count mismatch")
 
+    outputData.zip(inputData).foreach { case (out, in) => out := in }
     combinationalOutput(input, reshaped, outputShape, input.bitWidth)
   }
 

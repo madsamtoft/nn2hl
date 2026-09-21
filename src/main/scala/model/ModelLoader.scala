@@ -7,6 +7,7 @@ import org.json4s._
 import org.json4s.native.JsonMethods._
 
 import model.ModelShapes._
+import topHelper.TensorUtils._
 
 object ModelLoader {
 
@@ -19,7 +20,8 @@ object ModelLoader {
       } else {
         val ready = remaining.filter(node => available.contains(node.inputTensor))
         require(ready.nonEmpty, s"Could not resolve model graph. Remaining nodes: ${
-          remaining.map(node => s"${node.name} <- ${node.inputTensor}").mkString(", ")}")
+          remaining.map(node => s"${node.name} <- ${node.inputTensor}").mkString(", ")
+        }")
         val produced = ready.map(_.outputTensor).toSet
         visit(remaining.filterNot(ready.contains), available ++ produced, ordered ++ ready)
       }
@@ -36,7 +38,11 @@ object ModelLoader {
   def loadFrom(modelPath: Path): QuantizedModel = {
     require(Files.exists(modelPath), s"Model JSON not found: $modelPath")
     val source = Source.fromFile(modelPath.toFile, "UTF-8")
-    val json = try { parse(source.mkString) } finally { source.close() }
+    val json = try {
+      parse(source.mkString)
+    } finally {
+      source.close()
+    }
 
     val modelDirectory = modelPath.getParent
 
@@ -70,7 +76,7 @@ object ModelLoader {
     var remaining = jsonNodes.toVector
 
     while (remaining.nonEmpty) {
-      val ready = remaining.filter { json =>tensorShapes.contains(nodeTensor(json, "input")) }
+      val ready = remaining.filter { json => tensorShapes.contains(nodeTensor(json, "input")) }
       require(ready.nonEmpty, s"Could not resolve node shapes. Remaining nodes: ${remaining.map(json => string(json, "name")).mkString(", ")}")
 
       ready.foreach { json =>
@@ -85,7 +91,7 @@ object ModelLoader {
               case node: ConvNode => node.outputShape
               case node: FlattenNode => node.outputShape
               case node: LinearNode => node.outputShape
-              case node: ReshapeNode => node.shape
+              case node: ReshapeNode => node.outputShape
               case node: TanhNode => node.outputShape
               case _: ReLuNode => currentShape
               case _: RequantizeNode => currentShape
@@ -106,7 +112,7 @@ object ModelLoader {
       case "Conv" => parseConvNodes(json, inputShape)
       case "Flatten" => Seq(parseFlattenNode(json, inputShape))
       case "Linear" => parseLinearNodes(json, inputShape)
-      case "Reshape" => Seq(parseReshapeNode(json))
+      case "Reshape" => Seq(parseReshapeNode(json, inputShape))
       case "Tanh" => Seq(parseTanhNode(json, inputShape))
       case other => throw new IllegalArgumentException(s"Unsupported model node type: '$other'")
     }
@@ -200,8 +206,8 @@ object ModelLoader {
 
     val linearAttributes = LinearAttributes(double(attributes, "alpha"), double(attributes, "beta"), int(attributes, "transB"))
 
-    require(weight.shape.length == 2, s"Linear '$name' expects weights [OF,IF], got ${ weight.shape.mkString("[", ", ", "]") }")
-    require(inputShape.length == 1, s"Linear '$name' expects input [features], got ${ inputShape.mkString("[", ", ", "]") }")
+    require(weight.shape.length == 2, s"Linear '$name' expects weights [OF,IF], got ${weight.shape.mkString("[", ", ", "]")}")
+    require(inputShape.length == 1, s"Linear '$name' expects input [features], got ${inputShape.mkString("[", ", ", "]")}")
     require(inputShape.head == weight.shape(1), s"Linear '$name' expects ${weight.shape(1)} input features, " + s"got ${inputShape.head}")
 
     val outputShape = Seq(weight.shape(0))
@@ -210,7 +216,7 @@ object ModelLoader {
 
     var currentTensor = linear.outputTensor
 
-    val extraNodes =scala.collection.mutable.ArrayBuffer.empty[ModelNode]
+    val extraNodes = scala.collection.mutable.ArrayBuffer.empty[ModelNode]
 
     activation.foreach {
       case value if value.equalsIgnoreCase("relu") =>
@@ -220,22 +226,34 @@ object ModelLoader {
           else
             output.tensor
 
-        extraNodes +=ReLuNode(s"$name/ReLU", currentTensor, activationOutput)
+        extraNodes += ReLuNode(s"$name/ReLU", currentTensor, activationOutput)
         currentTensor = activationOutput
       case other => throw new IllegalArgumentException(s"Unsupported activation '$other' in node '$name'")
     }
 
-    requantization.foreach { info =>extraNodes += RequantizeNode(s"$name/Requantize", currentTensor, output, info) }
+    requantization.foreach { info => extraNodes += RequantizeNode(s"$name/Requantize", currentTensor, output, info) }
     Seq(linear) ++ extraNodes
   }
 
-  private def parseReshapeNode(json: JValue): ReshapeNode =
-    ReshapeNode(string(json, "name"), string(json, "input"), string(json, "output"), intSeq(json, "shape"))
+  private def parseReshapeNode(json: JValue, inputShape: Seq[Int]): ReshapeNode = {
+    val targetShape = intSeq(json, "shape")
+    val attributes = json \ "attributes"
 
-  private def parseTanhNode(json: JValue, inputShape: Seq[Int]): TanhNode = {
-    val input = parseQuantizedTensor(json \ "input")
-    val output = parseQuantizedTensor(json \ "output")
-    TanhNode(string(json, "name"), input, output, inputShape)
+    val allowZero = (attributes \ "allowzero") match {
+        case JInt(value) => value.toInt
+        case JNothing | JNull => 0
+        case other => throw new IllegalArgumentException(s"Expected integer 'allowzero', found $other")
+      }
+
+    val outputShape = resolveReshapeShape(inputShape, targetShape, allowZero)
+
+    ReshapeNode(string(json, "name"), string(json, "input"), string(json, "output"), targetShape, outputShape, allowZero)
+  }
+
+    private def parseTanhNode(json: JValue, inputShape: Seq[Int]): TanhNode = {
+      val input = parseQuantizedTensor(json \ "input")
+      val output = parseQuantizedTensor(json \ "output")
+      TanhNode(string(json, "name"), input, output, inputShape)
   }
 
   // ==========================================================================

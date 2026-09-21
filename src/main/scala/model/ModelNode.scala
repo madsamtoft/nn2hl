@@ -46,7 +46,8 @@ case class RequantizeNode(name: String, input: String, output: QuantizedTensor, 
   override def outputTensor: String = output.tensor
 }
 
-case class ReshapeNode(name: String, input: String, output: String, shape: Seq[Int]) extends ModelNode {
+case class ReshapeNode(name: String, input: String, output: String,
+                       targetShape: Seq[Int], outputShape: Seq[Int], allowZero: Int) extends ModelNode {
   override val nodeType: String = "Reshape"
   override def inputTensor: String = input
   override def outputTensor: String = output
