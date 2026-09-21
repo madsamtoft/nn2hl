@@ -2,9 +2,13 @@ package testHelper
 
 import chisel3._
 import chiseltest._
+
 import org.scalatest.Assertions.fail
-import model._
+
 import java.nio.file.{Path, Paths}
+
+import model._
+import topHelper.TensorUtils.resolveReshapeShape
 
 object TestUtils {
 
@@ -133,9 +137,7 @@ object TestUtils {
       case node: RequantizeNode => TensorInfo(input.shape, node.output.bits, node.output.signed)
       case node: FlattenNode => TensorInfo(node.outputShape, input.bits, input.signed)
       case node: LinearNode => TensorInfo(node.outputShape, node.accumulator.bits, node.accumulator.signed)
-      case node: ReshapeNode =>
-        require(input.shape.product == node.shape.product, s"Reshape '${node.name}' changes element count from " + s"${input.shape.product} to ${node.shape.product}")
-        TensorInfo(node.shape, input.bits, input.signed)
+      case node: ReshapeNode => TensorInfo(resolveReshapeShape(input.shape, node.shape), input.bits, input.signed)
       case node: TanhNode => TensorInfo(node.outputShape, node.output.bits, node.output.signed)
       case other => throw new IllegalArgumentException(s"Unsupported node type '${other.nodeType}'")
     }

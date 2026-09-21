@@ -3,6 +3,7 @@ package model
 import chisel3._
 import operators._
 import topHelper.DataTypes._
+import topHelper.TensorUtils._
 
 case class HardwareTensor(data: Data, shape: Seq[Int], bitWidth: Int, valid: Bool, ready: Bool)
 
@@ -212,22 +213,16 @@ object ModelBuilder {
   // ==========================================================================
 
   private def buildReshape(node: ReshapeNode, input: HardwareTensor): HardwareTensor = {
-    require(node.shape.nonEmpty, s"Reshape '${node.name}' output shape must not be empty")
-    require(node.shape.forall(_ > 0), s"Reshape '${node.name}' dimensions must be positive, got ${node.shape}")
+    val outputShape = resolveReshapeShape(input.shape, node.shape)
 
-    val inputElements = input.shape.product
-    val outputElements = node.shape.product
-    require(inputElements == outputElements, s"Reshape '${node.name}' cannot reshape ${input.shape} ($inputElements elements) into ${node.shape} ($outputElements elements)")
-
-    val reshaped = Wire(topHelper.TensorUtils.tensor(node.shape, SInt(input.bitWidth.W)))
+    val reshaped = Wire(tensor(outputShape, SInt(input.bitWidth.W)))
 
     val inputData = getElements(input.data)
     val outputData = getElements(reshaped)
-    require(inputData.length == outputData.length, s"Reshape '${node.name}' element count mismatch")
 
     outputData.zip(inputData).foreach { case (out, in) => out := in }
 
-    combinationalOutput(input, reshaped, node.shape, input.bitWidth)
+    combinationalOutput(input, reshaped, outputShape, input.bitWidth)
   }
 
   // ==========================================================================

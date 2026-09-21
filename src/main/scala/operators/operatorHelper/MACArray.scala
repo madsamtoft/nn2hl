@@ -3,6 +3,8 @@ package operators.operatorHelper
 import chisel3._
 import chisel3.util._
 
+import operators.operatorHelper.StreamTypes._
+
 class MACArray(macCount: Int, dataWidth: Int, accWidth: Int) extends Module {
   require(macCount > 0)
   require(dataWidth > 0)

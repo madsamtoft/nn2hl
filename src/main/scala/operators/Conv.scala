@@ -5,7 +5,6 @@ import chisel3.util._
 
 import topHelper.DataTypes._
 import operators.operatorHelper.MACArray
-
 /** Sequential 2D cross-correlation using a configurable MAC array.
  *
  * Up to macCount output elements are computed in parallel.
