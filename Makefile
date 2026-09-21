@@ -28,7 +28,7 @@ QAT           ?= 1
 BATCH_SIZE    ?= 64
 EPOCHS        ?= 5
 LEARNING_RATE ?= 1e-3
-TEST_VECTORS  ?= 2
+TEST_VECTORS  ?= 1
 ONNX_FILES    ?=
 
 ARTIFACTS := artifacts
@@ -37,6 +37,10 @@ TEST_MODELS_DIR ?= src/test/resources/models
 BUILD_DIRS ?= target project/target project/project/target generated
 TEST_RUN_DIR ?= test_run_dir
 VERIFICATION_DIR ?= verification/vectors
+
+SBT := sbt -J-Xms256m -J-Xmx1G \
+       	-Dmodel=$(QUANT_MODEL) \
+       	-Dtests=$(TEST_VECTORS)
 
 # ============================================================================
 # FPGA Board
@@ -48,7 +52,9 @@ PART := xc7a200tfbv484-1
 # Targets
 # ============================================================================
 
-.PHONY: all train extract inspect reference test verify-model verify-nodes coverage ensure-dependencies clean clean-all
+.PHONY: all train extract inspect reference test compile-model \
+        verify verify-model verify-nodes coverage \
+        ensure-dependencies clean clean-all
 
 all:
 ifneq ($(QAT),1)
@@ -81,27 +87,15 @@ reference: all
 		--tests $(TEST_VECTORS)
 
 test: reference
-	sbt \
-		-Dmodel=$(QUANT_MODEL) \
-		-Dtests=$(TEST_VECTORS) \
-		test
+	$(SBT) test
 
 verify-model: reference
-	sbt \
-		-Dmodel=$(QUANT_MODEL) \
-		-Dtests=$(TEST_VECTORS) \
-		"testOnly ModelTopTest"
+	$(SBT) "testOnly ModelTopTest"
 
 verify-nodes: reference
-	sbt \
-		-Dmodel=$(QUANT_MODEL) \
-		"testOnly model.ModelReferenceTest"
+	$(SBT) "testOnly model.ModelReferenceTest"
 
-verify: reference
-	sbt \
-		-Dmodel=$(QUANT_MODEL) \
-		-Dtests=$(TEST_VECTORS) \
-		"testOnly ModelTopTest model.ModelNodeReferenceTest"
+verify: reference verify-model verify-nodes
 
 coverage:
 	sbt coverageTest

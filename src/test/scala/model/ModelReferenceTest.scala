@@ -3,8 +3,7 @@ package model
 import chiseltest._
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
-import chiseltest.simulator.VerilatorBackendAnnotation
-
+import chiseltest.simulator.{VerilatorBackendAnnotation, VerilatorFlags}
 import testHelper.TestUtils._
 import testHelper.ReferenceUtils._
 import testHelper._
@@ -30,21 +29,26 @@ class ModelReferenceTest
 
       println(s"Compiling node: ${node.name}")
 
-      test(new NodeTop(model, node, inputInfo.shape, inputInfo.bits, outputInfo.shape, outputInfo.bits)
-      ).withAnnotations(
-        Seq(VerilatorBackendAnnotation)
-      ) { dut =>
+      try{
+        test(new NodeTop(model, node, inputInfo.shape, inputInfo.bits, outputInfo.shape, outputInfo.bits)
+        ).withAnnotations(Seq(
+          VerilatorBackendAnnotation,
+          VerilatorFlags(Seq("--output-split", "20000", "--output-split-cfuncs", "20000")))
+        ) { dut =>
 
-        for ((inputPath, outputPath) <- vectors) {
-          val input = readHex(inputPath, inputInfo.bits, inputInfo.signed)
-          val expected = readHex(outputPath, outputInfo.bits, outputInfo.signed)
+          for ((inputPath, outputPath) <- vectors) {
+            val input = readHex(inputPath, inputInfo.bits, inputInfo.signed)
+            val expected = readHex(outputPath, outputInfo.bits, outputInfo.signed)
 
-          input.length shouldBe inputInfo.shape.product
-          expected.length shouldBe outputInfo.shape.product
+            input.length shouldBe inputInfo.shape.product
+            expected.length shouldBe outputInfo.shape.product
 
-          pokeElements(dut.io.in, input)
-          expectElements(dut.io.out, expected, s"$inputPath -> $outputPath")
+            pokeElements(dut.io.in, input)
+            expectElements(dut.io.out, expected, s"$inputPath -> $outputPath")
+          }
         }
+      } finally {
+        System.gc()
       }
     }
   }

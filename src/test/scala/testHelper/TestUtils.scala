@@ -2,6 +2,7 @@ package testHelper
 
 import chisel3._
 import chiseltest._
+import org.scalatest.Assertions.fail
 import model._
 import java.nio.file.{Path, Paths}
 
@@ -53,8 +54,25 @@ object TestUtils {
     val elements = getElements(data)
     require(elements.length == values.length, s"Expected ${elements.length} values, got ${values.length}")
 
-    elements.zip(values).zipWithIndex.foreach { case ((element, value), index) =>
-      element.expect(value.S, s"$clue output[$index]")
+    val mismatches = elements.zip(values).zipWithIndex.flatMap {
+      case ((element, expected), index) =>
+        val actual = element.peek().litValue
+        if (actual != expected)
+          Some((index, actual, expected))
+        else
+          None
+    }
+
+    if (mismatches.nonEmpty) {
+      val details = mismatches.map { case (index, actual, expected) =>
+        s"output[$index]: actual=$actual, expected=$expected"
+      }.mkString("\n")
+
+      fail(
+        s"""$clue
+          |${mismatches.length}/${values.length} elements mismatched:
+          |$details""".stripMargin
+      )
     }
   }
 

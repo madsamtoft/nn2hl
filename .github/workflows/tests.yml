@@ -68,21 +68,4 @@ jobs:
 
 
       - name: Run tests
-        run: |
-          (
-            while true; do
-              echo "===== resources ====="
-              free -h
-              df -h /
-              ps -eo pid,comm,rss --sort=-rss | head -10
-              sleep 30
-            done
-          ) &
-      
-          MONITOR_PID=$!
-      
-          make test
-          STATUS=$?
-      
-          kill $MONITOR_PID || true
-          exit $STATUS
+        run: make test TEST_VECTORS=3
