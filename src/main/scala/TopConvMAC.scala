@@ -1,24 +1,21 @@
 import chisel3._
 import chisel3.util._
 import model.ConvLayerInfo
-import bundles.ConvLayerConfigBundle
+import bundles._
 import operators.operatorHelper.MAC
 
 /** Sequential CHW cross-correlation using external memories.
   *
-  * Activation memory:
-  *   - CHW element addresses.
-  *   - One-cycle synchronous read latency.
-  *
-  * Weight memory:
-  *   - OIHW element addresses.
-  *   - One-cycle synchronous read latency.
-  *
-  * Both memories must accept simultaneous reads every clock.
-  * Addresses are relative to the active layer's tensors.
+  * Memory requirements:
+  *   - Activation memory uses CHW element addresses.
+  *   - Weight memory uses OIHW element addresses.
+  *   - Both memories have one-cycle synchronous read latency.
+  *   - Both memories accept simultaneous reads every clock.
+  *   - Addresses are relative to the active layer's tensors.
   *
   * Processing order:
-  *   oc -> oy -> ox -> ic -> ky -> kx
+  *   output channel -> output y -> output x ->
+  *   input channel -> kernel y -> kernel x
   *
   * The MAC consumes memory responses directly:
   *   - One kernel tap per accumulation cycle.
@@ -26,9 +23,9 @@ import operators.operatorHelper.MAC
   *   - No full-frame buffer or operand holding registers.
   *
   * Padding contributes zero without issuing memory reads.
-  * MAC accumulation and bias addition wrap at 32 bits.
+  * Accumulation and bias addition wrap at 32 bits.
   *
-  * MAC clear must be synchronous.
+  * MAC must support one accumulation per clock and synchronous clear.
   * Requantize must be combinational.
   *
   * Results have no backpressure and are valid for one cycle.
@@ -109,146 +106,112 @@ class TopConvMAC(val layers: Seq[ConvLayerInfo]) extends Module {
     loadedReg &&
     !reset.asBool
 
-  // Coordinates of the output currently being accumulated.
-  val oc = RegInit(0.U(32.W))
-  val oy = RegInit(0.U(32.W))
-  val ox = RegInit(0.U(32.W))
+  // Shared zero value for coordinate assignments.
+  val resetCrd = 0.U.asTypeOf(new Coordinates3D)
 
-  // Coordinates of the tap whose response is being consumed.
-  val ic = RegInit(0.U(32.W))
-  val ky = RegInit(0.U(32.W))
-  val kx = RegInit(0.U(32.W))
+  // Current output: output channel, output row, output column.
+  val outputCrd = RegInit(0.U.asTypeOf(new Coordinates3D))
+
+  // Current tap: input channel, kernel row, kernel column.
+  // During sAccumulate, this identifies the response being consumed.
+  val tapCrd = RegInit(0.U.asTypeOf(new Coordinates3D))
 
   // Padding status aligned with the current memory response.
   val requestedInside = RegInit(false.B)
 
-  // Terminal-count checks.
-  val lastKx = kx === infoReg.kernelSize - 1.U
-  val lastKy = ky === infoReg.kernelSize - 1.U
-  val lastIc = ic === infoReg.inChannels - 1.U
-  val lastTap = lastKx && lastKy && lastIc
+  // Terminal-count checks for the current tap.
+  val lastTapX = tapCrd.x === infoReg.kernelSize - 1.U
+  val lastTapY = tapCrd.y === infoReg.kernelSize - 1.U
+  val lastTapChannel = tapCrd.channel === infoReg.inChannels - 1.U
+  val lastTap = lastTapX && lastTapY && lastTapChannel
 
-  val lastOx = ox === infoReg.outputWidth - 1.U
-  val lastOy = oy === infoReg.outputHeight - 1.U
-  val lastOc = oc === infoReg.outChannels - 1.U
-  val lastOutput = lastOx && lastOy && lastOc
+  // Terminal-count checks for the current output.
+  val lastOutputX = outputCrd.x === infoReg.outputWidth - 1.U
+  val lastOutputY = outputCrd.y === infoReg.outputHeight - 1.U
+  val lastOutputChannel = outputCrd.channel === infoReg.outChannels - 1.U
+  val lastOutput = lastOutputX && lastOutputY && lastOutputChannel
 
-  // Next tap coordinates.
-  val nextKx = WireDefault(kx)
-  val nextKy = WireDefault(ky)
-  val nextIc = WireDefault(ic)
+  // Combinational next-tap coordinates.
+  // Fields retain their current values unless overridden.
+  val nextTap = WireDefault(tapCrd)
 
-  when(lastKx) {
-    nextKx := 0.U
-
-    when(lastKy) {
-      nextKy := 0.U
-
-      when(lastIc) {
-        nextIc := 0.U
+  when(lastTapX) {
+    nextTap.x := 0.U
+    when(lastTapY) {
+      nextTap.y := 0.U
+      when(lastTapChannel) {
+        nextTap.channel := 0.U
       }.otherwise {
-        nextIc := ic + 1.U
+        nextTap.channel := tapCrd.channel + 1.U
       }
     }.otherwise {
-      nextKy := ky + 1.U
+      nextTap.y := tapCrd.y + 1.U
     }
   }.otherwise {
-    nextKx := kx + 1.U
+    nextTap.x := tapCrd.x + 1.U
   }
 
-  // Next output coordinates.
-  val nextOx = WireDefault(ox)
-  val nextOy = WireDefault(oy)
-  val nextOc = WireDefault(oc)
+  // Combinational next-output coordinates.
+  val nextOutput = WireDefault(outputCrd)
 
-  when(lastOx) {
-    nextOx := 0.U
-
-    when(lastOy) {
-      nextOy := 0.U
-
-      when(lastOc) {
-        nextOc := 0.U
+  when(lastOutputX) {
+    nextOutput.x := 0.U
+    when(lastOutputY) {
+      nextOutput.y := 0.U
+      when(lastOutputChannel) {
+        nextOutput.channel := 0.U
       }.otherwise {
-        nextOc := oc + 1.U
+        nextOutput.channel := outputCrd.channel + 1.U
       }
     }.otherwise {
-      nextOy := oy + 1.U
+      nextOutput.y := outputCrd.y + 1.U
     }
   }.otherwise {
-    nextOx := ox + 1.U
+    nextOutput.x := outputCrd.x + 1.U
   }
 
-  // Coordinates for the memory request being issued this cycle.
-  // These can differ from the tap currently being accumulated.
+  // Coordinates for the request being issued this cycle.
+  // The state machine overrides these to select the next tap.
   val issueRead = WireDefault(false.B)
+  val readOutput = WireDefault(outputCrd)
+  val readTap = WireDefault(tapCrd)
 
-  val readOc = WireDefault(oc)
-  val readOy = WireDefault(oy)
-  val readOx = WireDefault(ox)
-
-  val readIc = WireDefault(ic)
-  val readKy = WireDefault(ky)
-  val readKx = WireDefault(kx)
-
-  // Resolve the requested input position.
-  val readY =
-    (readOy * infoReg.stride +& readKy).zext -
-      infoReg.padding.zext
-
-  val readX =
-    (readOx * infoReg.stride +& readKx).zext -
-      infoReg.padding.zext
-
-  val readInside =
-    readY >= 0.S && readY < infoReg.pixelY.zext &&
-    readX >= 0.S && readX < infoReg.pixelX.zext
+  // Resolve the requested input position, including padding.
+  val readY = (readOutput.y * infoReg.stride +& readTap.y).zext -infoReg.padding.zext
+  val readX = (readOutput.x * infoReg.stride +& readTap.x).zext -infoReg.padding.zext
+  val readInside = readY >= 0.S && readY < infoReg.pixelY.zext && readX >= 0.S && readX < infoReg.pixelX.zext
 
   // CHW activation address.
   val activationAddress =
-    (readIc * infoReg.pixelY + readY.asUInt) *
+    (readTap.channel * infoReg.pixelY + readY.asUInt) *
       infoReg.pixelX + readX.asUInt
 
   // OIHW weight address.
   val weightAddress =
-    ((readOc * infoReg.inChannels + readIc) *
-      infoReg.kernelSize + readKy) *
-      infoReg.kernelSize + readKx
+    ((readOutput.channel * infoReg.inChannels + readTap.channel) *
+      infoReg.kernelSize + readTap.y) *
+      infoReg.kernelSize + readTap.x
 
-  val readEnabled =
-    issueRead && readInside && !reset.asBool
+  val readEnabled = issueRead && readInside && !reset.asBool
 
-  io.activationAddress :=
-    Mux(readInside, activationAddress, 0.U)
-
+  io.activationAddress := Mux(readInside, activationAddress, 0.U)
   io.activationReadEnable := readEnabled
 
   io.weightAddress := weightAddress
   io.weightReadEnable := readEnabled
 
-  // MAC consumes the preceding request's memory responses directly.
+  // Consume the preceding request's memory responses directly.
   val mac = Module(new MAC(dataWidth = 8, accWidth = 32))
 
-  mac.io.x_input := Mux(
-    requestedInside,
-    io.activation,
-    0.S(8.W)
-  )
+  mac.io.x_input := Mux(requestedInside, io.activation, 0.S(8.W))
+  mac.io.y_input := Mux(requestedInside, io.weight, 0.S(8.W))
+  mac.io.enable := state === sAccumulate && !reset.asBool
 
-  mac.io.y_input := Mux(
-    requestedInside,
-    io.weight,
-    0.S(8.W)
-  )
-
-  mac.io.enable :=
-    state === sAccumulate && !reset.asBool
-
-  // Clear on the edge accepting start and on the edge leaving sEmit.
-  // The completed sum remains visible throughout sEmit.
+  // Synchronous clear preserves the completed sum throughout sEmit.
+  // The accumulator clears on the edge leaving sEmit.
   mac.io.clear := state === sIdle || state === sEmit
 
-  // Add the shared layer bias once per output.
+  // Add the shared bias once per output, with 32-bit wrapping.
   val biasedResult = Wire(SInt(32.W))
   biasedResult := mac.io.result +% infoReg.bias
 
@@ -280,8 +243,8 @@ class TopConvMAC(val layers: Seq[ConvLayerInfo]) extends Module {
   // Status and result outputs.
   io.selectionValid := validIndex
   io.activeInfo := infoReg
-  io.inputCount :=
-    infoReg.inChannels * infoReg.pixelY * infoReg.pixelX
+
+  io.inputCount := infoReg.inChannels * infoReg.pixelY * infoReg.pixelX
 
   io.loaded := loadedReg
   io.busy := state =/= sIdle
@@ -304,22 +267,13 @@ class TopConvMAC(val layers: Seq[ConvLayerInfo]) extends Module {
           loadedReg := true.B
         }
       }.elsewhen(startAccepted) {
-        oc := 0.U
-        oy := 0.U
-        ox := 0.U
+        // Initialize the current output and tap.
+        outputCrd := resetCrd
+        tapCrd := resetCrd
 
-        ic := 0.U
-        ky := 0.U
-        kx := 0.U
-
-        // Issue the first tap's request on the start edge.
-        readOc := 0.U
-        readOy := 0.U
-        readOx := 0.U
-
-        readIc := 0.U
-        readKy := 0.U
-        readKx := 0.U
+        // Request the first tap on the edge accepting start.
+        readOutput := resetCrd
+        readTap := resetCrd
 
         issueRead := true.B
         requestedInside := readInside
@@ -329,56 +283,40 @@ class TopConvMAC(val layers: Seq[ConvLayerInfo]) extends Module {
     }
 
     is(sAccumulate) {
-      // The MAC accumulates the current response on the exit edge.
-      // Tap registers advance on that same edge.
-      kx := nextKx
-      ky := nextKy
-      ic := nextIc
+      // MAC consumes the current response on this edge.
+      // Advance coordinates on the same edge.
+      tapCrd := nextTap
 
       when(lastTap) {
-        // The final product enters the accumulator on this edge.
-        // Its completed sum is visible during the following sEmit.
+        // The completed sum becomes visible during sEmit.
         state := sEmit
       }.otherwise {
         // Request the next tap while consuming the current response.
-        readIc := nextIc
-        readKy := nextKy
-        readKx := nextKx
+        readTap := nextTap
 
         issueRead := true.B
         requestedInside := readInside
 
-        // Remain in sAccumulate for the next response.
+        // Remain in sAccumulate.
       }
     }
 
     is(sEmit) {
       // resultValid is high throughout this cycle.
-      // The MAC clears on the ending edge.
+      // MAC clears on the ending edge.
       when(lastOutput) {
-        oc := 0.U
-        oy := 0.U
-        ox := 0.U
+        outputCrd := resetCrd
 
         finishReg := true.B
         state := sIdle
       }.otherwise {
-        oc := nextOc
-        oy := nextOy
-        ox := nextOx
-
-        ic := 0.U
-        ky := 0.U
-        kx := 0.U
+        // Advance to the next output and reset its tap position.
+        outputCrd := nextOutput
+        tapCrd := resetCrd
 
         // Request the first tap of the next output.
-        readOc := nextOc
-        readOy := nextOy
-        readOx := nextOx
-
-        readIc := 0.U
-        readKy := 0.U
-        readKx := 0.U
+        readOutput := nextOutput
+        readTap := resetCrd
 
         issueRead := true.B
         requestedInside := readInside

@@ -25,3 +25,9 @@ class MemoryBlockIOBundle(val dataW: Int, val addrW: Int) extends Bundle {
   val readData = Output(SInt(dataW.W))
   val readValid = Output(Bool())
 }
+
+class Coordinates3D(val coordWidth: Int = 32) extends Bundle {
+  val channel = UInt(coordWidth.W)
+  val y = UInt(coordWidth.W)
+  val x = UInt(coordWidth.W)
+}

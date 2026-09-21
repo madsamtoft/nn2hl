@@ -1,87 +1,241 @@
 import chisel3._
 import chisel3.util._
+
 import bundles.{ConvLayerConfigBundle, MemoryBlockIOBundle}
 import model.ConvLayerInfo
 
-/** Integration scaffold: a window generator with flow control is still required between
-  * the sequential MemHandler stream and TopConvMAC before general convolution can run.
-  * While idle, memoryAccess grants external activation preload/readback.
-  * Weights are requested through weightAddress/weightReadEnable and bias is
-  * sampled on load; both are supplied by the external parameter memory.
-  * Pulse load, then start on a later cycle. finish pulses after the last write.
-  * Results are requantized INT8 values sign-extended in 32-bit activation banks.
+/** Convolution top-level with two activation banks.
+  *
+  * Bank selection:
+  *   sourceBank = false: read bank 0, write bank 1.
+  *   sourceBank = true:  read bank 1, write bank 0.
+  *
+  * Configuration:
+  *   - Pulse load while idle to capture layerIndex and bias.
+  *   - Pulse start on a later cycle with memoryAccess low.
+  *   - sourceBank is captured when start is accepted.
+  *
+  * Memory requirements:
+  *   - TopMemory provides one-cycle synchronous reads.
+  *   - External weight memory provides one-cycle synchronous reads.
+  *   - Both memories accept one request per clock.
+  *   - Neither memory inserts stalls.
+  *
+  * TopConvMAC generates activation and weight addresses itself.
+  * No sequential MemHandler or separate window generator is required.
+  *
+  * Activation banks store 32-bit words. The low eight bits of each
+  * source word are interpreted as a signed INT8 activation.
+  * Results are requantized INT8 values sign-extended to 32 bits.
+  *
+  * While idle, memoryAccess grants external preload/readback access.
+  * Results are written to consecutive destination addresses from zero.
+  * finish pulses after the final result has been written.
   */
-class Top(val layers: Seq[ConvLayerInfo] = ConvLayerInfo.load("config/conv_layers.json")) extends Module {
+class Top(
+  val layers: Seq[ConvLayerInfo] =
+    ConvLayerInfo.load("config/conv_layers.json")
+) extends Module {
+
   ConvLayerInfo.validateProgram(layers)
-  val memSize = math.max(8, layers.map(l => math.max(l.inputElements, l.outputElements)).max)
-  private val addrW = math.max(1, log2Ceil(memSize))
+
+  private val memSize = math.max(
+    8,
+    layers.map { layer =>
+      math.max(layer.inputElements, layer.outputElements)
+    }.max
+  )
+
+  private val addrW =
+    math.max(1, log2Ceil(memSize))
+
+  private val layerIndexW =
+    math.max(1, log2Ceil(layers.size))
+
+  require(addrW <= 32, "Activation addresses must fit in 32 bits")
+
   val io = IO(new Bundle {
+    // External activation-bank access, available while idle.
     val memBlock0IO = new MemoryBlockIOBundle(32, addrW)
     val memBlock1IO = new MemoryBlockIOBundle(32, addrW)
+
+    // External parameter memory.
     val weight = Input(SInt(8.W))
     val bias = Input(SInt(32.W))
     val weightAddress = Output(UInt(32.W))
     val weightReadEnable = Output(Bool())
+
+    // Activation-bank access and selection.
     val memoryAccess = Input(Bool())
     val sourceBank = Input(Bool())
+
+    // Execution control.
     val start = Input(Bool())
     val busy = Output(Bool())
     val finish = Output(Bool())
+
+    // Result observation.
+    // dataOut and resultAddress are valid when dataValid is high.
     val dataOut = Output(SInt(32.W))
     val dataValid = Output(Bool())
     val resultAddress = Output(UInt(32.W))
+
+    // Source bank captured for the current/most recent execution.
     val memSel = Output(Bool())
-    val layerIndex = Input(UInt(math.max(1, log2Ceil(layers.size)).W))
+
+    // Layer configuration.
+    val layerIndex = Input(UInt(layerIndexW.W))
     val load = Input(Bool())
     val selectionValid = Output(Bool())
     val inputCount = Output(UInt(32.W))
     val activeInfo = Output(new ConvLayerConfigBundle)
     val loaded = Output(Bool())
   })
-  val memHandler = Module(new memory.MemHandler(memSize))
+
   val topMem = Module(new TopMemory(memSize))
   val topconv = Module(new TopConvMAC(layers))
-  val externalAccess = io.memoryAccess && !topconv.io.busy
-  val startAccepted = io.start && !io.memoryAccess && !topconv.io.busy && topconv.io.loaded && !io.load
-  val sourceBank = RegInit(true.B)
-  when(startAccepted) { sourceBank := io.sourceBank }
+
+  // ------------------------------------------------------------
+  // Configuration and execution control
+  // ------------------------------------------------------------
+
   topconv.io.layerIndex := io.layerIndex
   topconv.io.load := io.load
+  topconv.io.bias := io.bias
+
+  val startAccepted =
+    io.start &&
+    !io.memoryAccess &&
+    !topconv.io.busy &&
+    topconv.io.loaded &&
+    !io.load &&
+    !reset.asBool
+
   topconv.io.start := startAccepted
+
   io.selectionValid := topconv.io.selectionValid
   io.inputCount := topconv.io.inputCount
   io.activeInfo := topconv.io.activeInfo
   io.loaded := topconv.io.loaded
+
   io.busy := topconv.io.busy
   io.finish := topconv.io.finish
+
+  // ------------------------------------------------------------
+  // Source-bank selection
+  // ------------------------------------------------------------
+
+  val sourceBank = RegInit(true.B)
+
+  when(startAccepted) {
+    sourceBank := io.sourceBank
+  }
+
+  // TopConvMAC issues its first read on the start-acceptance edge.
+  // Before that edge, the register still contains the old bank.
+  val requestSourceBank =
+    Mux(startAccepted, io.sourceBank, sourceBank)
+
   io.memSel := sourceBank
 
-  for ((bank, handler, external) <- Seq(
-    (topMem.io.memBlock0IO, memHandler.io.memBlock0IO, io.memBlock0IO),
-    (topMem.io.memBlock1IO, memHandler.io.memBlock1IO, io.memBlock1IO))) {
-    bank.writeEnable := Mux(externalAccess, external.writeEnable, handler.writeEnable)
-    bank.writeAddress := Mux(externalAccess, external.writeAddress, handler.writeAddress)
-    bank.writeData := Mux(externalAccess, external.writeData, handler.writeData)
-    bank.readEnable := Mux(externalAccess, external.readEnable, handler.readEnable)
-    bank.readAddress := Mux(externalAccess, external.readAddress, handler.readAddress)
-    val externalResponse = RegNext(externalAccess, false.B)
-    external.readData := bank.readData
-    external.readValid := bank.readValid && externalResponse
-    handler.readData := bank.readData
-    handler.readValid := bank.readValid && !externalResponse
+  // ------------------------------------------------------------
+  // Sequential destination write address
+  // ------------------------------------------------------------
+
+  val outputAddress = RegInit(0.U(32.W))
+
+  when(startAccepted) {
+    outputAddress := 0.U
+  }.elsewhen(topconv.io.resultValid) {
+    outputAddress := outputAddress + 1.U
   }
-  memHandler.io.sourceBank := sourceBank
-  memHandler.io.start := startAccepted
-  memHandler.io.inputCount := topconv.io.inputCount
-  memHandler.io.writeEnable := topconv.io.resultValid
-  memHandler.io.writeData := topconv.io.result
-  topconv.io.activationValid := memHandler.io.dataValid
-  topconv.io.activation := memHandler.io.dataOut(7, 0).asSInt
+
+  val resultWriteEnable =
+    topconv.io.resultValid && !reset.asBool
+
+  io.dataOut := topconv.io.result
+  io.dataValid := resultWriteEnable
+  io.resultAddress := outputAddress
+
+  // ------------------------------------------------------------
+  // Activation-bank routing
+  // ------------------------------------------------------------
+
+  val externalAccess =
+    io.memoryAccess &&
+    !topconv.io.busy &&
+    !reset.asBool
+
+  for ((bank, external, bankIndex) <- Seq(
+    (topMem.io.memBlock0IO, io.memBlock0IO, 0),
+    (topMem.io.memBlock1IO, io.memBlock1IO, 1)
+  )) {
+    // Read from the selected source bank.
+    val isSource =
+      requestSourceBank === (bankIndex == 1).B
+
+    // Write into the opposite bank.
+    val isDestination =
+      sourceBank =/= (bankIndex == 1).B
+
+    bank.readEnable := Mux(
+      externalAccess,
+      external.readEnable,
+      topconv.io.activationReadEnable && isSource
+    )
+
+    bank.readAddress := Mux(
+      externalAccess,
+      external.readAddress,
+      topconv.io.activationAddress(addrW - 1, 0)
+    )
+
+    bank.writeEnable := Mux(
+      externalAccess,
+      external.writeEnable,
+      resultWriteEnable && isDestination
+    )
+
+    bank.writeAddress := Mux(
+      externalAccess,
+      external.writeAddress,
+      outputAddress(addrW - 1, 0)
+    )
+
+    bank.writeData := Mux(
+      externalAccess,
+      external.writeData,
+      topconv.io.result
+    )
+
+    // Align external response ownership with the synchronous read.
+    val externalResponse = RegNext(
+      externalAccess && external.readEnable,
+      false.B
+    )
+
+    external.readData := bank.readData
+    external.readValid :=
+      bank.readValid && externalResponse && !reset.asBool
+  }
+
+  // The captured bank selection is aligned with the response to
+  // the first read and remains fixed throughout the computation.
+  val activationResponse = Mux(
+    sourceBank,
+    topMem.io.memBlock1IO.readData,
+    topMem.io.memBlock0IO.readData
+  )
+
+  topconv.io.activation :=
+    activationResponse(7, 0).asSInt
+
+  // ------------------------------------------------------------
+  // External weight-memory interface
+  // ------------------------------------------------------------
+
   topconv.io.weight := io.weight
-  topconv.io.bias := io.bias
+
   io.weightAddress := topconv.io.weightAddress
   io.weightReadEnable := topconv.io.weightReadEnable
-  io.dataOut := topconv.io.result
-  io.dataValid := topconv.io.resultValid
-  io.resultAddress := memHandler.io.writeAddress
 }
