@@ -4,7 +4,7 @@ import chisel3._
 import operators._
 import topHelper.DataTypes._
 
-case class HardwareTensor(data: Data, shape: Seq[Int], bitWidth: Int, valid: Bool)
+case class HardwareTensor(data: Data, shape: Seq[Int], bitWidth: Int, valid: Bool, ready: Bool)
 
 object ModelBuilder {
 
@@ -18,6 +18,15 @@ object ModelBuilder {
       case vec: Vec[_] => vec.getElements.flatMap(getElements)
       case other => throw new IllegalArgumentException(s"Unsupported tensor element type: ${other.getClass.getSimpleName}")
     }
+
+  private def combinationalOutput(input: HardwareTensor, data: Data, shape: Seq[Int],
+                                  bitWidth: Int): HardwareTensor = {
+    val outputReady = Wire(Bool())
+
+    // Backpressure propagates backwards
+    input.ready := outputReady
+    HardwareTensor(data, shape, bitWidth, input.valid, outputReady)
+  }
 
   // ==========================================================================
   // Build node
@@ -89,8 +98,11 @@ object ModelBuilder {
     // Create Conv
     val conv = Module(new Conv(inChannels, outChannels, inputHeight, inputWidth,
       kernelSize, stride, padding, macCount))
-    conv.io.in := input.data
-    conv.io.start := input.valid
+    conv.io.in.bits := input.data
+    conv.io.in.valid := input.valid
+
+    // Conv tells the previous operator when it can accept data
+    input.ready := conv.io.in.ready
 
     // Parameters
     val weightData = model.parameter(node.weight.name)
@@ -104,7 +116,9 @@ object ModelBuilder {
       conv.io.bias(oc) := biasData(oc).S(biasBitWidth.W)
     }
 
-    HardwareTensor(conv.io.out, outputShape, node.accumulator.bits, conv.io.done)
+    val outputReady = Wire(Bool())
+    conv.io.out.ready := outputReady
+    HardwareTensor(conv.io.out.bits, outputShape, node.accumulator.bits, conv.io.out.valid, outputReady)
   }
 
   // ==========================================================================
@@ -120,7 +134,7 @@ object ModelBuilder {
     val flatten = Module(new Flatten(channels, height, width))
     flatten.io.in := input.data
 
-    HardwareTensor(flatten.io.out, Seq(channels * height * width), input.bitWidth, input.valid)
+    combinationalOutput(input, flatten.io.out, Seq(channels * height * width), input.bitWidth)
   }
 
   // ==========================================================================
@@ -164,7 +178,7 @@ object ModelBuilder {
     }
 
     // Linear output
-    HardwareTensor(linear.io.out, Seq(outFeatures), node.accumulator.bits, input.valid)
+    combinationalOutput(input, linear.io.out, Seq(outFeatures), node.accumulator.bits)
   }
 
   // ==========================================================================
@@ -174,7 +188,7 @@ object ModelBuilder {
   private def buildReLu(node: ReLuNode, input: HardwareTensor): HardwareTensor = {
     val relu = Module(new ReLu(input.shape))
     relu.io.in := input.data
-    HardwareTensor(relu.io.out, input.shape, input.bitWidth, input.valid)
+    combinationalOutput(input, relu.io.out, input.shape, input.bitWidth)
   }
 
   // ==========================================================================
@@ -184,7 +198,7 @@ object ModelBuilder {
   private def buildRequantize(node: RequantizeNode, input: HardwareTensor): HardwareTensor = {
     val requant = Module(new Requantize(input.shape, input.bitWidth, node.output.bits, node.requantization.scale, node.output.zeroPoint))
     requant.io.in := input.data
-    HardwareTensor(requant.io.out, input.shape, node.output.bits, input.valid)
+    combinationalOutput(input, requant.io.out, input.shape, node.output.bits)
   }
 
   // ==========================================================================
@@ -207,7 +221,7 @@ object ModelBuilder {
 
     outputData.zip(inputData).foreach { case (out, in) => out := in }
 
-    HardwareTensor(reshaped, node.shape, input.bitWidth, input.valid)
+    combinationalOutput(input, reshaped, node.shape, input.bitWidth)
   }
 
   // ==========================================================================
@@ -217,6 +231,6 @@ object ModelBuilder {
   private def buildTanh(node: TanhNode, input: HardwareTensor): HardwareTensor = {
     val tanh = Module(new Tanh(input.shape, node.input.scale, node.output.scale, node.input.zeroPoint, node.output.zeroPoint))
     tanh.io.in := input.data
-    HardwareTensor(tanh.io.out, input.shape, node.output.bits, input.valid)
+    combinationalOutput( input, tanh.io.out, input.shape, node.output.bits)
   }
 }

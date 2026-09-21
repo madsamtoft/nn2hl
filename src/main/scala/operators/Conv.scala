@@ -33,18 +33,15 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
   private def counterWidth(size: Int): Int = math.max(1, log2Ceil(size))
 
   val io = IO(new Bundle {
-    val in = Input(Decoupled(Vec(inChannels, Vec(height, Vec(width, SInt(activationBitWidth.W))))))
+    val in = Flipped(Decoupled(Vec(inChannels, Vec(height, Vec(width, SInt(activationBitWidth.W))))))
     val weights = Input(Vec(outChannels, Vec(inChannels, Vec(kernelSize, Vec(kernelSize, SInt(weightBitWidth.W))))))
     val bias = Input(Vec(outChannels, SInt(biasBitWidth.W)))
-    val start = Input(Bool())
-    val busy = Output(Bool())
-    val done = Output(Bool())
 
-    val out = Output(Vec(outChannels, Vec(outputHeight, Vec(outputWidth, SInt(accumulatorBitWidth.W)))))
+    val out = Decoupled(Vec(outChannels, Vec(outputHeight, Vec(outputWidth, SInt(accumulatorBitWidth.W)))))
   })
 
   // State
-  val idle :: clearMac :: accumulate :: storeOutput :: Nil = Enum(4)
+  val idle :: clearMac :: accumulate :: storeOutput :: waitOutput :: Nil = Enum(5)
   val state = RegInit(idle)
 
   // Counter Index
@@ -55,16 +52,20 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
   val kernelX = RegInit(0.U(counterWidth(kernelSize).W))
 
   // Output storage
-  val outputs = RegInit(0.U.asTypeOf(io.out))
-  io.out := outputs
+  val outputs = RegInit(0.U.asTypeOf(io.out.bits))
+
+  io.out.bits := outputs
 
   // Control
-  val doneReg = RegInit(false.B)
+  io.in.ready := state === idle
+  io.out.valid := state === waitOutput
 
-  io.busy := state =/= idle
-  io.done := doneReg
+  // Input Storage
+  val inputReg = RegInit(0.U.asTypeOf(io.in.bits))
 
-  doneReg := false.B
+  when(io.in.fire) {
+    inputReg := io.in.bits
+  }
 
   // Shared MAC
   val macs = Seq.fill(macCount){ Module(new MAC(activationBitWidth, accumulatorBitWidth)) }
@@ -72,7 +73,7 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
   for (lane <- 0 until macCount) {
 
     // Each MAC works on a different flattened output element
-    val flatIndex = outputIndex + lane.U
+    val flatIndex = outputIndex +& lane.U
     val validLane = flatIndex < totalOutputs.U
 
     // Avoid invalid dynamic Vec accesses on the last partial batch
@@ -110,7 +111,7 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
     val safeX = Mux(inside, inputX, 0.U)
 
     when(inside) {
-      mac.io.x_input := io.in(inChannel)(safeY)(safeX)
+      mac.io.x_input := inputReg(inChannel)(safeY)(safeX)
     }
   }
 
@@ -121,7 +122,7 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
   switch(state) {
     // Idle
     is(idle) {
-      when(io.start) {
+      when(io.in.fire) {
         outputIndex := 0.U
         inChannel := 0.U
         kernelY := 0.U
@@ -158,12 +159,13 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
         kernelX := kernelX + 1.U
       }
     }
+
     // Store finished output element
     is(storeOutput) {
 
       // Store one result from each valid MAC lane
       for (lane <- 0 until macCount) {
-        val flatIndex = outputIndex + lane.U
+        val flatIndex = outputIndex +& lane.U
         val validLane = flatIndex < totalOutputs.U
         val safeFlatIndex = Mux(validLane, flatIndex, 0.U)
         val outChannel = safeFlatIndex / outputPlaneSize.U
@@ -181,11 +183,17 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
       val nextOutputIndex = outputIndex +& macCount.U
 
       when(nextOutputIndex >= totalOutputs.U) {
-        doneReg := true.B
-        state := idle
+        state := waitOutput
       }.otherwise {
         outputIndex := nextOutputIndex
         state := clearMac
+      }
+    }
+
+    // Wait for consumer to be ready
+    is(waitOutput) {
+      when(io.out.fire) {
+        state := idle
       }
     }
   }

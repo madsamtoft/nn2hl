@@ -55,7 +55,8 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
 
         dut.clock.setTimeout(0)
 
-        dut.io.start.poke(false.B)
+        dut.io.in.valid.poke(false.B)
+        dut.io.out.ready.poke(false.B)
         dut.clock.step()
 
         for (_ <- 0 until repetitions) {
@@ -65,7 +66,7 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
 
           // Drive input tensor
           for {c <- 0 until channels; y <- 0 until height; x <- 0 until width} {
-            dut.io.in(c)(y)(x).poke(values(c)(y)(x).S)
+            dut.io.in.bits(c)(y)(x).poke(values(c)(y)(x).S)
           }
 
           // Drive weights and biases
@@ -76,23 +77,34 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
             }
           }
 
-          dut.io.start.poke(true.B)
+          // --------------------------------------------------------------------------
+          // Send input
+          // --------------------------------------------------------------------------
+
+          dut.io.in.ready.expect(true.B)
+          dut.io.in.valid.poke(true.B)
+
           dut.clock.step()
-          dut.io.start.poke(false.B)
+
+          dut.io.in.valid.poke(false.B)
+
+          // --------------------------------------------------------------------------
+          // Wait for output
+          // --------------------------------------------------------------------------
 
           val totalOutputs = outputs * outH * outW
           val outputBatches = (totalOutputs + operatorMacs - 1) / operatorMacs
           val expectedCycles = 1L + outputBatches.toLong * (channels.toLong * kernel * kernel + 2L)
-          val maxCycles = expectedCycles + math.max(expectedCycles / 2, 100L) // Generous 50% margin
+          val maxCycles = expectedCycles + math.max(expectedCycles / 2, 100L)
           var cycles = 1L
 
-          while (!dut.io.done.peek().litToBoolean && (cycles < maxCycles)) {
+          while (!dut.io.out.valid.peek().litToBoolean && cycles < maxCycles) {
             dut.clock.step()
             cycles += 1
           }
 
-          assert(dut.io.done.peek().litToBoolean, s"Conv did not finish within $maxCycles cycles " + s"(expected approximately $expectedCycles)")
-          info(s"Conv completed in $cycles cycles (expected $expectedCycles)")
+          assert(dut.io.out.valid.peek().litToBoolean, s"Conv did not produce valid output within $maxCycles cycles " + s"(expected $expectedCycles)")
+          info(s"Conv produced valid output in $cycles cycles " + s"(expected $expectedCycles)")
 
           // Check output tensor
           for {o <- 0 until outputs; y <- 0 until outH; x <- 0 until outW
@@ -110,9 +122,20 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
             }
             val wrappedExpected = wrapSigned(expected, accumulatorBitWidth)
 
-            dut.io.out(o)(y)(x).expect(wrappedExpected.S)
+            dut.io.out.bits(o)(y)(x).expect(wrappedExpected.S)
           }
+          // Conv must keep valid asserted until the consumer accepts it
+          dut.io.out.valid.expect(true.B)
+
+          // Accept output
+          dut.io.out.ready.poke(true.B)
           dut.clock.step()
+
+          // Transaction has completed
+          dut.io.out.ready.poke(false.B)
+
+          dut.io.out.valid.expect(false.B)
+          dut.io.in.ready.expect(true.B)
         }
       }
     }
