@@ -8,6 +8,12 @@ jobs:
   test:
     runs-on: ubuntu-latest
 
+    env:
+      VERILATOR_VERSION: "5.044"
+      VERILATOR_INSTALL: /home/runner/verilator-install
+      CC: gcc
+      CXX: g++
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -22,32 +28,36 @@ jobs:
       - name: Setup sbt
         uses: sbt/setup-sbt@v1
 
+      - name: Cache Verilator
+        id: cache-verilator
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/verilator-install
+          key: ${{ runner.os }}-${{ runner.arch }}-verilator-${{ env.VERILATOR_VERSION }}-gcc
+
       - name: Install Verilator
+        if: steps.cache-verilator.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y \
-            git help2man perl make autoconf \
-            clang flex bison libfl-dev
-          
-          git clone --depth 1 --branch v5.044 \
-            https://github.com/verilator/verilator.git /tmp/verilator
-          
+          sudo apt-get install -y git help2man perl make autoconf g++ flex bison libfl-dev
+          git clone --depth 1 --branch v$VERILATOR_VERSION https://github.com/verilator/verilator.git /tmp/verilator
           cd /tmp/verilator
           autoconf
-          CC=clang CXX=clang++ ./configure
+          ./configure --prefix=$VERILATOR_INSTALL
           make -j$(nproc)
-          sudo make install
+          make install
+
+      - name: Add Verilator to PATH
+        run: echo "$VERILATOR_INSTALL/bin" >> "$GITHUB_PATH"
 
       - name: Check toolchain
         run: |
           which verilator
           verilator --version
-          
-          which clang++
-          clang++ --version
-          
           which g++
           g++ --version
+          echo "CC=$CC"
+          echo "CXX=$CXX"
 
       - name: Setup Python
         uses: actions/setup-python@v6
@@ -62,7 +72,7 @@ jobs:
       - name: Install Python dependencies
         run: make ensure-dependencies
 
-
-
       - name: Run tests
+        env:
+          MAKEFLAGS: "-j2"
         run: make test TEST_VECTORS=3
