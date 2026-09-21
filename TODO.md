@@ -5,7 +5,6 @@
 - Continiuous integration
 - Memory & Interface implementation
 # Low
-- Code Coverage
 - Evaluate NN in pytorch, onnx and hardware
-- What is the scale in `model.json`
 - MAC multiplcation accumalter module for scaling multiplying uses
+- Small rounding error in ReQuantization

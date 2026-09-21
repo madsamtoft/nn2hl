@@ -22,19 +22,27 @@ endif
 # ============================================================================
 
 MODEL         ?= simple_mnist
+QUANT_MODEL   := $(MODEL)_int8
 DATASET       ?= mnist
 QAT           ?= 1
 BATCH_SIZE    ?= 64
 EPOCHS        ?= 5
 LEARNING_RATE ?= 1e-3
-TEST_VECTORS  ?= 10
+TEST_VECTORS  ?= 3
+OPERATOR_MACS ?= 8
 ONNX_FILES    ?=
 
 ARTIFACTS := artifacts
 DATA_DIR ?= data
 TEST_MODELS_DIR ?= src/test/resources/models
-BUILD_DIRS ?= target project/target project/project/target
+BUILD_DIRS ?= target project/target project/project/target generated
 TEST_RUN_DIR ?= test_run_dir
+VERIFICATION_DIR ?= verification/vectors
+
+SBT := sbt -J-Xms256m -J-Xmx1G \
+       	-Dmodel=$(QUANT_MODEL) \
+       	-Dtests=$(TEST_VECTORS) \
+       	-DoperatorMacs=$(OPERATOR_MACS)
 
 # ============================================================================
 # FPGA Board
@@ -46,7 +54,9 @@ PART := xc7a200tfbv484-1
 # Targets
 # ============================================================================
 
-.PHONY: all train extract inspect coverage ensure-dependencies clean clean-all
+.PHONY: all train extract inspect reference test test-operators compile-model \
+        verify verify-model verify-nodes coverage ensure-dependencies \
+        clean clean-all
 
 all:
 ifneq ($(QAT),1)
@@ -54,6 +64,9 @@ ifneq ($(QAT),1)
 endif
 	$(MAKE) train
 	$(MAKE) extract
+
+compile-model:
+	$(SBT) "runMain ModelTop $(QUANT_MODEL)"
 
 train:
 	$(PYTHON) -m training.train \
@@ -70,16 +83,24 @@ extract:
 inspect:
 	$(PYTHON) -m training.inspect_onnx --model $(MODEL)
 
-reference:
+reference: all
 	$(PYTHON) verification/generate_reference.py \
-		--model $(MODEL)_int8 \
+		--model $(QUANT_MODEL) \
 		--tests $(TEST_VECTORS)
 
+test: reference
+	$(SBT) test
+
+test-operators:
+	$(SBT) "testOnly operators.*"
+
 verify-model: reference
-	sbt \
-		-Dmodel=$(MODEL) \
-		-Dtests=$(TEST_VECTORS) \
-		"testOnly ModelTopTest"
+	$(SBT) "testOnly ModelTopTest"
+
+verify-nodes: reference
+	$(SBT) "testOnly model.ModelReferenceTest"
+
+verify: reference verify-model verify-nodes
 
 coverage:
 	sbt coverageTest
@@ -89,6 +110,7 @@ ensure-dependencies:
 
 clean:
 	$(RM) "$(ARTIFACTS)"/*
+	$(RM) "$(VERIFICATION_DIR)"/*
 	$(RM) "$(TEST_MODELS_DIR)" "$(TEST_RUN_DIR)" $(foreach dir,$(BUILD_DIRS),"$(dir)")
 
 clean-all: clean

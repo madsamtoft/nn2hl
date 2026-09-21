@@ -1,312 +1,112 @@
 import chisel3._
 import chiseltest._
-import model._
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
+import chiseltest.internal.CachingAnnotation
 import chiseltest.simulator.VerilatorBackendAnnotation
 
-import java.nio.file.{Files, Path, Paths}
-import scala.io.Source
+import org.scalatest.flatspec.AnyFlatSpec
+import org.scalatest.matchers.should.Matchers
 
-class ModelTopTest
-  extends AnyFlatSpec
-    with ChiselScalatestTester
-    with Matchers {
+import java.nio.file.{Files, Paths}
 
+import model._
+import testHelper.ReferenceUtils._
+import testHelper.TestUtils._
+
+class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers {
   behavior of "ModelTop"
 
-  private val modelName =
-    sys.props.getOrElse(
-      "model",
-      "simple_mnist_int8"
-    )
-
-  private val repetitions =
-    sys.props
-      .get("tests")
-      .map(_.toInt)
-      .getOrElse(3)
-
-  // ==========================================================================
-  // HEX loader
-  // ==========================================================================
-
-  private def loadHex(
-                       path: Path,
-                       bits: Int,
-                       signed: Boolean
-                     ): Vector[BigInt] = {
-
-    require(Files.exists(path), s"HEX file not found: $path")
-    require(bits > 0, s"Invalid bit width: $bits")
-
-    val source = Source.fromFile(path.toFile, "UTF-8")
-
-    try {
-      source
-        .getLines()
-        .map(_.trim)
-        .filter(_.nonEmpty)
-        .filterNot(_.startsWith("#"))
-        .map { line =>
-
-          val cleaned =
-            line
-              .stripPrefix("0x")
-              .stripPrefix("0X")
-
-          val raw =
-            BigInt(cleaned, 16)
-
-          val modulus =
-            BigInt(1) << bits
-
-          require(
-            raw >= 0 && raw < modulus,
-            s"Value '$line' in $path does not fit in $bits bits"
-          )
-
-          if (signed && raw.testBit(bits - 1))
-            raw - modulus
-          else
-            raw
-        }
-        .toVector
-
-    } finally {
-      source.close()
-    }
-  }
-
-  // ==========================================================================
-  // Test
-  // ==========================================================================
+  private val modelName = sys.props.getOrElse("model", "simple_mnist_int8")
+  private val repetitions = sys.props.get("tests").map(_.toInt).getOrElse(3)
+  private val operatorMacs = sys.props.get("operatorMacs").map(_.toInt).getOrElse(1)
 
   it should "match the ONNX reference vectors" in {
+    require(repetitions > 0, s"Expected a positive reference vector count, found $repetitions")
 
-    // ------------------------------------------------------------------------
-    // Load model metadata
-    // ------------------------------------------------------------------------
+    val model = ModelLoader.load(modelName)
 
-    val model =
-      ModelLoader.load(modelName)
+    require(model.inputs.length == 1, "ModelTopTest currently expects one model input")
+    require(model.outputs.length == 1, "ModelTopTest currently expects one model output")
 
-    require(
-      model.inputs.length == 1,
-      "ModelTopTest currently expects one model input"
-    )
+    val inputShape = model.inputs.head.shape
+    val outputShape = model.outputs.head.shape
 
-    require(
-      model.outputs.length == 1,
-      "ModelTopTest currently expects one model output"
-    )
+    require(inputShape.nonEmpty && inputShape.head == 1, s"Expected input batch size 1, found ${inputShape.mkString("[", ", ", "]")}")
+    require(outputShape.nonEmpty && outputShape.head == 1, s"Expected output batch size 1, found ${outputShape.mkString("[", ", ", "]")}")
 
-    val inputShape =
-      model.inputs.head.shape
+    val inputElements = inputShape.tail.product
+    val outputElements = outputShape.tail.product
 
-    require(
-      inputShape.length == 4,
-      s"Expected NCHW input shape, found ${inputShape.mkString("[", ", ", "]")}"
-    )
+    val inputRepresentation = inputFormat(model)
+    val outputRepresentation = outputFormat(model)
 
-    val batch =
-      inputShape(0)
+    val vectorDirectory = Paths.get("verification", "vectors", modelName)
 
-    val channels =
-      inputShape(1)
+    require(Files.exists(vectorDirectory), s"Reference vector directory not found: $vectorDirectory\n" + "Generate the vectors before running this test.")
 
-    val height =
-      inputShape(2)
+    val vectors = Vector.tabulate(repetitions) { testIndex =>
+      val indexString = f"$testIndex%03d"
 
-    val width =
-      inputShape(3)
+      val inputPath = vectorDirectory.resolve(s"input_$indexString.hex")
 
-    require(
-      batch == 1,
-      "ModelTopTest currently only supports batch size 1"
-    )
+      val outputPath = vectorDirectory.resolve(s"output_$indexString.hex")
 
-    val inputElements =
-      channels * height * width
+      require(Files.exists(inputPath), s"Reference input not found: $inputPath")
+      require(Files.exists(outputPath), s"Reference output not found: $outputPath")
 
-    val outputElements =
-      model.outputs.head.shape.product
-
-    // ------------------------------------------------------------------------
-    // Determine quantized input/output representation
-    // ------------------------------------------------------------------------
-
-    val firstNode =
-      model.nodes.head
-
-    val inputBits =
-      firstNode match {
-        case node: ConvNode =>
-          node.input.bits
-
-        case node: LinearNode =>
-          node.input.bits
-
-        case other =>
-          throw new IllegalArgumentException(
-            s"Cannot determine input bit width from ${other.nodeType}"
-          )
-      }
-
-    val inputSigned =
-      firstNode match {
-        case node: ConvNode =>
-          node.input.signed
-
-        case node: LinearNode =>
-          node.input.signed
-
-        case other =>
-          throw new IllegalArgumentException(
-            s"Cannot determine input signedness from ${other.nodeType}"
-          )
-      }
-
-    val lastNode =
-      model.nodes.last
-
-    val outputBits =
-      lastNode match {
-        case node: ConvNode =>
-          node.output.bits
-
-        case node: LinearNode =>
-          node.output.bits
-
-        case other =>
-          throw new IllegalArgumentException(
-            s"Cannot determine output bit width from ${other.nodeType}"
-          )
-      }
-
-    val outputSigned =
-      lastNode match {
-        case node: ConvNode =>
-          node.output.signed
-
-        case node: LinearNode =>
-          node.output.signed
-
-        case other =>
-          throw new IllegalArgumentException(
-            s"Cannot determine output signedness from ${other.nodeType}"
-          )
-      }
-
-    // ------------------------------------------------------------------------
-    // Reference vector directory
-    // ------------------------------------------------------------------------
-
-    val vectorDirectory =
-      Paths.get(
-        "verification",
-        "vectors",
-        modelName
-      )
-
-    require(
-      Files.exists(vectorDirectory),
-      s"Reference vector directory not found: $vectorDirectory\n" +
-        s"Generate the vectors before running this test."
-    )
-
-    // ------------------------------------------------------------------------
-    // Chisel simulation
-    // ------------------------------------------------------------------------
-
-    test(
-      new ModelTop(modelName)
-    ).withAnnotations(Seq(VerilatorBackendAnnotation)
-      ) { dut =>
-
-      for (testIndex <- 0 until repetitions) {
-
-        val indexString =
-          f"$testIndex%03d"
-
-        val inputPath =
-          vectorDirectory.resolve(
-            s"input_$indexString.hex"
-          )
-
-        val outputPath =
-          vectorDirectory.resolve(
-            s"output_$indexString.hex"
-          )
-
-        // ====================================================================
-        // Load reference vectors
-        // ====================================================================
-
-        val input =
-          loadHex(
-            inputPath,
-            bits = inputBits,
-            signed = inputSigned
-          )
-
-        val expected =
-          loadHex(
-            outputPath,
-            bits = outputBits,
-            signed = outputSigned
-          )
-
-        // ====================================================================
-        // Validate vector sizes
-        // ====================================================================
+      withClue(s"Model $modelName, $inputPath -> $outputPath: ") {
+        val input = readHex( inputPath, inputRepresentation.bits, inputRepresentation.signed)
+        val expected =readHex( outputPath, outputRepresentation.bits, outputRepresentation.signed)
 
         input.length shouldBe inputElements
         expected.length shouldBe outputElements
 
-        // ====================================================================
-        // Drive Chisel input
-        // ====================================================================
-
-        for {
-          c <- 0 until channels
-          h <- 0 until height
-          w <- 0 until width
-        } {
-          val index =
-            c * height * width +
-              h * width +
-              w
-
-          dut.io.in(c)(h)(w).poke(
-            input(index).S
-          )
-        }
-
-        // ====================================================================
-        // Compare Chisel output with ONNX reference
-        // ====================================================================
-
-        println(
-          s"\n========= TEST $testIndex ========="
-        )
-
-        for (i <- expected.indices) {
-
-          val hardware =
-            dut.io.out(i)
-              .peek()
-              .litValue
-
-          println(
-            f"[$i%2d] ONNX = ${expected(i)}%4d | HW = $hardware%4d"
-          )
-
-          dut.io.out(i).expect(
-            expected(i).S
-          )
-        }
+        (inputPath, outputPath, input, expected)
       }
     }
+
+    test(new ModelTop(modelName, operatorMacs))
+      .withAnnotations(Seq(VerilatorBackendAnnotation, CachingAnnotation)
+      ) { dut =>
+
+        dut.clock.setTimeout(0)
+        dut.io.in.valid.poke(false.B)
+        dut.io.out.ready.poke(false.B)
+        dut.clock.step()
+
+        for ((inputPath, outputPath, input, expected) <- vectors) {
+          pokeElements(dut.io.in.bits, input)
+
+          dut.io.in.ready.expect(true.B)
+          dut.io.in.valid.poke(true.B)
+          dut.clock.step()
+          dut.io.in.valid.poke(false.B)
+
+          var cycles = 1L
+          val maxCycles = timeoutModelCycles(model, operatorMacs)
+
+          while (!dut.io.out.valid.peek().litToBoolean && cycles < maxCycles) {
+            dut.clock.step()
+            cycles += 1
+          }
+
+          withClue(s"Model did not produce output within $maxCycles cycles") {
+            dut.io.out.valid.peek().litToBoolean shouldBe true
+          }
+
+          expectElements(dut.io.out.bits, expected, s"Model $modelName, $inputPath -> $outputPath")
+
+          // Consume Result
+          dut.io.out.valid.expect(true.B)
+
+          dut.io.out.ready.poke(true.B)
+          dut.clock.step()
+
+          dut.io.out.ready.poke(false.B)
+
+          dut.io.out.valid.expect(false.B)
+          dut.io.in.ready.expect(true.B)
+        }
+      }
+    info(s"Checked ${vectors.size} reference vectors for $modelName")
   }
 }

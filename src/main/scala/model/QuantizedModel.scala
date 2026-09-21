@@ -20,9 +20,5 @@ class QuantizedModel private[model] (
     )
 
   def node(index: Int): ModelNode =
-    nodes.find(_.index == index).getOrElse(
-      throw new IllegalArgumentException(
-        s"Node $index not found in model '$name'"
-      )
-    )
+    nodes.lift(index).getOrElse(throw new IllegalArgumentException(s"Node $index not found in model '$name'"))
 }

@@ -86,3 +86,5 @@ build/
 /src/test/resources/models/
 /test_run_dir/
 /verification/vectors/
+*.ses
+generated/
