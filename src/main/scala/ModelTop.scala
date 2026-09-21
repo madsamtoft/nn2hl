@@ -48,6 +48,10 @@ class ModelTop(modelName: String) extends Module {
 
   val io = IO(new Bundle {
     val in = Input(tensor(inputShape, SInt(activationBitWidth.W)))
+
+    val start = Input(Bool())
+    val done = Output(Bool())
+
     val out = Output(tensor(outputShape, SInt(activationBitWidth.W)))
   })
 
@@ -57,7 +61,7 @@ class ModelTop(modelName: String) extends Module {
 
   private val tensors = scala.collection.mutable.Map[String, HardwareTensor]()
 
-  tensors(modelInput.name) = HardwareTensor(io.in, inputShape, activationBitWidth)
+  tensors(modelInput.name) = HardwareTensor(io.in, inputShape, activationBitWidth, io.start)
 
   // ==========================================================================
   // Construct model
@@ -83,4 +87,5 @@ class ModelTop(modelName: String) extends Module {
   require(generatedOutput.bitWidth == activationBitWidth, s"Generated output width ${generatedOutput.bitWidth} does not match top-level output width $activationBitWidth")
 
   io.out := generatedOutput.data
+  io.done := generatedOutput.valid
 }

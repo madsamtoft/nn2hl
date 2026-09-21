@@ -8,9 +8,6 @@ jobs:
   test:
     runs-on: ubuntu-latest
 
-    env:
-      MAKEFLAGS: "-j1"
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6

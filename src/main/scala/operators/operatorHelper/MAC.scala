@@ -3,10 +3,9 @@ package operators.operatorHelper
 import chisel3._
 import topHelper.DataTypes._
 
-class MAC(val dataWidth: Int = activationBitWidth, val accWidth: Int = accumulatorBitWidth
-) extends Module {
+class MAC(dataWidth: Int = activationBitWidth, accWidth: Int = accumulatorBitWidth) extends Module {
   require(dataWidth > 0)
-  require(accWidth >= 2 * dataWidth)
+  require(accWidth >= 2 * dataWidth, "Accumulator must be wide enough for the product")
 
   val io = IO(new Bundle {
     val x_input = Input(SInt(dataWidth.W))

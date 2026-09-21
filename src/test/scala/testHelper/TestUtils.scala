@@ -137,4 +137,33 @@ object TestUtils {
     val directoryName = node.name.replaceAll("[^A-Za-z0-9._-]+", "_").stripPrefix("_").stripSuffix("_")
     Paths.get("verification", "vectors", modelName, "nodes", directoryName)
   }
+
+  def expectedCycles(model: QuantizedModel, node: ModelNode): Long = {
+    val inputInfo = nodeInputInfo(model, node)
+    val outputInfo = nodeOutputInfo(model, node)
+    node match {
+      case conv: ConvNode =>
+        val inChannels = inputInfo.shape(0).toLong
+        val outChannels = outputInfo.shape(0).toLong
+        val outputHeight = outputInfo.shape(1).toLong
+        val outputWidth = outputInfo.shape(2).toLong
+        val kernelHeight = conv.attributes.kernelShape(0).toLong
+        val kernelWidth = conv.attributes.kernelShape(1).toLong
+        val macCycles = inChannels * kernelHeight * kernelWidth
+        1L + outChannels * outputHeight * outputWidth * (macCycles + 2L)
+
+      // Current operators are combinational
+      case _ => 0L
+    }
+  }
+
+  def timeoutCycles(model: QuantizedModel, node: ModelNode): Long = {
+    val expected = expectedCycles(model, node)
+    if (expected == 0) {
+      1L
+    } else {
+      // 50% safety margin, with at least 100 extra cycles
+      expected + math.max(expected / 2L, 100L)
+    }
+  }
 }
