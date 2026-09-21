@@ -20,15 +20,16 @@ endif
 # ============================================================================
 # Configuration
 # ============================================================================
-#simple_mnist
-MODEL         ?= denoising_cnn
+
+MODEL         ?= simple_mnist
 QUANT_MODEL   := $(MODEL)_int8
 DATASET       ?= mnist
 QAT           ?= 1
 BATCH_SIZE    ?= 64
 EPOCHS        ?= 5
 LEARNING_RATE ?= 1e-3
-TEST_VECTORS  ?= 1
+TEST_VECTORS  ?= 3
+OPERATOR_MACS ?= 8
 ONNX_FILES    ?=
 
 ARTIFACTS := artifacts
@@ -40,7 +41,8 @@ VERIFICATION_DIR ?= verification/vectors
 
 SBT := sbt -J-Xms256m -J-Xmx1G \
        	-Dmodel=$(QUANT_MODEL) \
-       	-Dtests=$(TEST_VECTORS)
+       	-Dtests=$(TEST_VECTORS) \
+       	-DoperatorMacs=$(OPERATOR_MACS)
 
 # ============================================================================
 # FPGA Board
@@ -64,7 +66,7 @@ endif
 	$(MAKE) extract
 
 compile-model:
-	sbt "runMain ModelTop $(QUANT_MODEL)"
+	$(SBT) "runMain ModelTop $(QUANT_MODEL)"
 
 train:
 	$(PYTHON) -m training.train \

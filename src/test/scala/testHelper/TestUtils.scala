@@ -79,7 +79,7 @@ object TestUtils {
       fail(
         s"""$clue
           |${mismatches.length}/${values.length} elements mismatched:
-          |$details""".stripMargin
+          |$details$extra""".stripMargin
       )
     }
   }
@@ -146,27 +146,27 @@ object TestUtils {
     Paths.get("verification", "vectors", modelName, "nodes", directoryName)
   }
 
-  def expectedCycles(model: QuantizedModel, node: ModelNode): Long = {
+  def expectedCycles(model: QuantizedModel, node: ModelNode, macCount: Int = 1): Long = {
     val inputInfo = nodeInputInfo(model, node)
     val outputInfo = nodeOutputInfo(model, node)
     node match {
       case conv: ConvNode =>
+        require(macCount > 0, s"MAC count must be positive, got $macCount")
         val inChannels = inputInfo.shape(0).toLong
-        val outChannels = outputInfo.shape(0).toLong
-        val outputHeight = outputInfo.shape(1).toLong
-        val outputWidth = outputInfo.shape(2).toLong
+        val totalOutputs = outputInfo.shape.product.toLong
         val kernelHeight = conv.attributes.kernelShape(0).toLong
         val kernelWidth = conv.attributes.kernelShape(1).toLong
         val macCycles = inChannels * kernelHeight * kernelWidth
-        1L + outChannels * outputHeight * outputWidth * (macCycles + 2L)
+        val outputBatches =  (totalOutputs + macCount - 1L) / macCount
+        1L + outputBatches * (macCycles + 2L)
 
       // Current operators are combinational
       case _ => 0L
     }
   }
 
-  def timeoutCycles(model: QuantizedModel, node: ModelNode): Long = {
-    val expected = expectedCycles(model, node)
+  def timeoutCycles(model: QuantizedModel, node: ModelNode, macCount: Int = 1): Long = {
+    val expected = expectedCycles(model, node, macCount)
     if (expected == 0) {
       1L
     } else {
@@ -175,11 +175,11 @@ object TestUtils {
     }
   }
 
-  def expectedModelCycles(model: QuantizedModel): Long =
-    model.nodes.map(node => expectedCycles(model, node)).sum
+  def expectedModelCycles(model: QuantizedModel, operatorMacs: Int = 1): Long =
+    model.nodes.map(node => expectedCycles(model, node, operatorMacs)).sum
 
-  def timeoutModelCycles(model: QuantizedModel): Long = {
-    val expected = expectedModelCycles(model)
+  def timeoutModelCycles(model: QuantizedModel, operatorMacs: Int = 1): Long = {
+    val expected = expectedModelCycles(model, operatorMacs)
     expected + math.max(expected / 2L, 100L)
   }
 

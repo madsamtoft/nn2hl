@@ -74,6 +74,5 @@ jobs:
 
       - name: Run tests
         env:
-          MAKEFLAGS: "-j2"
           CXXFLAGS: "-Wno-unused-command-line-argument"
-        run: make test TEST_VECTORS=1
+        run: make test TEST_VECTORS=1 MODEL=denoising_cnn

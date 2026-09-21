@@ -23,9 +23,9 @@ object ModelBuilder {
   // Build node
   // ==========================================================================
 
-  def build(model: QuantizedModel, node: ModelNode, input: HardwareTensor): HardwareTensor =
+  def build(model: QuantizedModel, node: ModelNode, input: HardwareTensor, operatorMacs: Int = 1): HardwareTensor =
     node match {
-      case node: ConvNode => buildConv(model, node, input)
+      case node: ConvNode => buildConv(model, node, input, operatorMacs)
       case node: FlattenNode => buildFlatten(node, input)
       case node: LinearNode => buildLinear(model, node, input)
       case node: ReLuNode => buildReLu(node, input)
@@ -39,7 +39,7 @@ object ModelBuilder {
   // Conv
   // ==========================================================================
 
-  private def buildConv(model: QuantizedModel, node: ConvNode, input: HardwareTensor): HardwareTensor = {
+  private def buildConv(model: QuantizedModel, node: ConvNode, input: HardwareTensor, macCount: Int = 1): HardwareTensor = {
     require(input.bitWidth == node.input.bits, s"Conv '${node.name}' expects ${node.input.bits}-bit input, got ${input.bitWidth}-bit"
     )
     // Input dimensions
@@ -77,6 +77,9 @@ object ModelBuilder {
     require(pads.forall(_ == pads.head), "Current Conv implementation requires equal padding on all sides")
     val padding = pads.head
 
+    // Mac
+    require(macCount > 0, s"Conv '${node.name}' requires at least one MAC")
+
     // Output dimensions
     val outputHeight = ((inputHeight + 2 * padding - kernelSize) / stride) + 1
     val outputWidth = ((inputWidth + 2 * padding - kernelSize) / stride) + 1
@@ -84,7 +87,8 @@ object ModelBuilder {
     val outputShape = Seq(outChannels, outputHeight, outputWidth)
 
     // Create Conv
-    val conv = Module(new Conv(inChannels, outChannels, inputHeight, inputWidth, kernelSize, stride, padding))
+    val conv = Module(new Conv(inChannels, outChannels, inputHeight, inputWidth,
+      kernelSize, stride, padding, macCount))
     conv.io.in := input.data
     conv.io.start := input.valid
 

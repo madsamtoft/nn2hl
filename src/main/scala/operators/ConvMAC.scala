@@ -12,12 +12,7 @@ import operatorHelper._
   * Each output takes kernelSize * kernelSize + 2 cycles (clear, products, store).
   * INT32 arithmetic wraps on overflow; activation/requantization are separate.
   */
-class ConvMAC(
-  height: Int,
-  width: Int,
-  kernelSize: Int,
-  stride: Int = 1,
-  padding: Int = 0
+class ConvMAC(height: Int, width: Int, kernelSize: Int, stride: Int = 1, padding: Int = 0
 ) extends Module {
   require(height > 0 && width > 0)
   require(kernelSize > 0 && stride > 0 && padding >= 0)

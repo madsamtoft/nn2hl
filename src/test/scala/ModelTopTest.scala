@@ -17,6 +17,7 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
 
   private val modelName = sys.props.getOrElse("model", "simple_mnist_int8")
   private val repetitions = sys.props.get("tests").map(_.toInt).getOrElse(3)
+  private val operatorMacs = sys.props.get("operatorMacs").map(_.toInt).getOrElse(1)
 
   it should "match the ONNX reference vectors" in {
     require(repetitions > 0, s"Expected a positive reference vector count, found $repetitions")
@@ -63,7 +64,7 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
       }
     }
 
-    test(new ModelTop(modelName))
+    test(new ModelTop(modelName, operatorMacs))
       .withAnnotations(Seq(VerilatorBackendAnnotation, CachingAnnotation)
       ) { dut =>
 
@@ -79,7 +80,7 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
           dut.io.start.poke(false.B)
 
           var cycles = 1L
-          val maxCycles = timeoutModelCycles(model)
+          val maxCycles = timeoutModelCycles(model, operatorMacs)
 
           while (!dut.io.done.peek().litToBoolean && (cycles < maxCycles)) {
             dut.clock.step()

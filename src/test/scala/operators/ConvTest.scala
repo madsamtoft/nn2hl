@@ -18,10 +18,10 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
 
   // channels, output channels, height, width, kernel, stride, padding
   val fixedConfigurations = Seq(
-    (1, 1, 3, 4, 2, 1, 0),
-    (2, 2, 3, 4, 3, 1, 1),
-    (1, 2, 4, 5, 2, 2, 0),
-    (1, 1, 1, 1, 1, 1, 0)
+    (1, 1, 3, 4, 2, 1, 0, 1),
+    (2, 2, 3, 4, 3, 1, 1, 2),
+    (1, 2, 4, 5, 2, 2, 0, 4),
+    (1, 1, 1, 1, 1, 1, 0, 8)
   )
 
   val configurations =
@@ -36,16 +36,18 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
       val stride = randomInt(1, kernel)
       val padding = randomInt(0, kernel / 2)
 
-      (channels, outputs, height, width, kernel, stride, padding )
+      val operatorMacs = randomInt(1, 16)
+
+      (channels, outputs, height, width, kernel, stride, padding, operatorMacs)
     }
 
-  for (((channels, outputs, height, width, kernel, stride, padding), index) <- configurations.zipWithIndex) {
+  for (((channels, outputs, height, width, kernel, stride, padding, operatorMacs), index) <- configurations.zipWithIndex) {
     it should
       s"match reference for ${channels}x${height}x$width, " +
         s"$outputs outputs, kernel $kernel, stride $stride, " +
         s"padding $padding - test $index" in {
 
-      test(new Conv(channels, outputs, height, width, kernel, stride = stride, padding = padding)
+      test(new Conv(channels, outputs, height, width, kernel, stride, padding, operatorMacs)
       ) { dut =>
 
         val outH = (height + 2 * padding - kernel) / stride + 1
@@ -78,12 +80,10 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
           dut.clock.step()
           dut.io.start.poke(false.B)
 
-          val expectedCycles = 1L + outputs.toLong * outH * outW * (channels.toLong * kernel * kernel + 2L)
-
-          // Generous 50% margin
-          val maxCycles = expectedCycles + math.max(expectedCycles / 2, 100L)
-
-          // We already consumed the initial start cycle.
+          val totalOutputs = outputs * outH * outW
+          val outputBatches = (totalOutputs + operatorMacs - 1) / operatorMacs
+          val expectedCycles = 1L + outputBatches.toLong * (channels.toLong * kernel * kernel + 2L)
+          val maxCycles = expectedCycles + math.max(expectedCycles / 2, 100L) // Generous 50% margin
           var cycles = 1L
 
           while (!dut.io.done.peek().litToBoolean && (cycles < maxCycles)) {
