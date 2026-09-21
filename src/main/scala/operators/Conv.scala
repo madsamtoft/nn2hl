@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.util._
 
 import topHelper.DataTypes._
-import operators.operatorHelper.MAC
+import operators.operatorHelper.MACArray
 
 /** Sequential 2D cross-correlation using a configurable MAC array.
  *
@@ -36,24 +36,21 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
     val in = Flipped(Decoupled(Vec(inChannels, Vec(height, Vec(width, SInt(activationBitWidth.W))))))
     val weights = Input(Vec(outChannels, Vec(inChannels, Vec(kernelSize, Vec(kernelSize, SInt(weightBitWidth.W))))))
     val bias = Input(Vec(outChannels, SInt(biasBitWidth.W)))
-
     val out = Decoupled(Vec(outChannels, Vec(outputHeight, Vec(outputWidth, SInt(accumulatorBitWidth.W)))))
   })
 
   // State
-  val idle :: clearMac :: accumulate :: storeOutput :: waitOutput :: Nil = Enum(5)
+  val idle :: accumulate :: waitMacResult :: waitOutput :: Nil = Enum(4)
   val state = RegInit(idle)
 
   // Counter Index
   val outputIndex = RegInit(0.U(counterWidth(totalOutputs).W))
-
   val inChannel = RegInit(0.U(counterWidth(inChannels).W))
   val kernelY = RegInit(0.U(counterWidth(kernelSize).W))
   val kernelX = RegInit(0.U(counterWidth(kernelSize).W))
 
   // Output storage
   val outputs = RegInit(0.U.asTypeOf(io.out.bits))
-
   io.out.bits := outputs
 
   // Control
@@ -67,51 +64,47 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
     inputReg := io.in.bits
   }
 
-  // Shared MAC
-  val macs = Seq.fill(macCount){ Module(new MAC(activationBitWidth, accumulatorBitWidth)) }
+  // MAC Array
+  val macArray = Module(new MACArray(macCount, activationBitWidth, accumulatorBitWidth))
+
+  // Conv produces MAC beats while accumulating
+  macArray.io.in.valid := state === accumulate
+
+  // Conv consumes a completed MAC result while waiting for it
+  macArray.io.out.ready := state === waitMacResult
+
+  // Current position inside the dot product
+  val firstBeat = inChannel === 0.U && kernelY === 0.U && kernelX === 0.U
+  val lastBeat = inChannel === (inChannels - 1).U && kernelY === (kernelSize - 1).U && kernelX === (kernelSize - 1).U
+
+  macArray.io.in.bits.first := firstBeat
+  macArray.io.in.bits.last := lastBeat
 
   for (lane <- 0 until macCount) {
-
-    // Each MAC works on a different flattened output element
     val flatIndex = outputIndex +& lane.U
     val validLane = flatIndex < totalOutputs.U
-
-    // Avoid invalid dynamic Vec accesses on the last partial batch
     val safeFlatIndex = Mux(validLane, flatIndex, 0.U)
-
-    // Convert flattened index -> [output channel][row][column]
     val outChannel = safeFlatIndex / outputPlaneSize.U
     val remainder = safeFlatIndex % outputPlaneSize.U
     val outY = remainder / outputWidth.U
     val outX = remainder % outputWidth.U
 
-    // MAC control
-    val mac = macs(lane)
-
-    mac.io.clear := state === clearMac
-    mac.io.enable := state === accumulate && validLane
-    mac.io.x_input := 0.S
-    mac.io.y_input := 0.S
-
-    // Weight
-    when(validLane) {
-      mac.io.y_input := io.weights(outChannel)(inChannel)(kernelY)(kernelX)
-    }
+    // MAC beat
+    macArray.io.in.bits.laneValid(lane) := validLane
+    macArray.io.in.bits.x(lane) := 0.S
+    macArray.io.in.bits.y(lane) := Mux(validLane, io.weights(outChannel)(inChannel)(kernelY)(kernelX), 0.S)
 
     // Input coordinate
     val paddedY = (outY * stride.U) +& kernelY
     val paddedX = (outX * stride.U) +& kernelX
-
     val inside = validLane && paddedY >= padding.U && paddedY < (height + padding).U && paddedX >= padding.U && paddedX < (width + padding).U
-
     val inputY = paddedY - padding.U
     val inputX = paddedX - padding.U
-
     val safeY = Mux(inside, inputY, 0.U)
     val safeX = Mux(inside, inputX, 0.U)
 
     when(inside) {
-      mac.io.x_input := inputReg(inChannel)(safeY)(safeX)
+      macArray.io.in.bits.x(lane) := inputReg(inChannel)(safeY)(safeX)
     }
   }
 
@@ -127,70 +120,66 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
         inChannel := 0.U
         kernelY := 0.U
         kernelX := 0.U
-        state := clearMac
+        state := accumulate
       }
-    }
-
-    // Clear accumulator before a new output element
-    is(clearMac) {
-      inChannel := 0.U
-      kernelY := 0.U
-      kernelX := 0.U
-
-      state := accumulate
     }
 
     // Accumulate
     is(accumulate) {
-      when(kernelX === (kernelSize - 1).U) {
-        kernelX := 0.U
-        when(kernelY === (kernelSize - 1).U) {
-          kernelY := 0.U
-          when(inChannel === (inChannels - 1).U) {
-            inChannel := 0.U
-            state := storeOutput
+      when(macArray.io.in.fire) {
+        when(kernelX === (kernelSize - 1).U) {
+          kernelX := 0.U
+          when(kernelY === (kernelSize - 1).U) {
+            kernelY := 0.U
+            when(inChannel === (inChannels - 1).U) {
+              inChannel := 0.U
+              state := waitMacResult
+            }.otherwise {
+              inChannel := inChannel + 1.U
+            }
           }.otherwise {
-            inChannel := inChannel + 1.U
+            kernelY := kernelY + 1.U
           }
         }.otherwise {
-          kernelY := kernelY + 1.U
+          kernelX := kernelX + 1.U
         }
-      }.otherwise {
-        kernelX := kernelX + 1.U
       }
     }
 
     // Store finished output element
-    is(storeOutput) {
+    is(waitMacResult) {
+      when(macArray.io.out.fire) {
+        for (lane <- 0 until macCount) {
+          val flatIndex = outputIndex +& lane.U
+          val validLane = flatIndex < totalOutputs.U
+          val safeFlatIndex = Mux(validLane, flatIndex, 0.U)
+          val outChannel = safeFlatIndex / outputPlaneSize.U
+          val remainder = safeFlatIndex % outputPlaneSize.U
+          val outY = remainder / outputWidth.U
+          val outX = remainder % outputWidth.U
 
-      // Store one result from each valid MAC lane
-      for (lane <- 0 until macCount) {
-        val flatIndex = outputIndex +& lane.U
-        val validLane = flatIndex < totalOutputs.U
-        val safeFlatIndex = Mux(validLane, flatIndex, 0.U)
-        val outChannel = safeFlatIndex / outputPlaneSize.U
-        val remainder = safeFlatIndex % outputPlaneSize.U
-
-        val outY = remainder / outputWidth.U
-        val outX = remainder % outputWidth.U
-
-        when(validLane) {
-          outputs(outChannel)(outY)(outX) := macs(lane).io.result + io.bias(outChannel).pad(accumulatorBitWidth)
+          when(macArray.io.out.bits.laneValid(lane)) {
+            outputs(outChannel)(outY)(outX) := macArray.io.out.bits.data(lane) +
+              io.bias(outChannel).pad(accumulatorBitWidth)
+          }
         }
-      }
 
-      // Move to the next group of outputs
-      val nextOutputIndex = outputIndex +& macCount.U
-
-      when(nextOutputIndex >= totalOutputs.U) {
-        state := waitOutput
-      }.otherwise {
-        outputIndex := nextOutputIndex
-        state := clearMac
+        val nextOutputIndex = outputIndex +& macCount.U
+        when(nextOutputIndex >= totalOutputs.U) {
+          // Complete convolution is available
+          state := waitOutput
+        }.otherwise {
+          // Start next group of output elements
+          outputIndex := nextOutputIndex
+          inChannel := 0.U
+          kernelY := 0.U
+          kernelX := 0.U
+          state := accumulate
+        }
       }
     }
 
-    // Wait for consumer to be ready
+    // Wait for MAC to finish
     is(waitOutput) {
       when(io.out.fire) {
         state := idle

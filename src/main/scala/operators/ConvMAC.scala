@@ -48,10 +48,11 @@ class ConvMAC(height: Int, width: Int, kernelSize: Int, stride: Int = 1, padding
   done := false.B
 
   val mac = Module(new MAC())
-  mac.io.clear := state === clearMac
   mac.io.enable := state === accumulate
-  mac.io.y_input := io.weights(kernelY)(kernelX)
-  mac.io.x_input := 0.S
+  mac.io.first := state === accumulate && kernelX === 0.U && kernelY === 0.U
+  mac.io.enable := state === accumulate
+  mac.io.yInput := io.weights(kernelY)(kernelX)
+  mac.io.xInput := 0.S
 
   // Work in padded coordinates: check the border before unsigned subtraction.
   // +& preserves the carry so coordinate arithmetic cannot truncate the sum.
@@ -65,7 +66,7 @@ class ConvMAC(height: Int, width: Int, kernelSize: Int, stride: Int = 1, padding
   val safeY = Mux(inside, inputY, 0.U).pad(math.max(1, log2Ceil(height)))
   val safeX = Mux(inside, inputX, 0.U).pad(math.max(1, log2Ceil(width)))
   when(inside) {
-    mac.io.x_input := io.in(safeY(math.max(1, log2Ceil(height)) - 1, 0))(
+    mac.io.xInput := io.in(safeY(math.max(1, log2Ceil(height)) - 1, 0))(
       safeX(math.max(1, log2Ceil(width)) - 1, 0))
   }
 

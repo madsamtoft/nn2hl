@@ -3,7 +3,7 @@ package operators
 import chisel3._
 import chisel3.util._
 import topHelper.DataTypes._
-import operators.operatorHelper.MAC
+import operators.operatorHelper.MACArray
 /** Computes a signed fully connected (linear) layer.
  *
  * Input:
@@ -45,7 +45,7 @@ class Linear(inFeatures: Int, outFeatures: Int, macCount: Int = 1) extends Modul
   })
 
   // State
-  val idle :: clearMac :: accumulate :: storeOutput :: waitOutput :: Nil = Enum(5)
+  val idle :: accumulate :: waitMacResult :: waitOutput :: Nil = Enum(4)
   val state = RegInit(idle)
 
   // Counters
@@ -68,20 +68,23 @@ class Linear(inFeatures: Int, outFeatures: Int, macCount: Int = 1) extends Modul
   io.out.valid := state === waitOutput
 
   // MAC array
-  val macs = Seq.fill(macCount) { Module(new MAC(activationBitWidth, accumulatorBitWidth)) }
+  val macArray = Module(new MACArray(macCount, activationBitWidth, accumulatorBitWidth))
+  macArray.io.in.valid := state === accumulate
+  macArray.io.out.ready := state === waitMacResult
+
+  val firstBeat = inFeature === 0.U
+  val lastBeat = inFeature === (inFeatures - 1).U
+  macArray.io.in.bits.first := firstBeat
+  macArray.io.in.bits.last := lastBeat
 
   for (lane <- 0 until macCount) {
     val outIndex = outputIndex +& lane.U
     val validLane = outIndex < outFeatures.U
-
     val safeOutIndex = Mux(validLane, outIndex, 0.U)
 
-    val mac = macs(lane)
-
-    mac.io.clear := state === clearMac
-    mac.io.enable := state === accumulate && validLane
-    mac.io.x_input := inputReg(inFeature)
-    mac.io.y_input := Mux(validLane, io.weights(safeOutIndex)(inFeature), 0.S)
+    macArray.io.in.bits.laneValid(lane) := validLane
+    macArray.io.in.bits.x(lane) := inputReg(inFeature)
+    macArray.io.in.bits.y(lane) := Mux(validLane, io.weights(safeOutIndex)(inFeature), 0.S)
   }
 
   // --------------------------------------------------------------------------
@@ -93,42 +96,41 @@ class Linear(inFeatures: Int, outFeatures: Int, macCount: Int = 1) extends Modul
       when(io.in.fire) {
         outputIndex := 0.U
         inFeature := 0.U
-        state := clearMac
+        state := accumulate
       }
-    }
-
-    is(clearMac) {
-      inFeature := 0.U
-      state := accumulate
     }
 
     is(accumulate) {
-      when(inFeature === (inFeatures - 1).U) {
-        inFeature := 0.U
-        state := storeOutput
-      }.otherwise {
-        inFeature := inFeature + 1.U
+      when(macArray.io.in.fire) {
+        when(inFeature === (inFeatures - 1).U) {
+          inFeature := 0.U
+          state := waitMacResult
+        }.otherwise {
+          inFeature := inFeature + 1.U
+        }
       }
     }
 
-    is(storeOutput) {
-      for (lane <- 0 until macCount) {
-        val outIndex = outputIndex +& lane.U
-        val validLane = outIndex < outFeatures.U
-        val safeOutIndex = Mux(validLane, outIndex, 0.U)
-
-        when(validLane) {
-          outputs(safeOutIndex) := macs(lane).io.result + io.bias(safeOutIndex).pad(accumulatorBitWidth)
+    is(waitMacResult) {
+      when(macArray.io.out.fire) {
+        for (lane <- 0 until macCount) {
+          val outIndex = outputIndex +& lane.U
+          val validLane = outIndex < outFeatures.U
+          val safeOutIndex = Mux(validLane, outIndex, 0.U)
+          when(macArray.io.out.bits.laneValid(lane)) {
+            outputs(safeOutIndex) := macArray.io.out.bits.data(lane) +
+              io.bias(safeOutIndex).pad(accumulatorBitWidth)
+          }
         }
-      }
 
-      val nextOutputIndex = outputIndex +& macCount.U
-
-      when(nextOutputIndex >= outFeatures.U) {
-        state := waitOutput
-      }.otherwise {
-        outputIndex := nextOutputIndex
-        state := clearMac
+        val nextOutputIndex = outputIndex +& macCount.U
+        when(nextOutputIndex >= outFeatures.U) {
+          state := waitOutput
+        }.otherwise {
+          outputIndex := nextOutputIndex
+          inFeature := 0.U
+          state := accumulate
+        }
       }
     }
 
