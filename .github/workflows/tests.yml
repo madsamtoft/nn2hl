@@ -75,4 +75,4 @@ jobs:
       - name: Run tests
         env:
           CXXFLAGS: "-Wno-unused-command-line-argument"
-        run: make test TEST_VECTORS=1 MODEL=denoising_cnn
+        run: make test TEST_VECTORS=10
