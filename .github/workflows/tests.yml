@@ -11,8 +11,8 @@ jobs:
     env:
       VERILATOR_VERSION: "5.044"
       VERILATOR_INSTALL: /home/runner/verilator-install
-      CC: gcc
-      CXX: g++
+      CC: clang
+      CXX: clang++
 
     steps:
       - name: Checkout repository
@@ -33,13 +33,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: /home/runner/verilator-install
-          key: ${{ runner.os }}-${{ runner.arch }}-verilator-${{ env.VERILATOR_VERSION }}-gcc
+          key: ${{ runner.os }}-${{ runner.arch }}-verilator-${{ env.VERILATOR_VERSION }}-clang
 
       - name: Install Verilator
         if: steps.cache-verilator.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y git help2man perl make autoconf g++ flex bison libfl-dev
+          sudo apt-get install -y git help2man perl make autoconf clang flex bison libfl-dev
           git clone --depth 1 --branch v$VERILATOR_VERSION https://github.com/verilator/verilator.git /tmp/verilator
           cd /tmp/verilator
           autoconf
@@ -75,5 +75,5 @@ jobs:
       - name: Run tests
         env:
           MAKEFLAGS: "-j2"
-          VM_PARALLEL_BUILDS: "0"
+          CXXFLAGS: "-Wno-unused-command-line-argument"
         run: make test TEST_VECTORS=1
