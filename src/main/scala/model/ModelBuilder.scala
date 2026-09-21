@@ -14,16 +14,9 @@ object ModelBuilder {
 
   private def getElements(data: Data): Seq[SInt] =
     data match {
-      case value: SInt =>
-        Seq(value)
-
-      case vec: Vec[_] =>
-        vec.getElements.flatMap(getElements)
-
-      case other =>
-        throw new IllegalArgumentException(
-          s"Unsupported tensor element type: ${other.getClass.getSimpleName}"
-        )
+      case value: SInt => Seq(value)
+      case vec: Vec[_] => vec.getElements.flatMap(getElements)
+      case other => throw new IllegalArgumentException(s"Unsupported tensor element type: ${other.getClass.getSimpleName}")
     }
 
   // ==========================================================================

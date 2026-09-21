@@ -2,9 +2,12 @@ package operators
 
 import chisel3._
 import chiseltest._
-import topHelper.DataTypes._
-import testHelper.RandomTestUtils._
+
 import org.scalatest.flatspec.AnyFlatSpec
+
+import topHelper.DataTypes._
+import testHelper.TestUtils._
+import testHelper.RandomTestUtils._
 
 class LinearTest extends AnyFlatSpec with ChiselScalatestTester {
 
@@ -45,7 +48,8 @@ class LinearTest extends AnyFlatSpec with ChiselScalatestTester {
           }
 
           for (o <- 0 until outputs) {
-            val expected = biases(o) + values.zip(weights(o)).map { case (value, weight) => value * weight }.sum
+            val sum = biases(o) + values.zip(weights(o)).map { case (value, weight) => value * weight }.sum
+            val expected = wrapSigned(sum, accumulatorBitWidth)
             dut.io.out(o).expect(expected.S)
           }
         }

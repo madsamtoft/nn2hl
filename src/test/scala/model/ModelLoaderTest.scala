@@ -6,46 +6,26 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 class ModelLoaderTest extends AnyFlatSpec with Matchers {
-
   behavior of "ModelLoader"
 
-  private val modelName = "simple_mnist"
+  private val modelName = sys.props.getOrElse("model", "simple_mnist_int8")
+  val baseModelName = modelName.stripSuffix("_int8")
 
-  private def ensureModelExists(): Unit = {
-    val modelPath =
-      Paths.get("artifacts", modelName + "_int8", "model.json")
+  val modelPath = Paths.get("artifacts", modelName, "model.json")
 
-    if (!Files.exists(modelPath)) {
-      println(s"Model artifacts not found at $modelPath")
-      println("Generating model artifacts...")
-
-      val exitCode =
-        Process(
-          Seq(
-            "make",
-            "all",
-            "MODEL=" + modelName,
-            "QAT=1"
-          )
-        ).!
-
-      require(
-        exitCode == 0,
-        s"Model generation failed with exit code $exitCode"
-      )
-
-      require(
-        Files.exists(modelPath),
-        s"Model generation completed, but $modelPath was not created"
-      )
-    }
+  if (!Files.exists(modelPath)) {
+    val result = Process(Seq("make", "all", s"MODEL=$baseModelName", "QAT=1")).!
+    require(result == 0, s"Failed to generate model '$baseModelName'")
   }
 
+  private val model = ModelLoader.load(modelName)
+
   it should "load and print the imported model data" in {
+    model.nodes should not be empty
 
-    ensureModelExists()
-
-    val model = ModelLoader.load("simple_mnist_int8")
+    model.parameters.foreach { case (_, parameter) =>
+      parameter.values.length shouldBe parameter.shape.product
+    }
 
     // ========================================================================
     // Model

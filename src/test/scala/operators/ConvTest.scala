@@ -2,9 +2,12 @@ package operators
 
 import chisel3._
 import chiseltest._
-import topHelper.DataTypes._
-import testHelper.RandomTestUtils._
+
 import org.scalatest.flatspec.AnyFlatSpec
+
+import topHelper.DataTypes._
+import testHelper.TestUtils._
+import testHelper.RandomTestUtils._
 
 class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
 
@@ -44,8 +47,14 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
 
       test(new Conv(channels, outputs, height, width, kernel, stride = stride, padding = padding)
       ) { dut =>
+
         val outH = (height + 2 * padding - kernel) / stride + 1
         val outW = (width + 2 * padding - kernel) / stride + 1
+
+        dut.clock.setTimeout(0)
+
+        dut.io.start.poke(false.B)
+        dut.clock.step()
 
         for (_ <- 0 until repetitions) {
           val values = Array.fill(channels, height, width)(randomSigned(activationBitWidth))
@@ -65,6 +74,26 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
             }
           }
 
+          dut.io.start.poke(true.B)
+          dut.clock.step()
+          dut.io.start.poke(false.B)
+
+          val expectedCycles = 1L + outputs.toLong * outH * outW * (channels.toLong * kernel * kernel + 2L)
+
+          // Generous 50% margin
+          val maxCycles = expectedCycles + math.max(expectedCycles / 2, 100L)
+
+          // We already consumed the initial start cycle.
+          var cycles = 1L
+
+          while (!dut.io.done.peek().litToBoolean && (cycles < maxCycles)) {
+            dut.clock.step()
+            cycles += 1
+          }
+
+          assert(dut.io.done.peek().litToBoolean, s"Conv did not finish within $maxCycles cycles " + s"(expected approximately $expectedCycles)")
+          info(s"Conv completed in $cycles cycles (expected $expectedCycles)")
+
           // Check output tensor
           for {o <- 0 until outputs; y <- 0 until outH; x <- 0 until outW
           } {
@@ -79,9 +108,11 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
                 expected += values(c)(iy)(ix) * weights(o)(c)(ky)(kx)
               }
             }
+            val wrappedExpected = wrapSigned(expected, accumulatorBitWidth)
 
-            dut.io.out(o)(y)(x).expect(expected.S)
+            dut.io.out(o)(y)(x).expect(wrappedExpected.S)
           }
+          dut.clock.step()
         }
       }
     }

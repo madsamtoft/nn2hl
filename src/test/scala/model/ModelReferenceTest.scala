@@ -15,6 +15,8 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
   private val modelName = sys.props.getOrElse("model", "simple_mnist_int8")
   private val repetitions = sys.props.get("tests").map(_.toInt).getOrElse(3)
 
+  require(repetitions > 0, s"Expected a positive reference vector count, got $repetitions")
+
   println(s"Testing model: $modelName")
   private val model = ModelLoader.load(modelName)
 
@@ -67,7 +69,7 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
 
               var cycles = 1L
 
-              while (!dut.io.done.peek().litToBoolean & (cycles < maxCycles)) {
+              while (!dut.io.done.peek().litToBoolean && (cycles < maxCycles)) {
                 dut.clock.step()
                 cycles += 1
               }
@@ -76,7 +78,7 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
                 dut.io.done.peek().litToBoolean shouldBe true
               }
 
-              info(s"${node.name} completed in $cycles cycles")
+              info(s"${node.name} completed in $cycles cycles" + s"(expected $expectedNodeCycles)")
 
               expectElements(dut.io.out, expected, s"$inputPath -> $outputPath")
 

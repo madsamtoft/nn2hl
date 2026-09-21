@@ -64,9 +64,17 @@ object TestUtils {
     }
 
     if (mismatches.nonEmpty) {
-      val details = mismatches.map { case (index, actual, expected) =>
+      val maxDisplayed = 20
+      val details = mismatches.take(maxDisplayed).map { case (index, actual, expected) =>
         s"output[$index]: actual=$actual, expected=$expected"
       }.mkString("\n")
+
+      val remaining = mismatches.length - maxDisplayed
+
+      val extra = if (remaining > 0)
+          s"\n... and $remaining more mismatches"
+        else
+          ""
 
       fail(
         s"""$clue
@@ -165,5 +173,23 @@ object TestUtils {
       // 50% safety margin, with at least 100 extra cycles
       expected + math.max(expected / 2L, 100L)
     }
+  }
+
+  def expectedModelCycles(model: QuantizedModel): Long =
+    model.nodes.map(node => expectedCycles(model, node)).sum
+
+  def timeoutModelCycles(model: QuantizedModel): Long = {
+    val expected = expectedModelCycles(model)
+    expected + math.max(expected / 2L, 100L)
+  }
+
+  def wrapSigned(value: BigInt, bits: Int): BigInt = {
+    val modulus = BigInt(1) << bits
+    val wrapped = ((value % modulus) + modulus) % modulus
+
+    if (wrapped.testBit(bits - 1))
+      wrapped - modulus
+    else
+      wrapped
   }
 }

@@ -51,5 +51,6 @@ object ReferenceUtils {
     }
   }
 
-  def readSignedHex(path: Path, bits: Int): Vector[BigInt] = readHex(path, bits, signed = true)
+  def readSignedHex(path: Path, bits: Int): Vector[BigInt] =
+    readHex(path, bits, signed = true)
 }

@@ -1,13 +1,16 @@
+import chisel3._
 import chiseltest._
 import chiseltest.internal.CachingAnnotation
 import chiseltest.simulator.VerilatorBackendAnnotation
-import model._
+
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
-import testHelper.ReferenceUtils._
-import testHelper.TestUtils._
 
 import java.nio.file.{Files, Paths}
+
+import model._
+import testHelper.ReferenceUtils._
+import testHelper.TestUtils._
 
 class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers {
   behavior of "ModelTop"
@@ -63,14 +66,35 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
     test(new ModelTop(modelName))
       .withAnnotations(Seq(VerilatorBackendAnnotation, CachingAnnotation)
       ) { dut =>
+
+        dut.clock.setTimeout(0)
+        dut.io.start.poke(false.B)
+        dut.clock.step()
+
         for ((inputPath, outputPath, input, expected) <- vectors) {
           pokeElements(dut.io.in, input)
+
+          dut.io.start.poke(true.B)
+          dut.clock.step()
+          dut.io.start.poke(false.B)
+
+          var cycles = 1L
+          val maxCycles = timeoutModelCycles(model)
+
+          while (!dut.io.done.peek().litToBoolean && (cycles < maxCycles)) {
+            dut.clock.step()
+            cycles += 1
+          }
+
+          withClue(s"Model $modelName did not finish within $maxCycles cycles") {
+            dut.io.done.peek().litToBoolean shouldBe true
+          }
+
           expectElements(dut.io.out, expected, s"Model $modelName, $inputPath -> $outputPath")
 
-          checkpoint()
+          dut.clock.step()
         }
       }
-
     info(s"Checked ${vectors.size} reference vectors for $modelName")
   }
 }

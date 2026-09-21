@@ -88,20 +88,22 @@ class MACTest extends AnyFlatSpec with ChiselScalatestTester {
       val repetitions = 5
       var accumulatedResult = BigInt(0)
 
+      dut.io.clear.poke(true.B)
+      dut.io.enable.poke(false.B)
+      dut.clock.step()
+
+      dut.io.clear.poke(false.B)
+
+
       for (_ <- 0 until repetitions) {
         val x = randomSigned(dataWidth)
         val y = randomSigned(dataWidth)
-
-        dut.io.clear.poke(true.B)
-        dut.io.enable.poke(false.B)
-        dut.clock.step()
 
         val product = x * y
 
         dut.io.x_input.poke(x.S)
         dut.io.y_input.poke(y.S)
         dut.io.enable.poke(true.B)
-        dut.io.clear.poke(false.B)
         dut.clock.step()
 
         accumulatedResult += product
