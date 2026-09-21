@@ -28,6 +28,8 @@ class ModelReferenceTest
       val vectorDirectory = nodeVectorDirectory(modelName, node)
       val vectors = referenceVectorPaths(vectorDirectory).take(repetitions)
 
+      println(s"Compiling node: ${node.name}")
+
       test(new NodeTop(model, node, inputInfo.shape, inputInfo.bits, outputInfo.shape, outputInfo.bits)
       ).withAnnotations(
         Seq(VerilatorBackendAnnotation)

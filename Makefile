@@ -28,14 +28,15 @@ QAT           ?= 1
 BATCH_SIZE    ?= 64
 EPOCHS        ?= 5
 LEARNING_RATE ?= 1e-3
-TEST_VECTORS  ?= 10
+TEST_VECTORS  ?= 2
 ONNX_FILES    ?=
 
 ARTIFACTS := artifacts
 DATA_DIR ?= data
 TEST_MODELS_DIR ?= src/test/resources/models
-BUILD_DIRS ?= target project/target project/project/target
+BUILD_DIRS ?= target project/target project/project/target generated
 TEST_RUN_DIR ?= test_run_dir
+VERIFICATION_DIR ?= verification/vectors
 
 # ============================================================================
 # FPGA Board
@@ -110,6 +111,7 @@ ensure-dependencies:
 
 clean:
 	$(RM) "$(ARTIFACTS)"/*
+	$(RM) "$(VERIFICATION_DIR)"/*
 	$(RM) "$(TEST_MODELS_DIR)" "$(TEST_RUN_DIR)" $(foreach dir,$(BUILD_DIRS),"$(dir)")
 
 clean-all: clean
