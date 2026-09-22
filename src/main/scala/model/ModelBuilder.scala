@@ -162,8 +162,12 @@ object ModelBuilder {
     require(node.bias.bits == biasBitWidth, s"Current Linear implementation requires $biasBitWidth-bit bias, model specifies ${node.bias.bits}")
     require(node.accumulator.bits == accumulatorBitWidth, s"Current Linear implementation requires $accumulatorBitWidth-bit accumulator, model specifies ${node.accumulator.bits}")
 
+    // Correct weight/bias filepath
+    val weightData = model.parameter(node.weight.name).file.toString
+    val biasData = model.parameter(node.bias.name).file.toString
+
     // Create Linear
-    val linear = Module(new Linear(inFeatures, outFeatures, parallelism, node.weight.file, node.bias.file))
+    val linear = Module(new Linear(inFeatures, outFeatures, parallelism, weightData, biasData))
     linear.io.in.bits := input.data
     linear.io.in.valid := input.valid
 

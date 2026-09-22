@@ -31,7 +31,7 @@ object ModelLoader {
   }
 
   def load(modelName: String): QuantizedModel = {
-    val modelPath = Paths.get("artifacts", modelName, "model.json").toAbsolutePath.normalize()
+    val modelPath = Paths.get("artifacts", modelName, "model.json").normalize()
     loadFrom(modelPath)
   }
 

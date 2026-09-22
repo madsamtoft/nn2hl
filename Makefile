@@ -23,8 +23,8 @@ BATCH_SIZE    ?= 64
 EPOCHS        ?= 5
 LEARNING_RATE ?= 1e-3
 
-TEST_VECTORS ?= 3
-PARALLELISM  ?= 1
+TEST_VECTORS ?= 1
+PARALLELISM  ?= 16
 
 # ============================================================================
 # Directories

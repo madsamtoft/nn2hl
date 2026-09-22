@@ -161,10 +161,11 @@ object TestUtils {
         val outputBatches =  (totalOutputs + parallelism - 1L) / parallelism
         1L + outputBatches * (macCycles + 2L)
       case linear: LinearNode =>
-        val inFeatures = inputInfo.shape.head.toLong
-        val outFeatures = outputInfo.shape.head.toLong
+        require(parallelism > 0, s"MAC count must be positive, got $parallelism")
+        val inFeatures = linear.weight.shape(1).toLong
+        val outFeatures = linear.weight.shape(0).toLong
         val outputBatches = (outFeatures + parallelism - 1L) / parallelism
-        1L + outputBatches * (inFeatures + 2L)
+        1L + outputBatches * (2L * inFeatures + 2L)
       // Remaining operators are combinational
       case _ => 0L
     }
