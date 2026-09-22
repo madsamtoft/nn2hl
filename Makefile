@@ -24,7 +24,7 @@ EPOCHS        ?= 5
 LEARNING_RATE ?= 1e-3
 
 TEST_VECTORS ?= 1
-PARALLELISM  ?= 16
+PARALLELISM  ?= 4
 
 # ============================================================================
 # Directories

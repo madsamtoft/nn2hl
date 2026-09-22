@@ -50,8 +50,7 @@ object ModelBuilder {
   // ==========================================================================
 
   private def buildConv(model: QuantizedModel, node: ConvNode, input: HardwareTensor, parallelism: Int): HardwareTensor = {
-    require(input.bitWidth == node.input.bits, s"Conv '${node.name}' expects ${node.input.bits}-bit input, got ${input.bitWidth}-bit"
-    )
+    require(input.bitWidth == node.input.bits, s"Conv '${node.name}' expects ${node.input.bits}-bit input, got ${input.bitWidth}-bit")
     // Input dimensions
     require(input.shape.length == 3, s"Conv expects input shape [C, H, W], got ${input.shape.mkString("[", ", ", "]")}")
     val inChannels = input.shape(0)
@@ -96,26 +95,17 @@ object ModelBuilder {
 
     val outputShape = Seq(outChannels, outputHeight, outputWidth)
 
+    // Correct weight/bias filepath
+    val weightData = model.parameter(node.weight.name).file.toString
+    val biasData = model.parameter(node.bias.name).file.toString
+
     // Create Conv
     val conv = Module(new Conv(inChannels, outChannels, inputHeight, inputWidth,
-      kernelSize, stride, padding, parallelism))
+      kernelSize, stride, padding, parallelism, weightData, biasData))
     conv.io.in.bits := input.data
     conv.io.in.valid := input.valid
 
-    // Conv tells the previous operator when it can accept data
     input.ready := conv.io.in.ready
-
-    // Parameters
-    val weightData = model.parameter(node.weight.name)
-    val biasData = model.parameter(node.bias.name)
-
-    for {oc <- 0 until outChannels; ic <- 0 until inChannels; kh <- 0 until kernelSize; kw <- 0 until kernelSize} {
-      conv.io.weights(oc)(ic)(kh)(kw) := weightData(oc, ic, kh, kw).S(weightBitWidth.W)
-    }
-
-    for (oc <- 0 until outChannels) {
-      conv.io.bias(oc) := biasData(oc).S(biasBitWidth.W)
-    }
 
     val outputReady = Wire(Bool())
     conv.io.out.ready := outputReady

@@ -158,8 +158,8 @@ object TestUtils {
         val kernelHeight = conv.attributes.kernelShape(0).toLong
         val kernelWidth = conv.attributes.kernelShape(1).toLong
         val macCycles = inChannels * kernelHeight * kernelWidth
-        val outputBatches =  (totalOutputs + parallelism - 1L) / parallelism
-        1L + outputBatches * (macCycles + 2L)
+        val outputBatches = (totalOutputs + parallelism - 1L) / parallelism
+        1L + outputBatches * (2L * macCycles + 2L)
       case linear: LinearNode =>
         require(parallelism > 0, s"MAC count must be positive, got $parallelism")
         val inFeatures = linear.weight.shape(1).toLong
