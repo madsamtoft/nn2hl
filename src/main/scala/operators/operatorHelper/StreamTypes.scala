@@ -3,22 +3,22 @@ package operators.operatorHelper
 import chisel3._
 
 object StreamTypes {
-  class MACBeat(macCount: Int, xWidth: Int) extends Bundle {
-    require(macCount > 0)
+  class MACBeat(parallelism: Int, xWidth: Int) extends Bundle {
+    require(parallelism > 0)
     require(xWidth > 0)
     require(xWidth > 0)
-    val x = Vec(macCount, SInt(xWidth.W))
-    val y = Vec(macCount, SInt(xWidth.W))
-    val laneValid = Vec(macCount, Bool())
+    val x = Vec(parallelism, SInt(xWidth.W))
+    val y = Vec(parallelism, SInt(xWidth.W))
+    val laneValid = Vec(parallelism, Bool())
     val first = Bool()
     val last = Bool()
   }
 
-  class MACResult(macCount: Int, accWidth: Int) extends Bundle {
-    require(macCount > 0)
+  class MACResult(parallelism: Int, accWidth: Int) extends Bundle {
+    require(parallelism > 0)
     require(accWidth > 0)
-    val data = Vec(macCount, SInt(accWidth.W))
-    val laneValid = Vec(macCount, Bool())
+    val data = Vec(parallelism, SInt(accWidth.W))
+    val laneValid = Vec(parallelism, Bool())
   }
 
   class TensorBeat(lanes: Int, dataWidth: Int) extends Bundle {

@@ -147,31 +147,31 @@ object TestUtils {
     Paths.get("verification", "vectors", modelName, "nodes", directoryName)
   }
 
-  def expectedCycles(model: QuantizedModel, node: ModelNode, macCount: Int = 1): Long = {
+  def expectedCycles(model: QuantizedModel, node: ModelNode, parallelism: Int = 1): Long = {
     val inputInfo = nodeInputInfo(model, node)
     val outputInfo = nodeOutputInfo(model, node)
     node match {
       case conv: ConvNode =>
-        require(macCount > 0, s"MAC count must be positive, got $macCount")
+        require(parallelism > 0, s"MAC count must be positive, got $parallelism")
         val inChannels = inputInfo.shape(0).toLong
         val totalOutputs = outputInfo.shape.product.toLong
         val kernelHeight = conv.attributes.kernelShape(0).toLong
         val kernelWidth = conv.attributes.kernelShape(1).toLong
         val macCycles = inChannels * kernelHeight * kernelWidth
-        val outputBatches =  (totalOutputs + macCount - 1L) / macCount
+        val outputBatches =  (totalOutputs + parallelism - 1L) / parallelism
         1L + outputBatches * (macCycles + 2L)
       case linear: LinearNode =>
         val inFeatures = inputInfo.shape.head.toLong
         val outFeatures = outputInfo.shape.head.toLong
-        val outputBatches = (outFeatures + macCount - 1L) / macCount
+        val outputBatches = (outFeatures + parallelism - 1L) / parallelism
         1L + outputBatches * (inFeatures + 2L)
       // Remaining operators are combinational
       case _ => 0L
     }
   }
 
-  def timeoutCycles(model: QuantizedModel, node: ModelNode, macCount: Int = 1): Long = {
-    val expected = expectedCycles(model, node, macCount)
+  def timeoutCycles(model: QuantizedModel, node: ModelNode, parallelism: Int = 1): Long = {
+    val expected = expectedCycles(model, node, parallelism)
     if (expected == 0) {
       1L
     } else {

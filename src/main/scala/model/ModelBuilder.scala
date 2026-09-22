@@ -49,7 +49,7 @@ object ModelBuilder {
   // Conv
   // ==========================================================================
 
-  private def buildConv(model: QuantizedModel, node: ConvNode, input: HardwareTensor, macCount: Int): HardwareTensor = {
+  private def buildConv(model: QuantizedModel, node: ConvNode, input: HardwareTensor, parallelism: Int): HardwareTensor = {
     require(input.bitWidth == node.input.bits, s"Conv '${node.name}' expects ${node.input.bits}-bit input, got ${input.bitWidth}-bit"
     )
     // Input dimensions
@@ -88,7 +88,7 @@ object ModelBuilder {
     val padding = pads.head
 
     // Mac
-    require(macCount > 0, s"Conv '${node.name}' requires at least one MAC")
+    require(parallelism > 0, s"Conv '${node.name}' requires at least one MAC")
 
     // Output dimensions
     val outputHeight = ((inputHeight + 2 * padding - kernelSize) / stride) + 1
@@ -98,7 +98,7 @@ object ModelBuilder {
 
     // Create Conv
     val conv = Module(new Conv(inChannels, outChannels, inputHeight, inputWidth,
-      kernelSize, stride, padding, macCount))
+      kernelSize, stride, padding, parallelism))
     conv.io.in.bits := input.data
     conv.io.in.valid := input.valid
 
@@ -142,7 +142,7 @@ object ModelBuilder {
   // Linear
   // ==========================================================================
 
-  private def buildLinear(model: QuantizedModel, node: LinearNode, input: HardwareTensor, macCount: Int): HardwareTensor = {
+  private def buildLinear(model: QuantizedModel, node: LinearNode, input: HardwareTensor, parallelism: Int): HardwareTensor = {
     // Input dimensions
     require(input.shape.length == 1, s"Linear expects input shape [features], got ${input.shape.mkString("[", ", ", "]")}")
     val inFeatures = input.shape.head
@@ -163,23 +163,11 @@ object ModelBuilder {
     require(node.accumulator.bits == accumulatorBitWidth, s"Current Linear implementation requires $accumulatorBitWidth-bit accumulator, model specifies ${node.accumulator.bits}")
 
     // Create Linear
-    val linear = Module(new Linear(inFeatures, outFeatures, macCount))
+    val linear = Module(new Linear(inFeatures, outFeatures, parallelism, node.weight.file, node.bias.file))
     linear.io.in.bits := input.data
     linear.io.in.valid := input.valid
 
     input.ready := linear.io.in.ready
-
-    // Parameters
-    val weightData = model.parameter(node.weight.name)
-    val biasData = model.parameter(node.bias.name)
-
-    for {out <- 0 until outFeatures; in <- 0 until inFeatures} {
-      linear.io.weights(out)(in) := weightData(out, in).S(weightBitWidth.W)
-    }
-
-    for (out <- 0 until outFeatures) {
-      linear.io.bias(out) := biasData(out).S(biasBitWidth.W)
-    }
 
     // Linear output
     val outputReady = Wire(Bool())

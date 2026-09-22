@@ -148,6 +148,7 @@ class ModelLoaderTest extends AnyFlatSpec with Matchers {
             println(s"Output:         ${node.output}")
             println(s"ONNX Shape:     ${node.targetShape.mkString("[", ", ", "]")}")
             println(s"Inferred Shape: ${node.outputShape.mkString("[", ", ", "]")}")
+            println(s"Allow zero:     ${node.allowZero}")
 
           // Linear
           case node: LinearNode =>

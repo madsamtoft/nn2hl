@@ -7,11 +7,11 @@ import topHelper.DataTypes._
 import operators.operatorHelper.MACArray
 /** Sequential 2D cross-correlation using a configurable MAC array.
  *
- * Up to macCount output elements are computed in parallel.
+ * Up to parallelism output elements are computed in parallel.
  * Each MAC is reused across input channels and kernel positions.
  */
 class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSize: Int, stride: Int = 1,
-           padding: Int = 0, macCount: Int = 1) extends Module {
+           padding: Int = 0, parallelism: Int = 1) extends Module {
   require(inChannels > 0 && outChannels > 0)
   require(height > 0 && width > 0)
   require(kernelSize > 0)
@@ -19,7 +19,7 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
   require(padding >= 0)
   require(height + 2 * padding >= kernelSize)
   require(width + 2 * padding >= kernelSize)
-  require(macCount > 0)
+  require(parallelism > 0)
 
   require(activationBitWidth == weightBitWidth, "MAC currently requires equal activation and weight widths")
 
@@ -64,7 +64,7 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
   }
 
   // MAC Array
-  val macArray = Module(new MACArray(macCount, activationBitWidth, accumulatorBitWidth))
+  val macArray = Module(new MACArray(parallelism, activationBitWidth, accumulatorBitWidth))
 
   // Conv produces MAC beats while accumulating
   macArray.io.in.valid := state === accumulate
@@ -79,7 +79,7 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
   macArray.io.in.bits.first := firstBeat
   macArray.io.in.bits.last := lastBeat
 
-  for (lane <- 0 until macCount) {
+  for (lane <- 0 until parallelism) {
     val flatIndex = outputIndex +& lane.U
     val validLane = flatIndex < totalOutputs.U
     val safeFlatIndex = Mux(validLane, flatIndex, 0.U)
@@ -148,7 +148,7 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
     // Store finished output element
     is(waitMacResult) {
       when(macArray.io.out.fire) {
-        for (lane <- 0 until macCount) {
+        for (lane <- 0 until parallelism) {
           val flatIndex = outputIndex +& lane.U
           val validLane = flatIndex < totalOutputs.U
           val safeFlatIndex = Mux(validLane, flatIndex, 0.U)
@@ -163,7 +163,7 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
           }
         }
 
-        val nextOutputIndex = outputIndex +& macCount.U
+        val nextOutputIndex = outputIndex +& parallelism.U
         when(nextOutputIndex >= totalOutputs.U) {
           // Complete convolution is available
           state := waitOutput

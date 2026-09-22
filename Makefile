@@ -23,8 +23,8 @@ BATCH_SIZE    ?= 64
 EPOCHS        ?= 5
 LEARNING_RATE ?= 1e-3
 
-TEST_VECTORS  ?= 3
-OPERATOR_MACS ?= 16
+TEST_VECTORS ?= 3
+PARALLELISM  ?= 1
 
 # ============================================================================
 # Directories
@@ -47,7 +47,7 @@ SBT := sbt \
 	-J-Xmx1G \
 	-Dmodel=$(QUANT_MODEL) \
 	-Dtests=$(TEST_VECTORS) \
-	-DoperatorMacs=$(OPERATOR_MACS)
+	-Dparallelism=$(PARALLELISM)
 
 # ============================================================================
 # FPGA

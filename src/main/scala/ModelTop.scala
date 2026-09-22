@@ -8,12 +8,12 @@ import topHelper.TensorUtils._
 
 object ModelTop extends App {
   val modelName = sys.props.getOrElse("model", "simple_mnist_int8")
-  val operatorMacs = sys.props.get("operatorMacs").map(_.toInt).getOrElse(1)
+  val parallelism = sys.props.get("parallelism").map(_.toInt).getOrElse(1)
   println(s"Generating hardware for model: $modelName")
-  (new ChiselStage).emitSystemVerilog(new ModelTop(modelName, operatorMacs), Array("--target-dir", s"generated/$modelName"))
+  (new ChiselStage).emitSystemVerilog(new ModelTop(modelName, parallelism), Array("--target-dir", s"generated/$modelName"))
 }
 
-class ModelTop(modelName: String, operatorMacs: Int) extends Module {
+class ModelTop(modelName: String, parallelism: Int) extends Module {
   // Load model
   private val model = ModelLoader.load(modelName)
 
@@ -41,7 +41,7 @@ class ModelTop(modelName: String, operatorMacs: Int) extends Module {
 
   // Construct model graph
   private val input = HardwareTensor(io.in.bits, inputShape, activationBitWidth, io.in.valid, io.in.ready)
-  private val graph = ModelGraph.build(model, input, operatorMacs)
+  private val graph = ModelGraph.build(model, input, parallelism)
   private val output = graph.output
 
   // Model output
