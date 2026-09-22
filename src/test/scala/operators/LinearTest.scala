@@ -30,7 +30,7 @@ class LinearTest extends AnyFlatSpec with ChiselScalatestTester {
 
   for (((inputs, outputs, parallelism), index) <- configurations.zipWithIndex) {
 
-    it should s"compute $inputs inputs and $outputs outputs using $parallelism MACs - test $index" in {
+    it should s"compute $inputs inputs and $outputs outputs with parallelism=$parallelism - test $index" in {
 
       // ------------------------------------------------------------
       // Fixed model parameters

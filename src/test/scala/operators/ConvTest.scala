@@ -40,7 +40,7 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
     }
 
   for (((channels, outputs, height, width, kernel, stride, padding, parallelism), index) <- configurations.zipWithIndex) {
-    it should s"match reference for ${channels}x${height}x$width, " + s"$outputs outputs, kernel $kernel, stride $stride, " + s"padding $padding, MACs $parallelism - test $index" in {
+    it should s"match reference for ${channels}x${height}x$width, " + s"$outputs outputs, kernel $kernel, stride $stride, " + s"padding $padding, parallelism=$parallelism - test $index" in {
       // Fixed model parameters
       val weights = Seq.fill(outputs, channels, kernel, kernel)(randomSigned(weightBitWidth))
       val biases = Seq.fill(outputs)(randomSigned(biasBitWidth))
