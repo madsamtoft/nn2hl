@@ -15,6 +15,8 @@ endif
 # Model Configuration
 # ============================================================================
 
+MODELS := simple_mnist mlp denoising_cnn gan
+
 MODEL         ?= simple_mnist
 QUANT_MODEL   ?= $(if $(filter gan,$(MODEL)),gan_generator_int8,$(MODEL)_int8)
 DATASET       ?= mnist
@@ -60,11 +62,11 @@ PART ?= xc7a200tfbv484-1
 # ============================================================================
 
 .PHONY: all train extract inspect reference compile-model
-.PHONY: test test-operators test-top test-nodes
+.PHONY: test test-all test-single test-model test-nodes test-operators
 .PHONY: verify verify-model verify-nodes coverage
 .PHONY: ensure-dependencies clean clean-all
 
-all: train extract
+all: train extract test-operators
 
 train:
 	$(PYTHON) -m training.train \
@@ -95,17 +97,38 @@ compile-model:
 # Testing
 # ============================================================================
 
-test: reference
-	$(SBT) test
+test:
+ifeq ($(MODEL),all)
+	$(MAKE) test-all
+else
+	$(MAKE) test-single MODEL=$(MODEL)
+endif
 
-test-operators:
-	$(SBT) "testOnly operators.*"
+test-all:
+	$(MAKE) test-operators
+	@for model in $(MODELS); do \
+		echo "============================================================"; \
+		echo "Testing $$model"; \
+		echo "============================================================"; \
+		$(MAKE) reference test-model test-nodes MODEL=$$model || exit 1; \
+	done
 
-test-top:
+test-single:
+	@if ! echo "$(MODELS)" | tr ' ' '\n' | grep -qx "$(MODEL)"; then \
+		echo "Unknown model: $(MODEL)"; \
+		echo "Available models: $(MODELS)"; \
+		exit 1; \
+	fi
+	$(MAKE) test-operators reference test-model test-nodes MODEL=$(MODEL)
+
+test-model:
 	$(SBT) "testOnly ModelTopTest"
 
 test-nodes:
 	$(SBT) "testOnly model.ModelReferenceTest"
+
+test-operators:
+	$(SBT) "testOnly operators.*"
 
 
 # ============================================================================
