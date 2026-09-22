@@ -39,7 +39,7 @@ object ModelBuilder {
       case node: FlattenNode => buildFlatten(node, input)
       case node: LinearNode => buildLinear(model, node, input, parallelism)
       case node: ReLuNode => buildReLu(node, input)
-      case node: RequantizeNode => buildRequantize(node, input)
+      case node: RequantizeNode => buildRequantize(node, input, parallelism)
       case node: ReshapeNode => buildReshape(node, input)
       case node: TanhNode => buildTanh(node, input)
       case other => throw new IllegalArgumentException(s"Unsupported node type: ${other.nodeType}")
@@ -184,8 +184,8 @@ object ModelBuilder {
   // Requantize
   // ==========================================================================
 
-  private def buildRequantize(node: RequantizeNode, input: HardwareTensor): HardwareTensor = {
-    val requant = Module(new Requantize(input.shape, input.bitWidth, node.output.bits, node.requantization.scale, node.output.zeroPoint))
+  private def buildRequantize(node: RequantizeNode, input: HardwareTensor, parallelism: Int): HardwareTensor = {
+    val requant = Module(new Requantize(input.shape, input.bitWidth, node.output.bits, node.requantization.scale, node.output.zeroPoint, parallelism))
     requant.io.in := input.data
     combinationalOutput(input, requant.io.out, input.shape, node.output.bits)
   }

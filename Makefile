@@ -66,7 +66,7 @@ PART ?= xc7a200tfbv484-1
 .PHONY: verify verify-model verify-nodes coverage
 .PHONY: ensure-dependencies clean clean-all
 
-all: train extract test-operators
+all: train extract test
 
 train:
 	$(PYTHON) -m training.train \
@@ -97,7 +97,7 @@ compile-model:
 # Testing
 # ============================================================================
 
-test:
+test: test-operators
 ifeq ($(MODEL),all)
 	$(MAKE) test-all
 else
@@ -105,7 +105,6 @@ else
 endif
 
 test-all:
-	$(MAKE) test-operators
 	@for model in $(MODELS); do \
 		echo "============================================================"; \
 		echo "Testing $$model"; \
@@ -119,7 +118,7 @@ test-single:
 		echo "Available models: $(MODELS)"; \
 		exit 1; \
 	fi
-	$(MAKE) test-operators reference test-model test-nodes MODEL=$(MODEL)
+	$(MAKE) reference test-model test-nodes MODEL=$(MODEL)
 
 test-model:
 	$(SBT) "testOnly ModelTopTest"

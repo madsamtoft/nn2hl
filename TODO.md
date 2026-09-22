@@ -9,3 +9,4 @@
 - Evaluate NN in pytorch, onnx and hardware
 - MAC multiplcation accumalter module for scaling multiplying uses
 - Small rounding error in ReQuantization
+- Add active registers in each module to debug for bubbles
