@@ -36,18 +36,18 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
       val stride = randomInt(1, kernel)
       val padding = randomInt(0, kernel / 2)
 
-      val operatorMacs = randomInt(5, 16)
+      val parallelism = randomInt(5, 16)
 
-      (channels, outputs, height, width, kernel, stride, padding, operatorMacs)
+      (channels, outputs, height, width, kernel, stride, padding, parallelism)
     }
 
-  for (((channels, outputs, height, width, kernel, stride, padding, operatorMacs), index) <- configurations.zipWithIndex) {
+  for (((channels, outputs, height, width, kernel, stride, padding, parallelism), index) <- configurations.zipWithIndex) {
     it should
       s"match reference for ${channels}x${height}x$width, " +
         s"$outputs outputs, kernel $kernel, stride $stride, " +
-        s"padding $padding, MACs $operatorMacs - test $index" in {
+        s"padding $padding, MACs $parallelism - test $index" in {
 
-      test(new Conv(channels, outputs, height, width, kernel, stride, padding, operatorMacs)
+      test(new Conv(channels, outputs, height, width, kernel, stride, padding, parallelism)
       ) { dut =>
 
         val outH = (height + 2 * padding - kernel) / stride + 1
@@ -93,7 +93,7 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
           // --------------------------------------------------------------------------
 
           val totalOutputs = outputs * outH * outW
-          val outputBatches = (totalOutputs + operatorMacs - 1) / operatorMacs
+          val outputBatches = (totalOutputs + parallelism - 1) / parallelism
           val expectedCycles = 1L + outputBatches.toLong * (channels.toLong * kernel * kernel + 2L)
           val maxCycles = expectedCycles + math.max(expectedCycles / 2, 100L)
           var cycles = 1L

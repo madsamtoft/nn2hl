@@ -147,7 +147,7 @@ object TestUtils {
     Paths.get("verification", "vectors", modelName, "nodes", directoryName)
   }
 
-  def expectedCycles(model: QuantizedModel, node: ModelNode, parallelism: Int = 1): Long = {
+  def expectedCycles(model: QuantizedModel, node: ModelNode, parallelism: Int): Long = {
     val inputInfo = nodeInputInfo(model, node)
     val outputInfo = nodeOutputInfo(model, node)
     node match {
@@ -171,7 +171,7 @@ object TestUtils {
     }
   }
 
-  def timeoutCycles(model: QuantizedModel, node: ModelNode, parallelism: Int = 1): Long = {
+  def timeoutCycles(model: QuantizedModel, node: ModelNode, parallelism: Int): Long = {
     val expected = expectedCycles(model, node, parallelism)
     if (expected == 0) {
       1L
@@ -181,11 +181,11 @@ object TestUtils {
     }
   }
 
-  def expectedModelCycles(model: QuantizedModel, operatorMacs: Int = 1): Long =
-    model.nodes.map(node => expectedCycles(model, node, operatorMacs)).sum
+  def expectedModelCycles(model: QuantizedModel, parallelism: Int): Long =
+    model.nodes.map(node => expectedCycles(model, node, parallelism)).sum
 
-  def timeoutModelCycles(model: QuantizedModel, operatorMacs: Int = 1): Long = {
-    val expected = expectedModelCycles(model, operatorMacs)
+  def timeoutModelCycles(model: QuantizedModel, parallelism: Int): Long = {
+    val expected = expectedModelCycles(model, parallelism)
     expected + math.max(expected / 2L, 100L)
   }
 

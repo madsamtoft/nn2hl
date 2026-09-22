@@ -7,7 +7,7 @@ import model._
 import topHelper.TensorUtils.tensor
 
 class NodeTop(model: QuantizedModel, node: ModelNode, inputShape: Seq[Int], inputWidth: Int,
-              outputShape: Seq[Int], outputWidth: Int, parallelism: Int = 1) extends Module {
+              outputShape: Seq[Int], outputWidth: Int, parallelism: Int) extends Module {
   val io = IO(new Bundle {
     val in = Flipped(Decoupled(tensor(inputShape, SInt(inputWidth.W))))
     val out = Decoupled(tensor(outputShape, SInt(outputWidth.W)))

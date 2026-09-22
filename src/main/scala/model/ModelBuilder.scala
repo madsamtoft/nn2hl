@@ -33,11 +33,11 @@ object ModelBuilder {
   // Build node
   // ==========================================================================
 
-  def build(model: QuantizedModel, node: ModelNode, input: HardwareTensor, operatorMacs: Int = 1): HardwareTensor =
+  def build(model: QuantizedModel, node: ModelNode, input: HardwareTensor, parallelism: Int): HardwareTensor =
     node match {
-      case node: ConvNode => buildConv(model, node, input, operatorMacs)
+      case node: ConvNode => buildConv(model, node, input, parallelism)
       case node: FlattenNode => buildFlatten(node, input)
-      case node: LinearNode => buildLinear(model, node, input, operatorMacs)
+      case node: LinearNode => buildLinear(model, node, input, parallelism)
       case node: ReLuNode => buildReLu(node, input)
       case node: RequantizeNode => buildRequantize(node, input)
       case node: ReshapeNode => buildReshape(node, input)

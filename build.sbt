@@ -6,7 +6,7 @@ Test / javaOptions ++= Seq(
 ) ++ Seq(
   sys.props.get("model").map(value => s"-Dmodel=$value"),
   sys.props.get("tests").map(value => s"-Dtests=$value"),
-  sys.props.get("operatorMacs").map(v => s"-DoperatorMacs=$v")
+  sys.props.get("parallelism").map(v => s"-Dparallelism=$v")
 ).flatten
 
 Compile / run / fork := true

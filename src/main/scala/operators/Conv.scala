@@ -11,7 +11,7 @@ import operators.operatorHelper.MACArray
  * Each MAC is reused across input channels and kernel positions.
  */
 class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSize: Int, stride: Int = 1,
-           padding: Int = 0, parallelism: Int = 1) extends Module {
+           padding: Int = 0, parallelism: Int) extends Module {
   require(inChannels > 0 && outChannels > 0)
   require(height > 0 && width > 0)
   require(kernelSize > 0)
