@@ -54,14 +54,18 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
             val expectedNodeCycles = expectedCycles(model, node, parallelism)
             val maxCycles = timeoutCycles(model, node, parallelism)
 
+            // Fixed-point requantization may differ from the software reference by one output integer due to rounding.
+            val tolerance = if (node.isInstanceOf[RequantizeNode]) BigInt(1) else BigInt(0)
+
             if (expectedNodeCycles == 0) {
               transferTensor(dut.clock, dut.io.in, dut.io.out, input, expected,
-                s"${node.name}: $inputPath -> $outputPath")
+                s"${node.name}: $inputPath -> $outputPath", tolerance = tolerance)
 
             } else {
               sendTensor(dut.clock, dut.io.in, input)
               val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles,
-                s"${node.name}: $inputPath -> $outputPath", stallFirstBeatCycles = 2)
+                s"${node.name}: $inputPath -> $outputPath", stallFirstBeatCycles = 2,
+                tolerance = tolerance)
 
               info(s"${node.name} produced output in $cycles cycles " + s"(expected $expectedNodeCycles)")
               dut.io.out.valid.expect(false.B)
