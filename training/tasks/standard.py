@@ -3,6 +3,9 @@ from torch import nn
 from . import Network
 
 def get_criterion(task):
+    if task == 'regression':
+        return nn.MSELoss()
+
     if task == "classification":
         return nn.CrossEntropyLoss()
 
@@ -15,6 +18,9 @@ def get_criterion(task):
 
 def prepare_batch(task, inputs, labels, device):
     inputs = inputs.to(device)
+
+    if task == 'regression':
+        return inputs, labels.to(device)
 
     if task == "classification":
         targets = labels.to(device)

@@ -35,6 +35,7 @@ def get_task(name: str) -> Task:
     from .gan import GANTask
 
     tasks = {
+        'regression': lambda: StandardTask('regression'),
         "classification": lambda: StandardTask("classification"),
         "denoising": lambda: StandardTask("denoising"),
         "gan": GANTask,

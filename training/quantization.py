@@ -39,7 +39,11 @@ def get_qat_qconfig():
     )
 
 def prepare_qat(model, example_input):
-    torch.backends.quantized.engine = "qnnpack"
+    # This pipeline exports fake-quantized ONNX, without converting to packed
+    # quantized CPU operators. Keep the QNNPACK graph configuration below even
+    # on PyTorch builds that do not ship the QNNPACK execution engine.
+    if 'qnnpack' in torch.backends.quantized.supported_engines:
+        torch.backends.quantized.engine = 'qnnpack'
 
     model.train()
 

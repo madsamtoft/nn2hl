@@ -1,9 +1,14 @@
 # Used Models
 
+The first shared-memory hardware example is defined in
+[Minimal convolution model specification](docs/minimal_conv_model.md), including
+commands to train and export the registered tiny_conv regression model.
+
 This guide covers the standard networks in [training/models/](training/models/):
 
 | CLI name | Class | Task | Output per image |
 | --- | --- | --- | --- |
+| `tiny_conv` | `TinyConv` | Synthetic regression (dataset: `tiny_conv`) | One 3x3 image from a 4x4 input |
 | `mlp` | `MLP` | Digit classification | 10 class logits |
 | `simple_mnist` | `SimpleMNIST` | Digit classification | 10 class logits |
 | `denoising_cnn` | `DenoisingCNN` | Image denoising | One 28×28 grayscale image |
@@ -12,7 +17,12 @@ MNIST is the dataset; Simple MNIST is the small convolutional classifier. The CN
 
 ## Training set and shared training procedure
 
-All three models use the `mnist` loader in [training/datasets.py](training/datasets.py). It downloads the MNIST training split into `data/` and applies `ToTensor()`. Each image becomes a float32 tensor of shape `[1, 28, 28]` with values in `[0, 1]`. There is no additional normalization or augmentation in the loader. Each sample is an `(image, digit_label)` pair.
+The three MNIST models use the `mnist` loader in [training/datasets.py](training/datasets.py). It downloads the MNIST training split into `data/` and applies `ToTensor()`. Each image becomes a float32 tensor of shape `[1, 28, 28]` with values in `[0, 1]`. There is no additional normalization or augmentation in the loader. Each sample is an `(image, digit_label)` pair.
+
+TinyConv instead uses the `tiny_conv` synthetic dataset: 256 signed 4x4
+images paired with 3x3 diagonal-window sums, trained with MSE. It requires no
+download. Use `--model tiny_conv --dataset tiny_conv --qat`; see the linked
+minimal-model document for the complete training/export commands.
 
 The loader also returns a zero-valued float32 `example_input` of shape `[1, 1, 28, 28]` for QAT preparation and ONNX export. Below, `N` denotes batch size; image tensors use `[batch, channels, height, width]`. Export uses the example's batch size of one and does not declare dynamic dimensions.
 

@@ -1,9 +1,11 @@
 from .mlp import MLP
+from .tiny_conv import TinyConv
 from .simple_mnist import SimpleMNIST
 from .denoising_cnn import DenoisingCNN
 from .gan import GAN, Generator, Discriminator
 
 MODELS = {
+    'tiny_conv': TinyConv,
     "gan": GAN,
     "mlp": MLP,
     "simple_mnist": SimpleMNIST,

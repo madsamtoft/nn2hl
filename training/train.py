@@ -63,6 +63,12 @@ def get_device(qat=False):
 def main():
     args = parse_args()
     model = get_model(args.model)
+    required_dataset = getattr(model, 'required_dataset', None)
+    if required_dataset is not None and args.dataset != required_dataset:
+        raise ValueError(
+            f'Model {args.model!r} requires --dataset {required_dataset}; '
+            'its training inputs and targets have model-specific shapes'
+        )
     task = get_task(getattr(model, "task", None))
     dataset, example_input = get_dataset(args.dataset, DATA_DIR)
     networks = task.networks(model, args.model, example_input)

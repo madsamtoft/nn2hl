@@ -324,7 +324,7 @@ class TopConvMACTest extends AnyFlatSpec with ChiselScalatestTester {
 
       assert(cycles < 120, "TopConvMAC did not finish")
       assert(resultIndex == expectedResults.length,
-        s"Expected \${expectedResults.length} outputs, got $resultIndex")
+        s"Expected ${expectedResults.length} outputs, got $resultIndex")
       dut.io.finish.expect(true.B)
       dut.io.busy.expect(false.B)
       dut.io.resultValid.expect(false.B)

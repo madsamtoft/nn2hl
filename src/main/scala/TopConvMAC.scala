@@ -25,7 +25,7 @@ import operators.operatorHelper.MAC
   * Padding contributes zero without issuing memory reads.
   * Accumulation and bias addition wrap at 32 bits.
   *
-  * MAC must support one accumulation per clock and synchronous clear.
+  * MAC must support one accumulation per clock and synchronous first-product load.
   * Requantize must be combinational.
   *
   * Results have no backpressure and are valid for one cycle.
@@ -203,13 +203,15 @@ class TopConvMAC(val layers: Seq[ConvLayerInfo]) extends Module {
   // Consume the preceding request's memory responses directly.
   val mac = Module(new MAC(dataWidth = 8, accWidth = 32))
 
-  mac.io.x_input := Mux(requestedInside, io.activation, 0.S(8.W))
-  mac.io.y_input := Mux(requestedInside, io.weight, 0.S(8.W))
-  mac.io.enable := state === sAccumulate && !reset.asBool
+  val macActive = state === sAccumulate && !reset.asBool
+  mac.io.xInput := Mux(macActive && requestedInside, io.activation, 0.S(8.W))
+  mac.io.yInput := Mux(macActive && requestedInside, io.weight, 0.S(8.W))
+  mac.io.enable := macActive
 
-  // Synchronous clear preserves the completed sum throughout sEmit.
-  // The accumulator clears on the edge leaving sEmit.
-  mac.io.clear := state === sIdle || state === sEmit
+  // The current MAC's first signal loads its product independently of enable.
+  // With zero operands outside sAccumulate, this implements synchronous clear
+  // on idle/emit edges and preserves the completed sum throughout sEmit.
+  mac.io.first := state === sIdle || state === sEmit
 
   // Add the shared bias once per output, with 32-bit wrapping.
   val biasedResult = Wire(SInt(32.W))
@@ -219,24 +221,27 @@ class TopConvMAC(val layers: Seq[ConvLayerInfo]) extends Module {
   val quantized = layers.map { layer =>
     val requant = Module(
       new operators.Requantize(
-        1,
-        32,
-        8,
-        layer.requantizationScale,
-        0
+        shape = Seq(1),
+        inputWidth = 32,
+        outputWidth = 8,
+        scale = layer.requantizationScale,
+        outputZeroPoint = 0
       )
     )
 
-    requant.io.in(0) := biasedResult
+    // Seq(1) is a one-dimensional tensor with one signed element.
+    val requantIn = requant.io.in.asInstanceOf[Vec[SInt]]
+    val requantOut = requant.io.out.asInstanceOf[Vec[SInt]]
+    requantIn(0) := biasedResult
 
     if (layer.relu) {
       Mux(
-        requant.io.out(0) < 0.S,
+        requantOut(0) < 0.S,
         0.S(8.W),
-        requant.io.out(0)
+        requantOut(0)
       )
     } else {
-      requant.io.out(0)
+      requantOut(0)
     }
   }
 
