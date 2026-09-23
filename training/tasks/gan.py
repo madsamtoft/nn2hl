@@ -8,7 +8,7 @@ def normalize_images(images):
     return images * 2 - 1
 
 
-def train_gan(networks, loader, device, epochs, learning_rate, output_dir, max_batches=None, qat=False):
+def train_gan(networks, loader, device, epochs, learning_rate, output_dir, max_batches=None):
     generator = networks["generator"].module.to(device)
     discriminator = networks["discriminator"].module.to(device)
     criterion = nn.BCELoss()
@@ -65,7 +65,7 @@ def train_gan(networks, loader, device, epochs, learning_rate, output_dir, max_b
         print(f"Epoch {epoch + 1}/{epochs}: generator={total_g / batches:.4f}, discriminator={total_d / batches:.4f}", flush=True)
         torch.save({
             "epoch": epoch + 1,
-            "qat": qat,
+            "qat": True,
             "generator": generator.state_dict(),
             "discriminator": discriminator.state_dict(),
             "optimizer_g": optimizer_g.state_dict(),
@@ -86,4 +86,4 @@ class GANTask:
 
     def train(self, networks, loader, settings):
         train_gan(networks, loader, settings.device, settings.epochs,
-                  settings.learning_rate, settings.output_dir, settings.max_batches, settings.qat)
+                  settings.learning_rate, settings.output_dir, settings.max_batches)

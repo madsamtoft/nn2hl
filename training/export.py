@@ -4,16 +4,20 @@ import os
 import torch
 from torch.ao.quantization import disable_observer
 
-def export_onnx(model, example_input, path, qat=False):
+
+def artifact_paths(output_dir, name):
+    return output_dir / f"{name}_qat.pt", output_dir / f"{name}_int8.onnx"
+
+
+def export_onnx(model, example_input, path):
     model = model.cpu()
     model.eval()
 
     example_input = example_input.cpu()
 
-    if qat:
-        # Freeze the quantization parameters determined during QAT.
-        # Fake quantization itself remains enabled.
-        model.apply(disable_observer)
+    # Freeze the quantization parameters determined during QAT.
+    # Fake quantization itself remains enabled in the exported QDQ graph.
+    model.apply(disable_observer)
 
     torch.onnx.export(
         model,
@@ -23,47 +27,36 @@ def export_onnx(model, example_input, path, qat=False):
         output_names=["output"],
         opset_version=17,
 
-        # torch.export/dynamo currently has problems tracing
-        # torch.ao FakeQuantize modules.
-        dynamo=not qat,
+        # torch.export/dynamo currently has problems tracing FakeQuantize modules.
+        dynamo=False,
 
         external_data=False,
     )
 
-def save_artifacts(model, example_input, output_dir, name, qat=False):
-    if qat:
-        weights_path = output_dir / f"{name}_qat.pt"
-        onnx_path = output_dir / f"{name}_int8.onnx"
-    else:
-        weights_path = output_dir / f"{name}.pt"
-        onnx_path = output_dir / f"{name}.onnx"
+def save_artifacts(model, example_input, output_dir, name):
+    weights_path, onnx_path = artifact_paths(output_dir, name)
 
     torch.save(
         model.state_dict(),
         weights_path,
     )
 
-    export_onnx(
-        model,
-        example_input,
-        onnx_path,
-        qat=qat,
-    )
+    export_onnx(model, example_input, onnx_path)
 
     print(f"Saved weights: {weights_path}")
     print(f"Saved ONNX:    {onnx_path}")
 
-
-
-def write_manifest(model_name, networks, output_dir, artifact_dir, qat=False):
+def write_manifest(model_name, networks, output_dir, artifact_dir):
     artifact_dir.mkdir(parents=True, exist_ok=True)
     path = artifact_dir / f"{model_name}_exports.json"
     exports = [
-        {"name": network.name,
-         "onnx": os.path.relpath((output_dir / (network.name + ("_int8" if qat else "") + ".onnx")).resolve(), path.parent.resolve())}
+        {
+            "name": network.name,
+            "onnx": os.path.relpath(artifact_paths(output_dir, network.name)[1].resolve(), path.parent.resolve()),
+        }
         for network in networks.values() if network.export
     ]
-    manifest = {"model": model_name, "qat": qat, "exports": exports}
+    manifest = {"model": model_name, "qat": True, "exports": exports}
     temporary = path.with_suffix(".json.tmp")
     temporary.write_text(json.dumps(manifest, indent=2) + "\n")
     temporary.replace(path)

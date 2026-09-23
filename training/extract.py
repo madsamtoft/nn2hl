@@ -14,9 +14,9 @@ from onnx import helper, numpy_helper
 
 ROOT = Path(__file__).resolve().parent.parent
 ARTIFACT_DIR = ROOT / "artifacts"
-TEST_MODEL_DIR = ROOT / "src" / "test" / "resources" / "models"
 
-def resolve_exports(model, artifact_dir=None, *, require_qat=True):
+
+def resolve_exports(model, artifact_dir=None):
     artifact_dir = ARTIFACT_DIR if artifact_dir is None else artifact_dir
     manifest_path = artifact_dir / f"{model}_exports.json"
     if not manifest_path.is_file():
@@ -25,13 +25,8 @@ def resolve_exports(model, artifact_dir=None, *, require_qat=True):
             "or use python -m training.extract with explicit ONNX paths."
         )
     manifest = json.loads(manifest_path.read_text())
-    if manifest.get("model") != model or not isinstance(manifest.get("qat"), bool) or not manifest.get("exports"):
+    if manifest.get("model") != model or manifest.get("qat") is not True or not manifest.get("exports"):
         raise ValueError(f"Invalid export manifest: {manifest_path}")
-    if require_qat and not manifest["qat"]:
-        raise ValueError(
-            f"Model '{model}' was trained without QAT. Rerun training with --qat "
-            "before extracting it, or pass a compatible quantized ONNX path explicitly."
-        )
     paths = []
     for entry in manifest["exports"]:
         path = (manifest_path.parent / entry["onnx"]).resolve()
@@ -54,43 +49,10 @@ def parse_args(argv=None):
         help="Paths to quantized ONNX files",
     )
 
-    parser.add_argument(
-        "--skip-test-resources",
-        action="store_true",
-        help="Do not copy the exported model, parameters, and operators into test resources",
-    )
-
     args = parser.parse_args(argv)
     if bool(args.model) == bool(args.paths):
         parser.error("Provide either --model NAME or one or more ONNX paths")
     return args
-
-def copy_test_resources(output_dir, description):
-    """Copy the model and its referenced parameters into a model-specific test folder."""
-    destination = TEST_MODEL_DIR / output_dir.name
-    filenames = {"model.json", "operators.txt"}
-    filenames.update(
-        parameter["file"]
-        for parameter in description["parameters"].values()
-    )
-    for node in description["nodes"]:
-        for key in ("weight", "bias"):
-            if node.get(key):
-                filenames.add(node[key]["file"])
-
-    # Check all references before updating any test resources.
-    for filename in filenames:
-        if Path(filename).is_absolute() or ".." in Path(filename).parts:
-            raise ValueError(f"Parameter path must be relative to the model: {filename}")
-        if not (output_dir / filename).is_file():
-            raise FileNotFoundError(f"Exported file not found: {output_dir / filename}")
-
-    for filename in sorted(filenames - {"model.json"}) + ["model.json"]:
-        target = destination / filename
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(output_dir / filename, target)
-
-    print(f"Copied {len(filenames)} model files to test resources: {destination}")
 
 def sanitize_name(name):
     """
@@ -976,32 +938,31 @@ def extract_model(onnx_path, output_dir):
 def validate_paths(paths):
     stems = [path.stem for path in paths]
     if len(set(stems)) != len(stems):
-        raise ValueError("ONNX input stems must be unique for output and test-resource directories")
+        raise ValueError("ONNX input stems must be unique for output directories")
     for path in paths:
         if not path.is_file():
             raise FileNotFoundError(f"ONNX model not found: {path}")
     return paths
 
 
-def extract_paths(paths, skip_test_resources=False):
+def extract_paths(paths):
     paths = validate_paths(paths)
     # Stage all models so an invalid second network cannot publish a partial pair.
     with tempfile.TemporaryDirectory(prefix="onnx-extract-") as temporary:
         exports = []
         for path in paths:
             staged = Path(temporary) / path.stem
-            description = extract_model(path, staged)
-            exports.append((path.with_suffix(""), staged, description))
-        for destination, staged, description in exports:
+            extract_model(path, staged)
+            exports.append((path.with_suffix(""), staged))
+        for destination, staged in exports:
             shutil.copytree(staged, destination, dirs_exist_ok=True)
             print(f"Exported model: {destination}")
-            if not skip_test_resources:
-                copy_test_resources(destination, description)
+
 
 def main():
     args = parse_args()
     paths = resolve_exports(args.model) if args.model else args.paths
-    extract_paths(paths, skip_test_resources=args.skip_test_resources)
+    extract_paths(paths)
 
 
 if __name__ == "__main__":

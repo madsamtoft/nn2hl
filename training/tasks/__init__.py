@@ -22,7 +22,6 @@ class RunSettings:
     learning_rate: float
     output_dir: Path
     max_batches: int | None = None
-    qat: bool = False
 
 
 class Task(Protocol):

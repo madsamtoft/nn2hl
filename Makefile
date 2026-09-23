@@ -74,8 +74,7 @@ train:
 		--dataset $(DATASET) \
 		--batch-size $(BATCH_SIZE) \
 		--epochs $(EPOCHS) \
-		--learning-rate $(LEARNING_RATE) \
-		--qat
+		--learning-rate $(LEARNING_RATE)
 
 extract:
 	$(PYTHON) -m training.extract \
@@ -97,9 +96,9 @@ compile-model:
 # Testing
 # ============================================================================
 
-test: test-operators
+test:
 ifeq ($(MODEL),all)
-	$(MAKE) test-all
+	$(MAKE) test-operators test-all
 else
 	$(MAKE) test-single MODEL=$(MODEL)
 endif

@@ -197,7 +197,7 @@ def inspect_model(model_path):
 def main():
     args = parse_args()
     paths = (
-        resolve_exports(args.model, ARTIFACT_DIR, require_qat=False)
+        resolve_exports(args.model, ARTIFACT_DIR)
         if args.model else [ARTIFACT_DIR / f"{args.artifact}.onnx"]
     )
     for path in paths:
