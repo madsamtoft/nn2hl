@@ -1,32 +1,26 @@
 package operators
 
 import chisel3._
-import topHelper.DataTypes._
-import topHelper.TensorUtils._
+import chisel3.util._
 
-/** Applies ReLU element-wise to a tensor of arbitrary shape.
- *
- * The tensor is represented as a flattened Vec while `shape`
- * describes its logical dimensions.
- */
-class ReLu(shape: Seq[Int]) extends Module {
-  require(shape.nonEmpty, "ReLU shape must not be empty")
-  require(shape.forall(_ > 0), "ReLU dimensions must be positive")
+import operators.operatorHelper.StreamTypes._
+
+/** Applies ReLU independently to every valid stream lane. */
+class ReLu(parallelism: Int, dataWidth: Int) extends Module {
+  require(parallelism > 0)
+  require(dataWidth > 0)
 
   val io = IO(new Bundle {
-    val in  = Input(tensor(shape, SInt(accumulatorBitWidth.W)))
-    val out = Output(tensor(shape, SInt(accumulatorBitWidth.W)))
+    val in = Flipped(Decoupled(new TensorBeat(parallelism, dataWidth)))
+    val out = Decoupled(new TensorBeat(parallelism, dataWidth))
   })
 
-  private def applyReLU(in: Data, out: Data): Unit =
-    (in, out) match {
-      case (inValue: SInt, outValue: SInt) =>
-        outValue := Mux(inValue < 0.S, 0.S(accumulatorBitWidth.W), inValue)
-      case (inVec: Vec[_], outVec: Vec[_]) =>
-        inVec.getElements.zip(outVec.getElements).foreach { case (inElement, outElement) => applyReLU(inElement, outElement) }
-      case _ =>
-        throw new IllegalArgumentException("Unsupported ReLU tensor structure")
-    }
+  io.in.ready := io.out.ready
+  io.out.valid := io.in.valid
+  io.out.bits.laneValid := io.in.bits.laneValid
+  io.out.bits.last := io.in.bits.last
 
-  applyReLU(io.in, io.out)
+  for (lane <- 0 until parallelism) {
+    io.out.bits.data(lane) := Mux(io.in.bits.data(lane) < 0.S, 0.S(dataWidth.W), io.in.bits.data(lane))
+  }
 }

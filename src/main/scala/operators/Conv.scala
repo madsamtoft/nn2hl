@@ -5,13 +5,15 @@ import chisel3.util._
 import chisel3.util.experimental.loadMemoryFromFileInline
 import firrtl.annotations.MemoryLoadFileType
 
-import topHelper.DataTypes._
 import operators.operatorHelper.MACArray
+import operators.operatorHelper.StreamTypes._
+import topHelper.DataTypes._
 
 /** Sequential 2D cross-correlation using a configurable MAC array.
  *
- * Up to parallelism output elements are computed in parallel.
- * Each MAC is reused across input channels and kernel positions.
+ * The input tensor is received as row-major TensorBeat values and stored because
+ * convolution requires non-sequential access. Results are emitted immediately
+ * in groups of parallelism instead of being collected into a complete tensor.
  */
 class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSize: Int, stride: Int,
            padding: Int, parallelism: Int, weightFile: String, biasFile: String) extends Module {
@@ -23,56 +25,59 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
   require(height + 2 * padding >= kernelSize)
   require(width + 2 * padding >= kernelSize)
   require(parallelism > 0)
-
   require(activationBitWidth == weightBitWidth, "MAC currently requires equal activation and weight widths")
 
   val outputHeight = (height + 2 * padding - kernelSize) / stride + 1
   val outputWidth = (width + 2 * padding - kernelSize) / stride + 1
 
-  val outputPlaneSize = outputHeight * outputWidth
-  val totalOutputs = outChannels * outputHeight * outputWidth
+  private val totalInputs = inChannels * height * width
+  private val outputPlaneSize = outputHeight * outputWidth
+  private val totalOutputs = outChannels * outputPlaneSize
 
   private def counterWidth(size: Int): Int = math.max(1, log2Ceil(size))
 
   val io = IO(new Bundle {
-    val in = Flipped(Decoupled(Vec(inChannels, Vec(height, Vec(width, SInt(activationBitWidth.W))))))
-    val out = Decoupled(Vec(outChannels, Vec(outputHeight, Vec(outputWidth, SInt(accumulatorBitWidth.W)))))
+    val in = Flipped(Decoupled(new TensorBeat(parallelism, activationBitWidth)))
+    val out = Decoupled(new TensorBeat(parallelism, accumulatorBitWidth))
   })
 
-  // --------------------------------------------------------------------------
-  // State
-  // --------------------------------------------------------------------------
+  val loadInput :: readParameters :: accumulate :: waitMacResult :: Nil = Enum(4)
+  val state = RegInit(loadInput)
 
-  val idle :: readParameters :: accumulate :: waitMacResult :: waitOutput :: Nil = Enum(5)
-  val state = RegInit(idle)
-
-  // --------------------------------------------------------------------------
-  // Counters
-  // --------------------------------------------------------------------------
-
+  val inputIndex = RegInit(0.U(counterWidth(totalInputs).W))
   val outputIndex = RegInit(0.U(counterWidth(totalOutputs).W))
   val inChannel = RegInit(0.U(counterWidth(inChannels).W))
   val kernelY = RegInit(0.U(counterWidth(kernelSize).W))
   val kernelX = RegInit(0.U(counterWidth(kernelSize).W))
 
-  // --------------------------------------------------------------------------
-  // Input / output storage
-  // --------------------------------------------------------------------------
+  val inputReg = RegInit(VecInit(Seq.fill(totalInputs)(0.S(activationBitWidth.W))))
 
-  val inputReg = RegInit(0.U.asTypeOf(io.in.bits))
-  val outputs = RegInit(0.U.asTypeOf(io.out.bits))
+  io.in.ready := state === loadInput
+
+  val finalInputBeat = inputIndex +& parallelism.U >= totalInputs.U
 
   when(io.in.fire) {
-    inputReg := io.in.bits
+    assert(io.in.bits.last === finalInputBeat, "TensorBeat.last does not match the Conv input shape")
+    for (lane <- 0 until parallelism) {
+      val flatIndex = inputIndex +& lane.U
+      val validLane = flatIndex < totalInputs.U
+      assert(io.in.bits.laneValid(lane) === validLane, "TensorBeat.laneValid does not match the Conv input shape")
+      when(validLane) {
+        inputReg(flatIndex) := io.in.bits.data(lane)
+      }
+    }
+
+    when(finalInputBeat) {
+      inputIndex := 0.U
+      outputIndex := 0.U
+      inChannel := 0.U
+      kernelY := 0.U
+      kernelX := 0.U
+      state := readParameters
+    }.otherwise {
+      inputIndex := inputIndex + parallelism.U
+    }
   }
-
-  io.out.bits := outputs
-  io.in.ready := state === idle
-  io.out.valid := state === waitOutput
-
-  // --------------------------------------------------------------------------
-  // Parameter memories
-  // --------------------------------------------------------------------------
 
   val weightMem = SyncReadMem(outChannels * inChannels * kernelSize * kernelSize, UInt(weightBitWidth.W))
   val biasMem = SyncReadMem(outChannels, UInt(biasBitWidth.W))
@@ -82,7 +87,7 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
 
   val weightRead = Wire(Vec(parallelism, SInt(weightBitWidth.W)))
   val biasRead = Wire(Vec(parallelism, SInt(biasBitWidth.W)))
-  val biasReg = Reg(Vec(parallelism, SInt(biasBitWidth.W)))
+  val biasReg = RegInit(VecInit(Seq.fill(parallelism)(0.S(biasBitWidth.W))))
   val firstBeat = inChannel === 0.U && kernelY === 0.U && kernelX === 0.U
   val lastBeat = inChannel === (inChannels - 1).U && kernelY === (kernelSize - 1).U && kernelX === (kernelSize - 1).U
 
@@ -103,68 +108,46 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
     }
   }
 
-  // --------------------------------------------------------------------------
-  // MAC array
-  // --------------------------------------------------------------------------
-
   val macArray = Module(new MACArray(parallelism, activationBitWidth, accumulatorBitWidth))
   macArray.io.in.valid := state === accumulate
-  macArray.io.out.ready := state === waitMacResult
+  macArray.io.out.ready := state === waitMacResult && io.out.ready
   macArray.io.in.bits.first := firstBeat
   macArray.io.in.bits.last := lastBeat
 
   for (lane <- 0 until parallelism) {
-    val flatIndex = outputIndex +& lane.U
-    val validLane = flatIndex < totalOutputs.U
-    val safeFlatIndex = Mux(validLane, flatIndex, 0.U)
+    val flatOutputIndex = outputIndex +& lane.U
+    val validLane = flatOutputIndex < totalOutputs.U
+    val safeFlatIndex = Mux(validLane, flatOutputIndex, 0.U)
     val outChannel = safeFlatIndex / outputPlaneSize.U
     val remainder = safeFlatIndex % outputPlaneSize.U
     val outY = remainder / outputWidth.U
     val outX = remainder % outputWidth.U
 
-    // ------------------------------------------------------------------------
-    // Weight
-    // ------------------------------------------------------------------------
-
     macArray.io.in.bits.laneValid(lane) := validLane
     macArray.io.in.bits.y(lane) := Mux(validLane, weightRead(lane), 0.S)
-
-    // ------------------------------------------------------------------------
-    // Input coordinate
-    // ------------------------------------------------------------------------
-
     macArray.io.in.bits.x(lane) := 0.S
 
-    val paddedY = (outY * stride.U) +& kernelY
-    val paddedX = (outX * stride.U) +& kernelX
+    val paddedY = outY * stride.U +& kernelY
+    val paddedX = outX * stride.U +& kernelX
     val inside = validLane && paddedY >= padding.U && paddedY < (height + padding).U && paddedX >= padding.U && paddedX < (width + padding).U
     val inputY = paddedY - padding.U
     val inputX = paddedX - padding.U
     val safeY = Mux(inside, inputY, 0.U)
     val safeX = Mux(inside, inputX, 0.U)
+    val flatInputIndex = (inChannel * height.U + safeY) * width.U + safeX
 
     when(inside) {
-      macArray.io.in.bits.x(lane) :=
-        inputReg(inChannel)(safeY)(safeX)
+      macArray.io.in.bits.x(lane) := inputReg(flatInputIndex)
     }
+
+    io.out.bits.data(lane) := macArray.io.out.bits.data(lane) + biasReg(lane).pad(accumulatorBitWidth)
+    io.out.bits.laneValid(lane) := macArray.io.out.bits.laneValid(lane)
   }
 
-  // --------------------------------------------------------------------------
-  // Controller
-  // --------------------------------------------------------------------------
+  io.out.valid := state === waitMacResult && macArray.io.out.valid
+  io.out.bits.last := outputIndex +& parallelism.U >= totalOutputs.U
 
   switch(state) {
-    is(idle) {
-      when(io.in.fire) {
-        outputIndex := 0.U
-        inChannel := 0.U
-        kernelY := 0.U
-        kernelX := 0.U
-        state := readParameters
-      }
-    }
-
-    // Request weights/biases from SyncReadMem
     is(readParameters) {
       state := accumulate
     }
@@ -194,23 +177,11 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
     }
 
     is(waitMacResult) {
-      when(macArray.io.out.fire) {
-        for (lane <- 0 until parallelism) {
-          val flatIndex = outputIndex +& lane.U
-          val validLane = flatIndex < totalOutputs.U
-          val safeFlatIndex = Mux(validLane, flatIndex, 0.U)
-          val outChannel = safeFlatIndex / outputPlaneSize.U
-          val remainder = safeFlatIndex % outputPlaneSize.U
-          val outY = remainder / outputWidth.U
-          val outX = remainder % outputWidth.U
-          when(macArray.io.out.bits.laneValid(lane)) {
-            outputs(outChannel)(outY)(outX) := macArray.io.out.bits.data(lane) + biasReg(lane).pad(accumulatorBitWidth)
-          }
-        }
-
+      when(io.out.fire) {
         val nextOutputIndex = outputIndex +& parallelism.U
+
         when(nextOutputIndex >= totalOutputs.U) {
-          state := waitOutput
+          state := loadInput
         }.otherwise {
           outputIndex := nextOutputIndex
           inChannel := 0.U
@@ -218,12 +189,6 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
           kernelX := 0.U
           state := readParameters
         }
-      }
-    }
-
-    is(waitOutput) {
-      when(io.out.fire) {
-        state := idle
       }
     }
   }

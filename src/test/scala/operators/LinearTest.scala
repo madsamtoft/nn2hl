@@ -2,10 +2,11 @@ package operators
 
 import chisel3._
 import chiseltest._
-import chiseltest.simulator.VerilatorBackendAnnotation
+
 import org.scalatest.flatspec.AnyFlatSpec
 
-import java.nio.file.Files
+import java.nio.file.{Files}
+
 import topHelper.DataTypes._
 import testHelper.TestUtils._
 import testHelper.RandomTestUtils._
@@ -28,7 +29,6 @@ class LinearTest extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   for (((inputs, outputs, parallelism), index) <- configurations.zipWithIndex) {
-
     it should s"compute $inputs inputs and $outputs outputs with parallelism=$parallelism - test $index" in {
 
       // ------------------------------------------------------------
@@ -56,76 +56,27 @@ class LinearTest extends AnyFlatSpec with ChiselScalatestTester {
         dut.clock.step()
 
         for (_ <- 0 until repetitions) {
-          // Random input
-
           val values = Seq.fill(inputs)(randomSigned(activationBitWidth))
-
-          for (i <- 0 until inputs) {
-            dut.io.in.bits(i).poke(values(i).S)
+          val expected = for (o <- 0 until outputs) yield {
+            val sum = biases(o) + values.zip(weights(o)).map { case (value, weight) => value * weight }.sum
+            wrapSigned(sum, accumulatorBitWidth)
           }
 
-          // Input handshake
-          dut.io.in.ready.expect(true.B)
-          dut.io.in.valid.poke(true.B)
-          dut.clock.step()
-          dut.io.in.valid.poke(false.B)
+          sendTensor(dut.clock, dut.io.in, values)
 
-          // ------------------------------------------------------------
-          // Wait for output
-          // ------------------------------------------------------------
+          val outputBeats = tensorBeatCount(outputs, parallelism)
+          val maxCycles = outputBeats.toLong * (2L * inputs + 4L) + 100L
+          val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles,
+            s"Linear with $inputs inputs, $outputs outputs and parallelism $parallelism", stallFirstBeatCycles = 2)
 
-          val outputBatches =
-            (outputs + parallelism - 1) / parallelism
-
-          val maxCycles =
-            outputBatches * (2 * inputs + 10) + 100
-
-          var cycles = 0
-
-          while (
-            !dut.io.out.valid.peek().litToBoolean &&
-              cycles < maxCycles
-          ) {
-            dut.clock.step()
-            cycles += 1
-          }
-
-          assert(
-            dut.io.out.valid.peek().litToBoolean,
-            s"Linear did not produce output within $maxCycles cycles"
-          )
-
-          // ------------------------------------------------------------
-          // Check output
-          // ------------------------------------------------------------
-
-          for (o <- 0 until outputs) {
-
-            val sum = biases(o) + values.zip(weights(o)).map {
-                case (value, weight) => value * weight}.sum
-
-            val expected =
-              wrapSigned(sum, accumulatorBitWidth)
-
-            dut.io.out.bits(o).expect(expected.S)
-          }
-
-          // ------------------------------------------------------------
-          // Output handshake
-          // ------------------------------------------------------------
-
-          dut.io.out.valid.expect(true.B)
-
-          dut.io.out.ready.poke(true.B)
-          dut.clock.step()
-          dut.io.out.ready.poke(false.B)
+          info(s"Linear produced $outputBeats output beats in $cycles cycles")
 
           dut.io.out.valid.expect(false.B)
           dut.io.in.ready.expect(true.B)
         }
       }
 
-      // Optional cleanup
+      // File cleanup
       Files.deleteIfExists(weightFile)
       Files.deleteIfExists(biasFile)
     }

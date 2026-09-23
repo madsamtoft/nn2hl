@@ -32,7 +32,7 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
 
       try {
         test(new NodeTop(model, node, inputInfo.shape, inputInfo.bits, outputInfo.shape,
-                         outputInfo.bits, parallelism)
+          outputInfo.bits, parallelism)
         ).withAnnotations(Seq(
           VerilatorBackendAnnotation,
           VerilatorFlags(Seq("--output-split", "20000", "--output-split-cfuncs", "20000")
@@ -54,76 +54,16 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
             val expectedNodeCycles = expectedCycles(model, node, parallelism)
             val maxCycles = timeoutCycles(model, node, parallelism)
 
-            // Drive input
-            pokeElements(dut.io.in.bits, input)
-
             if (expectedNodeCycles == 0) {
-
-              // ============================================================
-              // Combinational node
-              // ============================================================
-
-              // Ready must propagate backwards through the operator
-              dut.io.out.ready.poke(true.B)
-              dut.io.in.ready.expect(true.B)
-              dut.io.in.valid.poke(true.B)
-
-              // Combinational valid/data should be available immediately
-              dut.io.out.valid.expect(true.B)
-
-              expectElements(dut.io.out.bits, expected, s"$inputPath -> $outputPath")
-
-              // Complete the transfer
-              dut.clock.step()
-
-              dut.io.in.valid.poke(false.B)
-              dut.io.out.ready.poke(false.B)
+              transferTensor(dut.clock, dut.io.in, dut.io.out, input, expected,
+                s"${node.name}: $inputPath -> $outputPath")
 
             } else {
-
-              // ============================================================
-              // Sequential node, e.g. Conv
-              // ============================================================
-
-              // Do not consume output until after checking it
-              dut.io.out.ready.poke(false.B)
-
-              // Node should initially accept an input
-              dut.io.in.ready.expect(true.B)
-
-              // Input transaction
-              dut.io.in.valid.poke(true.B)
-              dut.clock.step()
-              dut.io.in.valid.poke(false.B)
-
-              var cycles = 1L
-
-              // Wait for output valid
-              while (!dut.io.out.valid.peek().litToBoolean && cycles < maxCycles) {
-                dut.clock.step()
-                cycles += 1
-              }
-
-              withClue(s"${node.name} did not produce output " + s"within $maxCycles cycles") {
-                dut.io.out.valid.peek().litToBoolean shouldBe true
-              }
+              sendTensor(dut.clock, dut.io.in, input)
+              val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles,
+                s"${node.name}: $inputPath -> $outputPath", stallFirstBeatCycles = 2)
 
               info(s"${node.name} produced output in $cycles cycles " + s"(expected $expectedNodeCycles)")
-
-              // Check result while producer is holding valid
-              expectElements(dut.io.out.bits, expected, s"$inputPath -> $outputPath")
-
-              dut.io.out.valid.expect(true.B)
-
-              // ------------------------------------------------------------
-              // Consume output
-              // ------------------------------------------------------------
-
-              dut.io.out.ready.poke(true.B)
-              dut.clock.step()
-              dut.io.out.ready.poke(false.B)
-
-              // Sequential node should have returned to idle
               dut.io.out.valid.expect(false.B)
               dut.io.in.ready.expect(true.B)
             }

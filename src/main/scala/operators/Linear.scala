@@ -5,32 +5,11 @@ import chisel3.util._
 import chisel3.util.experimental.loadMemoryFromFileInline
 import firrtl.annotations.MemoryLoadFileType
 
-import topHelper.DataTypes._
 import operators.operatorHelper.MACArray
-/** Computes a signed fully connected (linear) layer.
- *
- * Input:
- *   in:      [input feature]
- *   weights: [output feature][input feature]
- *   bias:    [output feature]
- *
- * Output:
- *   out:     [output feature]
- *
- * Each output is computed as:
- *
- *   out[o] = bias[o] + sum(in[i] * weights[o][i])
- *
- * Inputs and weights use the globally defined activation and weight bit widths.
- * Products are accumulated with the globally defined accumulator bit width,
- * and biases use the globally defined bias bit width.
- *
- * The output remains in the accumulator domain. Activation and requantization
- * are handled separately.
- *
- * This implementation is fully combinational and does not attempt to
- * optimize multiplier usage, hardware area, or throughput.
- */
+import operators.operatorHelper.StreamTypes._
+import topHelper.DataTypes._
+
+/** Sequential fully connected layer with streamed tensor input and output. */
 class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: String, biasFile: String) extends Module {
   require(inFeatures > 0)
   require(outFeatures > 0)
@@ -39,42 +18,43 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
   private def counterWidth(size: Int): Int = math.max(1, log2Ceil(size))
 
   val io = IO(new Bundle {
-    val in = Flipped(Decoupled(Vec(inFeatures, SInt(activationBitWidth.W))))
-    val out = Decoupled(Vec(outFeatures, SInt(accumulatorBitWidth.W)))
+    val in = Flipped(Decoupled(new TensorBeat(parallelism, activationBitWidth)))
+    val out = Decoupled(new TensorBeat(parallelism, accumulatorBitWidth))
   })
 
-  // --------------------------------------------------------------------------
-  // State
-  // --------------------------------------------------------------------------
+  val loadInput :: readParameters :: accumulate :: waitMacResult :: Nil = Enum(4)
+  val state = RegInit(loadInput)
 
-  val idle :: readParameters :: accumulate :: waitMacResult :: waitOutput :: Nil = Enum(5)
-  val state = RegInit(idle)
-
-  // --------------------------------------------------------------------------
-  // Counters
-  // --------------------------------------------------------------------------
-
+  val inputIndex = RegInit(0.U(counterWidth(inFeatures).W))
   val outputIndex = RegInit(0.U(counterWidth(outFeatures).W))
   val inFeature = RegInit(0.U(counterWidth(inFeatures).W))
+  val inputReg = RegInit(VecInit(Seq.fill(inFeatures)(0.S(activationBitWidth.W))))
 
-  // --------------------------------------------------------------------------
-  // Input / output storage
-  // --------------------------------------------------------------------------
+  io.in.ready := state === loadInput
 
-  val inputReg = RegInit(0.U.asTypeOf(io.in.bits))
-  val outputs = RegInit(0.U.asTypeOf(io.out.bits))
+  val finalInputBeat = inputIndex +& parallelism.U >= inFeatures.U
 
   when(io.in.fire) {
-    inputReg := io.in.bits
+    assert(io.in.bits.last === finalInputBeat, "TensorBeat.last does not match the Linear input shape")
+
+    for (lane <- 0 until parallelism) {
+      val featureIndex = inputIndex +& lane.U
+      val validLane = featureIndex < inFeatures.U
+      assert(io.in.bits.laneValid(lane) === validLane, "TensorBeat.laneValid does not match the Linear input shape")
+      when(validLane) {
+        inputReg(featureIndex) := io.in.bits.data(lane)
+      }
+    }
+
+    when(finalInputBeat) {
+      inputIndex := 0.U
+      outputIndex := 0.U
+      inFeature := 0.U
+      state := readParameters
+    }.otherwise {
+      inputIndex := inputIndex + parallelism.U
+    }
   }
-
-  io.out.bits := outputs
-  io.in.ready := state === idle
-  io.out.valid := state === waitOutput
-
-  // --------------------------------------------------------------------------
-  // Weight and bias memory
-  // --------------------------------------------------------------------------
 
   val weightMem = SyncReadMem(outFeatures * inFeatures, UInt(weightBitWidth.W))
   val biasMem = SyncReadMem(outFeatures, UInt(biasBitWidth.W))
@@ -84,40 +64,28 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
 
   val weightRead = Wire(Vec(parallelism, SInt(weightBitWidth.W)))
   val biasRead = Wire(Vec(parallelism, SInt(biasBitWidth.W)))
-
-  val biasReg = Reg(Vec(parallelism, SInt(biasBitWidth.W)))
+  val biasReg = RegInit(VecInit(Seq.fill(parallelism)(0.S(biasBitWidth.W))))
 
   for (lane <- 0 until parallelism) {
     val outIndex = outputIndex +& lane.U
     val validLane = outIndex < outFeatures.U
     val safeOutIndex = Mux(validLane, outIndex, 0.U)
-
     val weightAddress = safeOutIndex * inFeatures.U + inFeature
-
     weightRead(lane) := weightMem.read(weightAddress, state === readParameters && validLane).asSInt
     biasRead(lane) := biasMem.read(safeOutIndex, state === readParameters && inFeature === 0.U && validLane).asSInt
   }
 
-  // Store biases when reading the first feature of an output group
   when(state === accumulate && inFeature === 0.U) {
     for (lane <- 0 until parallelism) {
       biasReg(lane) := biasRead(lane)
     }
   }
 
-  // --------------------------------------------------------------------------
-  // MAC array
-  // --------------------------------------------------------------------------
-
   val macArray = Module(new MACArray(parallelism, activationBitWidth, accumulatorBitWidth))
   macArray.io.in.valid := state === accumulate
-  macArray.io.out.ready := state === waitMacResult
-
-  val firstBeat = inFeature === 0.U
-  val lastBeat = inFeature === (inFeatures - 1).U
-
-  macArray.io.in.bits.first := firstBeat
-  macArray.io.in.bits.last := lastBeat
+  macArray.io.out.ready := state === waitMacResult && io.out.ready
+  macArray.io.in.bits.first := inFeature === 0.U
+  macArray.io.in.bits.last := inFeature === (inFeatures - 1).U
 
   for (lane <- 0 until parallelism) {
     val outIndex = outputIndex +& lane.U
@@ -126,23 +94,14 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
     macArray.io.in.bits.laneValid(lane) := validLane
     macArray.io.in.bits.x(lane) := inputReg(inFeature)
     macArray.io.in.bits.y(lane) := Mux(validLane, weightRead(lane), 0.S)
+    io.out.bits.data(lane) := macArray.io.out.bits.data(lane) + biasReg(lane).pad(accumulatorBitWidth)
+    io.out.bits.laneValid(lane) := macArray.io.out.bits.laneValid(lane)
   }
 
-  // --------------------------------------------------------------------------
-  // Controller
-  // --------------------------------------------------------------------------
+  io.out.valid := state === waitMacResult && macArray.io.out.valid
+  io.out.bits.last := outputIndex +& parallelism.U >= outFeatures.U
 
   switch(state) {
-    is(idle) {
-      when(io.in.fire) {
-        outputIndex := 0.U
-        inFeature := 0.U
-        state := readParameters
-      }
-    }
-
-    // Supply addresses to SyncReadMem.
-    // Data is available during the following cycle.
     is(readParameters) {
       state := accumulate
     }
@@ -160,34 +119,16 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
     }
 
     is(waitMacResult) {
-      when(macArray.io.out.fire) {
-        for (lane <- 0 until parallelism) {
-          val outIndex = outputIndex +& lane.U
-          val validLane = outIndex < outFeatures.U
-          val safeOutIndex = Mux(validLane, outIndex, 0.U)
-
-          when(macArray.io.out.bits.laneValid(lane)) {
-            outputs(safeOutIndex) :=
-              macArray.io.out.bits.data(lane) +
-                biasReg(lane).pad(accumulatorBitWidth)
-          }
-        }
-
+      when(io.out.fire) {
         val nextOutputIndex = outputIndex +& parallelism.U
 
         when(nextOutputIndex >= outFeatures.U) {
-          state := waitOutput
+          state := loadInput
         }.otherwise {
           outputIndex := nextOutputIndex
           inFeature := 0.U
           state := readParameters
         }
-      }
-    }
-
-    is(waitOutput) {
-      when(io.out.fire) {
-        state := idle
       }
     }
   }

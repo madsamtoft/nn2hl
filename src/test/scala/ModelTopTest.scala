@@ -74,34 +74,13 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
         dut.clock.step()
 
         for ((inputPath, outputPath, input, expected) <- vectors) {
-          pokeElements(dut.io.in.bits, input)
-
-          dut.io.in.ready.expect(true.B)
-          dut.io.in.valid.poke(true.B)
-          dut.clock.step()
-          dut.io.in.valid.poke(false.B)
-
-          var cycles = 1L
           val maxCycles = timeoutModelCycles(model, parallelism)
+          val clue = s"Model $modelName, $inputPath -> $outputPath"
 
-          while (!dut.io.out.valid.peek().litToBoolean && cycles < maxCycles) {
-            dut.clock.step()
-            cycles += 1
-          }
+          sendTensor(dut.clock, dut.io.in, input)
+          val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles, clue, stallFirstBeatCycles = 2)
 
-          withClue(s"Model did not produce output within $maxCycles cycles") {
-            dut.io.out.valid.peek().litToBoolean shouldBe true
-          }
-
-          expectElements(dut.io.out.bits, expected, s"Model $modelName, $inputPath -> $outputPath")
-
-          // Consume Result
-          dut.io.out.valid.expect(true.B)
-
-          dut.io.out.ready.poke(true.B)
-          dut.clock.step()
-
-          dut.io.out.ready.poke(false.B)
+          info(s"Model produced ${tensorBeatCount(expected.length, parallelism)} output beats in $cycles cycles")
 
           dut.io.out.valid.expect(false.B)
           dut.io.in.ready.expect(true.B)

@@ -2,10 +2,11 @@ package operators
 
 import chisel3._
 import chiseltest._
-import chiseltest.simulator.VerilatorBackendAnnotation
+
 import org.scalatest.flatspec.AnyFlatSpec
 
 import java.nio.file.Files
+
 import topHelper.DataTypes._
 import testHelper.TestUtils._
 import testHelper.RandomTestUtils._
@@ -26,17 +27,17 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
   )
 
   val configurations = fixedConfigurations ++ Seq.tabulate(randomConfigurations) { _ =>
-      val channels = randomInt(1, 3)
-      val outputs = randomInt(1, 3)
-      val height = randomInt(1, 6)
-      val width = randomInt(1, 6)
-      val kernel = randomInt(1, math.min(height, width))
-      val stride = randomInt(1, kernel)
-      val padding = randomInt(0, kernel / 2)
-      val parallelism = randomInt(1, 16)
+    val channels = randomInt(1, 3)
+    val outputs = randomInt(1, 3)
+    val height = randomInt(1, 6)
+    val width = randomInt(1, 6)
+    val kernel = randomInt(1, math.min(height, width))
+    val stride = randomInt(1, kernel)
+    val padding = randomInt(0, kernel / 2)
+    val parallelism = randomInt(1, 16)
 
-      ( channels, outputs, height, width, kernel, stride, padding, parallelism)
-    }
+    ( channels, outputs, height, width, kernel, stride, padding, parallelism)
+  }
 
   for (((channels, outputs, height, width, kernel, stride, padding, parallelism), index) <- configurations.zipWithIndex) {
     it should s"match reference for ${channels}x${height}x$width, " + s"$outputs outputs, kernel $kernel, stride $stride, " + s"padding $padding, parallelism=$parallelism - test $index" in {
@@ -53,7 +54,6 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
         val outW = (width + 2 * padding - kernel) / stride + 1
 
         dut.clock.setTimeout(0)
-
         dut.io.in.valid.poke(false.B)
         dut.io.out.ready.poke(false.B)
         dut.clock.step()
@@ -64,8 +64,7 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
           )
 
           val flatInput = values.flatten.flatten
-          val inputBeats =
-            (flatInput.length + parallelism - 1) / parallelism
+          val inputBeats = (flatInput.length + parallelism - 1) / parallelism
 
           // --------------------------------------------------------------------------
           // Send input tensor as TensorBeat packets
@@ -79,9 +78,7 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
             for (lane <- 0 until parallelism) {
               val flatIndex = beat * parallelism + lane
               val validLane = flatIndex < flatInput.length
-
               dut.io.in.bits.laneValid(lane).poke(validLane.B)
-
               if (validLane) {
                 dut.io.in.bits.data(lane).poke(flatInput(flatIndex).S)
               } else {
@@ -91,9 +88,7 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
 
             dut.io.in.bits.last.poke((beat == inputBeats - 1).B)
             dut.io.in.valid.poke(true.B)
-
             dut.clock.step()
-
             dut.io.in.valid.poke(false.B)
           }
 
@@ -101,71 +96,38 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
           // Software reference in the same flattened output order
           // --------------------------------------------------------------------------
 
-          val outH =
-            (height + 2 * padding - kernel) / stride + 1
+          val outH = (height + 2 * padding - kernel) / stride + 1
+          val outW = (width + 2 * padding - kernel) / stride + 1
 
-          val outW =
-            (width + 2 * padding - kernel) / stride + 1
-
-          val expectedOutput = for {
-            o <- 0 until outputs
-            y <- 0 until outH
-            x <- 0 until outW
-          } yield {
+          val expectedOutput = for { o <- 0 until outputs; y <- 0 until outH; x <- 0 until outW } yield {
             var expected = biases(o)
-
-            for {
-              c <- 0 until channels
-              ky <- 0 until kernel
-              kx <- 0 until kernel
-            } {
+            for { c <- 0 until channels; ky <- 0 until kernel; kx <- 0 until kernel } {
               val iy = y * stride + ky - padding
               val ix = x * stride + kx - padding
-
-              if (
-                iy >= 0 &&
-                  iy < height &&
-                  ix >= 0 &&
-                  ix < width
-              ) {
-                expected +=
-                  values(c)(iy)(ix) *
-                    weights(o)(c)(ky)(kx)
+              if (iy >= 0 && iy < height && ix >= 0 && ix < width) {
+                expected += values(c)(iy)(ix) * weights(o)(c)(ky)(kx)
               }
             }
-
             wrapSigned(expected, accumulatorBitWidth)
           }
 
           val totalOutputs = expectedOutput.length
-          val outputBeats =
-            (totalOutputs + parallelism - 1) / parallelism
-
-          val macCycles =
-            channels.toLong * kernel.toLong * kernel.toLong
-
-          val maxCycles =
-            outputBeats.toLong * (2L * macCycles + 4L) + 100L
-
+          val outputBeats = (totalOutputs + parallelism - 1) / parallelism
+          val macCycles = channels.toLong * kernel.toLong * kernel.toLong
+          val maxCycles = outputBeats.toLong * (2L * macCycles + 4L) + 100L
           var cycles = 0L
 
           def expectOutputBeat(beat: Int): Unit = {
             val baseIndex = beat * parallelism
-
             for (lane <- 0 until parallelism) {
               val flatIndex = baseIndex + lane
               val validLane = flatIndex < totalOutputs
-
               dut.io.out.bits.laneValid(lane).expect(validLane.B)
-
               if (validLane) {
-                dut.io.out.bits.data(lane)
-                  .expect(expectedOutput(flatIndex).S)
+                dut.io.out.bits.data(lane).expect(expectedOutput(flatIndex).S)
               }
             }
-
-            dut.io.out.bits.last
-              .expect((beat == outputBeats - 1).B)
+            dut.io.out.bits.last.expect((beat == outputBeats - 1).B)
           }
 
           // --------------------------------------------------------------------------
@@ -181,11 +143,7 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
               cycles += 1
             }
 
-            assert(
-              dut.io.out.valid.peek().litToBoolean,
-              s"Conv did not produce output beat $beat " +
-                s"within $maxCycles cycles"
-            )
+            assert(dut.io.out.valid.peek().litToBoolean, s"Conv did not produce output beat $beat " + s"within $maxCycles cycles")
 
             expectOutputBeat(beat)
 
@@ -205,10 +163,7 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
             cycles += 1
           }
 
-          info(
-            s"Conv produced $outputBeats output beats " +
-              s"in $cycles cycles"
-          )
+          info(s"Conv produced $outputBeats output beats " + s"in $cycles cycles")
 
           dut.io.out.ready.poke(false.B)
 

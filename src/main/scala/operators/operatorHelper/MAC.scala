@@ -18,10 +18,12 @@ class MAC(dataWidth: Int = activationBitWidth, accWidth: Int = accumulatorBitWid
   val product = io.xInput * io.yInput
   val accumulator = RegInit(0.S(accWidth.W))
 
-  when(io.first) {
-    accumulator := product.pad(accWidth)
-  }.elsewhen(io.enable) {
-    accumulator := accumulator + product.pad(accWidth)
+  when(io.enable) {
+    when(io.first) {
+      accumulator := product.pad(accWidth)
+    }.otherwise {
+      accumulator := accumulator + product.pad(accWidth)
+    }
   }
 
   io.result := accumulator

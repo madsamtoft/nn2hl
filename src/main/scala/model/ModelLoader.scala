@@ -240,20 +240,20 @@ object ModelLoader {
     val attributes = json \ "attributes"
 
     val allowZero = (attributes \ "allowzero") match {
-        case JInt(value) => value.toInt
-        case JNothing | JNull => 0
-        case other => throw new IllegalArgumentException(s"Expected integer 'allowzero', found $other")
-      }
+      case JInt(value) => value.toInt
+      case JNothing | JNull => 0
+      case other => throw new IllegalArgumentException(s"Expected integer 'allowzero', found $other")
+    }
 
     val outputShape = resolveReshapeShape(inputShape, targetShape, allowZero)
 
     ReshapeNode(string(json, "name"), string(json, "input"), string(json, "output"), targetShape, outputShape, allowZero)
   }
 
-    private def parseTanhNode(json: JValue, inputShape: Seq[Int]): TanhNode = {
-      val input = parseQuantizedTensor(json \ "input")
-      val output = parseQuantizedTensor(json \ "output")
-      TanhNode(string(json, "name"), input, output, inputShape)
+  private def parseTanhNode(json: JValue, inputShape: Seq[Int]): TanhNode = {
+    val input = parseQuantizedTensor(json \ "input")
+    val output = parseQuantizedTensor(json \ "output")
+    TanhNode(string(json, "name"), input, output, inputShape)
   }
 
   // ==========================================================================
@@ -340,16 +340,16 @@ object ModelLoader {
 
     try {
       source.getLines().map(_.trim).filter(_.nonEmpty).filterNot(_.startsWith("#")).map { line =>
-          val cleaned = line.stripPrefix("0x").stripPrefix("0X")
-          val raw = BigInt(cleaned, 16)
-          val modulus = BigInt(1) << bits
+        val cleaned = line.stripPrefix("0x").stripPrefix("0X")
+        val raw = BigInt(cleaned, 16)
+        val modulus = BigInt(1) << bits
 
-          require(raw >= 0 && raw < modulus, s"Value '$line' in $path does not fit in $bits bits")
+        require(raw >= 0 && raw < modulus, s"Value '$line' in $path does not fit in $bits bits")
 
-          if (signed && raw.testBit(bits - 1))
-            raw - modulus
-          else
-            raw
+        if (signed && raw.testBit(bits - 1))
+          raw - modulus
+        else
+          raw
       }.toVector
     } finally {
       source.close()

@@ -1,31 +1,18 @@
 package operators
 
 import chisel3._
-import topHelper.DataTypes._
+import chisel3.util._
 
-/** Flattens a [channels][height][width] tensor into a one-dimensional vector.
- *
- * Preserves signed values in channel, row, column order, with columns varying fastest.
- *
- * The input and output use the globally defined activation bit width. Flattening
- * does not modify the numerical representation, quantization scale, or zero point.
- *
- * This implementation uses only combinational wiring, with no registers or added
- * clock cycles.
- */
-class Flatten(channels: Int, height: Int, width: Int) extends Module {
-
-  require(channels > 0 && height > 0 && width > 0)
-
-  private val numElements = channels * height * width
+import operators.operatorHelper.StreamTypes._
+/** Changes only the logical tensor shape; row-major stream order is unchanged. */
+class Flatten(parallelism: Int, dataWidth: Int) extends Module {
+  require(parallelism > 0)
+  require(dataWidth > 0)
 
   val io = IO(new Bundle {
-    val in = Input(Vec(channels, Vec(height, Vec(width, SInt(activationBitWidth.W)))))
-    val out = Output(Vec(numElements, SInt(activationBitWidth.W)))
+    val in = Flipped(Decoupled(new TensorBeat(parallelism, dataWidth)))
+    val out = Decoupled(new TensorBeat(parallelism, dataWidth))
   })
 
-  for { c <- 0 until channels; h <- 0 until height; w <- 0 until width } {
-    val index = c * height * width + h * width + w
-    io.out(index) := io.in(c)(h)(w)
-  }
+  io.out <> io.in
 }

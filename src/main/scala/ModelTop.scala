@@ -3,8 +3,8 @@ import chisel3.util._
 import chisel3.stage.ChiselStage
 
 import model._
+import operators.operatorHelper.StreamTypes.TensorBeat
 import topHelper.DataTypes._
-import topHelper.TensorUtils._
 
 object ModelTop extends App {
   val modelName = sys.props.getOrElse("model", "simple_mnist_int8")
@@ -14,6 +14,8 @@ object ModelTop extends App {
 }
 
 class ModelTop(modelName: String, parallelism: Int) extends Module {
+  require(parallelism > 0, "Parallelism must be positive")
+
   // Load model
   private val model = ModelLoader.load(modelName)
 
@@ -33,14 +35,15 @@ class ModelTop(modelName: String, parallelism: Int) extends Module {
   private val inputShape = modelInput.shape.tail
   private val outputShape = modelOutput.shape.tail
 
-  // Top-level IO
+  // Tensors cross the top-level boundary as row-major groups of parallelism.
+  // laneValid marks padding in the final group and last marks the tensor boundary.
   val io = IO(new Bundle {
-    val in = Flipped(Decoupled(tensor(inputShape, SInt(activationBitWidth.W))))
-    val out = Decoupled((tensor(outputShape, SInt(activationBitWidth.W))))
+    val in = Flipped(Decoupled(new TensorBeat(parallelism, activationBitWidth)))
+    val out = Decoupled(new TensorBeat(parallelism, activationBitWidth))
   })
 
   // Construct model graph
-  private val input = HardwareTensor(io.in.bits, inputShape, activationBitWidth, io.in.valid, io.in.ready)
+  private val input = HardwareTensor(io.in.bits, inputShape, activationBitWidth, parallelism, io.in.valid, io.in.ready)
   private val graph = ModelGraph.build(model, input, parallelism)
   private val output = graph.output
 

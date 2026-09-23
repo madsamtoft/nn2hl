@@ -1,70 +1,33 @@
 package operators
 
 import chisel3._
-import topHelper.DataTypes._
-import operatorHelper.TanhLUT
-import topHelper.TensorUtils._
+import chisel3.util._
 
-/** Applies a quantized hyperbolic tangent activation element-wise using a lookup table.
- *
- * Input/output tensors use:
- *   input:  [element]
- *   output: [element]
- *
- * Input and output values use the globally defined activation bit width.
- * The lookup table is generated at elaboration time from the input and output
- * quantization parameters. Each possible signed input value maps to a quantized
- * approximation of tanh using:
- *
- *   realInput  = (input - inputZeroPoint) * inputScale
- *   realOutput = tanh(realInput)
- *   output     = round(realOutput / outputScale) + outputZeroPoint
- *
- * The resulting output is clamped to the range representable by the activation
- * bit width. The implementation is fully combinational, with one lookup
- * performed for each input element.
- */
-class Tanh(
-            shape: Seq[Int],
-            inputScale: Double,
-            outputScale: Double,
-            inputZeroPoint: Int = 0,
-            outputZeroPoint: Int = 0
-          ) extends Module {
+import operators.operatorHelper.StreamTypes._
+import operators.operatorHelper.TanhLUT
 
-  require(shape.nonEmpty, "Tanh shape must not be empty")
-  require(shape.forall(_ > 0), "Tanh dimensions must be positive")
+/** Applies quantized tanh independently to every valid stream lane. */
+class Tanh(parallelism: Int, inputWidth: Int, outputWidth: Int, inputScale: Double, outputScale: Double,
+           inputZeroPoint: Int = 0, outputZeroPoint: Int = 0) extends Module {
+  require(parallelism > 0)
+  require(inputWidth > 0)
+  require(outputWidth > 0)
 
   val io = IO(new Bundle {
-    val in = Input(tensor(shape, SInt(activationBitWidth.W)))
-    val out = Output(tensor(shape, SInt(activationBitWidth.W)))
+    val in = Flipped(Decoupled(new TensorBeat(parallelism, inputWidth)))
+    val out = Decoupled(new TensorBeat(parallelism, outputWidth))
   })
 
-  val table = TanhLUT.generate(
-    activationBitWidth,
-    activationBitWidth,
-    inputScale,
-    outputScale,
-    inputZeroPoint,
-    outputZeroPoint
-  )
+  val table = TanhLUT.generate(inputWidth, outputWidth, inputScale, outputScale, inputZeroPoint, outputZeroPoint)
+  val lut = VecInit(table.map(_.S(outputWidth.W)))
 
-  val lut = VecInit(table.map(_.S(activationBitWidth.W)))
+  io.in.ready := io.out.ready
+  io.out.valid := io.in.valid
+  io.out.bits.laneValid := io.in.bits.laneValid
+  io.out.bits.last := io.in.bits.last
 
-  val numElements = shape.product
-
-  val flatIn = io.in.asTypeOf(
-    Vec(numElements, SInt(activationBitWidth.W))
-  )
-
-  val flatOut = Wire(
-    Vec(numElements, SInt(activationBitWidth.W))
-  )
-
-  for (i <- 0 until numElements) {
-    val index = flatIn(i).asUInt ^ (1 << (activationBitWidth - 1)).U
-    flatOut(i) := lut(index)
+  for (lane <- 0 until parallelism) {
+    val index = io.in.bits.data(lane).asUInt ^ (BigInt(1) << (inputWidth - 1)).U
+    io.out.bits.data(lane) := lut(index)
   }
-
-  io.out := flatOut.asTypeOf(chiselTypeOf(io.out))
 }

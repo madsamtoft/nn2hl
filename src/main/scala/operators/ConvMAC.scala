@@ -5,12 +5,12 @@ import chisel3.util._
 import topHelper.DataTypes._
 import operatorHelper._
 /** Sequential 2D cross-correlation with one shared MAC and one input/output channel.
-  * Pulse start while idle; keep image, weights, and bias stable until done.
-  * Starts while busy are ignored. done pulses after the final output is stored.
-  * Outputs hold their completed values until the next transaction writes them.
-  * Each output takes kernelSize * kernelSize + 2 cycles (clear, products, store).
-  * INT32 arithmetic wraps on overflow; activation/requantization are separate.
-  */
+ * Pulse start while idle; keep image, weights, and bias stable until done.
+ * Starts while busy are ignored. done pulses after the final output is stored.
+ * Outputs hold their completed values until the next transaction writes them.
+ * Each output takes kernelSize * kernelSize + 2 cycles (clear, products, store).
+ * INT32 arithmetic wraps on overflow; activation/requantization are separate.
+ */
 class ConvMAC(height: Int, width: Int, kernelSize: Int, stride: Int, padding: Int = 0) extends Module {
   require(height > 0 && width > 0)
   require(kernelSize > 0 && stride > 0 && padding >= 0)

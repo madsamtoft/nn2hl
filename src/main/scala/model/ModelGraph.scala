@@ -13,14 +13,14 @@ object ModelGraph {
 
     val tensors = mutable.Map[String, HardwareTensor](model.inputs.head.name -> input)
     val nodeOutputs = model.nodes.map { node =>
-        val nodeInput = tensors.getOrElse(node.inputTensor, throw new IllegalArgumentException(
-          s"Tensor '${node.inputTensor}' required by " + s"'${node.name}' is not available")
-        )
+      val nodeInput = tensors.getOrElse(node.inputTensor, throw new IllegalArgumentException(
+        s"Tensor '${node.inputTensor}' required by " + s"'${node.name}' is not available")
+      )
 
-        val nodeOutput = ModelBuilder.build(model, node, nodeInput, parallelism)
-        tensors(node.outputTensor) = nodeOutput
-        nodeOutput
-      }
+      val nodeOutput = ModelBuilder.build(model, node, nodeInput, parallelism)
+      tensors(node.outputTensor) = nodeOutput
+      nodeOutput
+    }
 
     val outputTensor = model.outputs.head.tensor.getOrElse(model.outputs.head.name)
     val output = tensors.getOrElse(outputTensor, throw new IllegalArgumentException(

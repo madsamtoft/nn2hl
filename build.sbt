@@ -23,6 +23,7 @@ addCompilerPlugin(
   "edu.berkeley.cs" % "chisel3-plugin" % chiselVersion cross CrossVersion.full
 )
 
+libraryDependencies += "org.json4s" %% "json4s-native" % "3.6.12"
 libraryDependencies += "edu.berkeley.cs" %% "chisel3" % chiselVersion
 libraryDependencies += "edu.berkeley.cs" %% "chiseltest" % "0.6.2" % Test
 

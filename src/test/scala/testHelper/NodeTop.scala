@@ -4,16 +4,16 @@ import chisel3._
 import chisel3.util._
 
 import model._
-import topHelper.TensorUtils.tensor
+import operators.operatorHelper.StreamTypes.TensorBeat
 
 class NodeTop(model: QuantizedModel, node: ModelNode, inputShape: Seq[Int], inputWidth: Int,
               outputShape: Seq[Int], outputWidth: Int, parallelism: Int) extends Module {
   val io = IO(new Bundle {
-    val in = Flipped(Decoupled(tensor(inputShape, SInt(inputWidth.W))))
-    val out = Decoupled(tensor(outputShape, SInt(outputWidth.W)))
+    val in = Flipped(Decoupled(new TensorBeat(parallelism, inputWidth)))
+    val out = Decoupled(new TensorBeat(parallelism, outputWidth))
   })
 
-  val input = HardwareTensor(io.in.bits, inputShape, inputWidth, io.in.valid, io.in.ready)
+  val input = HardwareTensor(io.in.bits, inputShape, inputWidth, parallelism, io.in.valid, io.in.ready)
   val output = ModelBuilder.build(model, node, input, parallelism)
 
   require(output.shape == outputShape, s"Expected output shape ${outputShape.mkString("[", ", ", "]")}, " + s"got ${output.shape.mkString("[", ", ", "]")}")

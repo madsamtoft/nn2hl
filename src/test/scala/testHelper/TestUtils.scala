@@ -1,6 +1,7 @@
 package testHelper
 
 import chisel3._
+import chisel3.util.DecoupledIO
 import chiseltest._
 
 import org.scalatest.Assertions.fail
@@ -8,6 +9,7 @@ import org.scalatest.Assertions.fail
 import java.nio.file.{Path, Paths}
 
 import model._
+import operators.operatorHelper.StreamTypes.TensorBeat
 
 object TestUtils {
 
@@ -75,15 +77,145 @@ object TestUtils {
       val remaining = mismatches.length - maxDisplayed
 
       val extra = if (remaining > 0)
-          s"\n... and $remaining more mismatches"
-        else
-          ""
+        s"\n... and $remaining more mismatches"
+      else
+        ""
 
       fail(
         s"""$clue
-          |${mismatches.length}/${values.length} elements mismatched:
-          |$details$extra""".stripMargin
+           |${mismatches.length}/${values.length} elements mismatched:
+           |$details$extra""".stripMargin
       )
+    }
+  }
+
+  def tensorBeatCount(elements: Int, lanes: Int): Int = {
+    require(elements > 0, s"Tensor must contain at least one element, got $elements")
+    require(lanes > 0, s"TensorBeat must contain at least one lane, got $lanes")
+    (elements + lanes - 1) / lanes
+  }
+
+  def pokeTensorBeat(port: DecoupledIO[TensorBeat], values: Seq[BigInt], beat: Int): Unit = {
+    val lanes = port.bits.data.length
+    val beats = tensorBeatCount(values.length, lanes)
+    require(beat >= 0 && beat < beats, s"TensorBeat index $beat outside 0 until $beats")
+
+    for (lane <- 0 until lanes) {
+      val index = beat * lanes + lane
+      val valid = index < values.length
+      port.bits.laneValid(lane).poke(valid.B)
+      port.bits.data(lane).poke(if (valid) values(index).S else 0.S)
+    }
+
+    port.bits.last.poke((beat == beats - 1).B)
+  }
+
+  def expectTensorBeat(port: DecoupledIO[TensorBeat], expected: Seq[BigInt], beat: Int,
+                       clue: String = "", tolerance: BigInt = 0): Unit = {
+    require(tolerance >= 0, s"Tolerance must be non-negative, got $tolerance")
+    val lanes = port.bits.data.length
+    val beats = tensorBeatCount(expected.length, lanes)
+    require(beat >= 0 && beat < beats, s"TensorBeat index $beat outside 0 until $beats")
+
+    for (lane <- 0 until lanes) {
+      val index = beat * lanes + lane
+      val valid = index < expected.length
+      port.bits.laneValid(lane).expect(valid.B, s"$clue laneValid($lane), beat $beat")
+
+      if (valid) {
+        val actual = port.bits.data(lane).peek().litValue
+        val difference = (actual - expected(index)).abs
+        if (difference > tolerance) {
+          fail(s"$clue output[$index]: actual=$actual, expected=${expected(index)}, difference=$difference")
+        }
+      }
+    }
+
+    port.bits.last.expect((beat == beats - 1).B, s"$clue last, beat $beat")
+  }
+
+  def sendTensor(clock: Clock, port: DecoupledIO[TensorBeat], values: Seq[BigInt]): Unit = {
+    val beats = tensorBeatCount(values.length, port.bits.data.length)
+    port.valid.poke(false.B)
+
+    for (beat <- 0 until beats) {
+      while (!port.ready.peek().litToBoolean) {
+        clock.step()
+      }
+
+      pokeTensorBeat(port, values, beat)
+      port.valid.poke(true.B)
+      clock.step()
+      port.valid.poke(false.B)
+    }
+  }
+
+  def receiveTensor(clock: Clock, port: DecoupledIO[TensorBeat], expected: Seq[BigInt], maxCycles: Long,
+                    clue: String = "", stallFirstBeatCycles: Int = 0, tolerance: BigInt = 0): Long = {
+    require(maxCycles > 0, s"Maximum cycle count must be positive, got $maxCycles")
+    require(stallFirstBeatCycles >= 0, s"Stall cycle count must be non-negative, got $stallFirstBeatCycles")
+
+    val beats = tensorBeatCount(expected.length, port.bits.data.length)
+    var cycles = 0L
+    port.ready.poke(false.B)
+
+    for (beat <- 0 until beats) {
+      while (!port.valid.peek().litToBoolean && cycles < maxCycles) {
+        clock.step()
+        cycles += 1
+      }
+
+      if (!port.valid.peek().litToBoolean) {
+        fail(s"$clue output beat $beat did not become valid within $maxCycles cycles")
+      }
+
+      expectTensorBeat(port, expected, beat, clue, tolerance)
+
+      if (beat == 0 && stallFirstBeatCycles > 0) {
+        clock.step(stallFirstBeatCycles)
+        cycles += stallFirstBeatCycles
+        port.valid.expect(true.B)
+        expectTensorBeat(port, expected, beat, clue, tolerance)
+      }
+
+      port.ready.poke(true.B)
+      clock.step()
+      cycles += 1
+      port.ready.poke(false.B)
+    }
+
+    cycles
+  }
+
+  def transferTensor(clock: Clock, input: DecoupledIO[TensorBeat], output: DecoupledIO[TensorBeat],
+                     values: Seq[BigInt], expected: Seq[BigInt], clue: String = "",
+                     tolerance: BigInt = 0): Unit = {
+    require(values.length == expected.length, s"Combinational transfer changes element count: ${values.length} != ${expected.length}")
+    require(input.bits.data.length == output.bits.data.length, "Input and output TensorBeat lane counts differ")
+
+    val beats = tensorBeatCount(values.length, input.bits.data.length)
+    input.valid.poke(false.B)
+    output.ready.poke(false.B)
+
+    for (beat <- 0 until beats) {
+      pokeTensorBeat(input, values, beat)
+      input.valid.poke(true.B)
+
+      input.ready.expect(false.B)
+      output.valid.expect(true.B)
+      expectTensorBeat(output, expected, beat, clue, tolerance)
+
+      clock.step()
+
+      output.valid.expect(true.B)
+      expectTensorBeat(output, expected, beat, clue, tolerance)
+
+      output.ready.poke(true.B)
+      input.ready.expect(true.B)
+      clock.step()
+
+      input.valid.poke(false.B)
+      output.ready.poke(false.B)
     }
   }
 
@@ -159,14 +291,14 @@ object TestUtils {
         val kernelWidth = conv.attributes.kernelShape(1).toLong
         val macCycles = inChannels * kernelHeight * kernelWidth
         val outputBatches = (totalOutputs + parallelism - 1L) / parallelism
-        1L + outputBatches * (2L * macCycles + 2L)
+        outputBatches * (2L * macCycles + 2L)
       case linear: LinearNode =>
         require(parallelism > 0, s"MAC count must be positive, got $parallelism")
         val inFeatures = linear.weight.shape(1).toLong
         val outFeatures = linear.weight.shape(0).toLong
         val outputBatches = (outFeatures + parallelism - 1L) / parallelism
-        1L + outputBatches * (2L * inFeatures + 2L)
-      // Remaining operators are combinational
+        outputBatches * (2L * inFeatures + 2L)
+        // Remaining operators are combinational
       case _ => 0L
     }
   }
