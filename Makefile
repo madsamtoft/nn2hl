@@ -66,7 +66,7 @@ PART ?= xc7a200tfbv484-1
 .PHONY: verify verify-model verify-nodes coverage
 .PHONY: ensure-dependencies clean clean-all
 
-all: train extract test
+all: test
 
 train:
 	$(PYTHON) -m training.train \
@@ -84,7 +84,7 @@ extract:
 inspect:
 	$(PYTHON) -m training.inspect_onnx --model $(MODEL)
 
-reference: all
+reference: train extract
 	$(PYTHON) verification/generate_reference.py \
 		--model $(QUANT_MODEL) \
 		--tests $(TEST_VECTORS)
