@@ -14,7 +14,7 @@ import testHelper._
 class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Matchers {
   private val modelName = sys.props.getOrElse("model", "simple_mnist_int8")
   private val repetitions = sys.props.get("tests").map(_.toInt).getOrElse(3)
-  private val operatorMacs = sys.props.get("operatorMacs").map(_.toInt).getOrElse(1)
+  private val parallelism = sys.props.get("parallelism").map(_.toInt).getOrElse(1)
 
   require(repetitions > 0, s"Expected a positive reference vector count, got $repetitions")
 
@@ -32,7 +32,7 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
 
       try {
         test(new NodeTop(model, node, inputInfo.shape, inputInfo.bits, outputInfo.shape,
-                         outputInfo.bits, operatorMacs)
+                         outputInfo.bits, parallelism)
         ).withAnnotations(Seq(
           VerilatorBackendAnnotation,
           VerilatorFlags(Seq("--output-split", "20000", "--output-split-cfuncs", "20000")
@@ -51,8 +51,8 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
             input.length shouldBe inputInfo.shape.product
             expected.length shouldBe outputInfo.shape.product
 
-            val expectedNodeCycles = expectedCycles(model, node, operatorMacs)
-            val maxCycles = timeoutCycles(model, node, operatorMacs)
+            val expectedNodeCycles = expectedCycles(model, node, parallelism)
+            val maxCycles = timeoutCycles(model, node, parallelism)
 
             // Drive input
             pokeElements(dut.io.in.bits, input)

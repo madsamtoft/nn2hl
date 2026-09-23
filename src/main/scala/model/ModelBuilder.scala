@@ -3,6 +3,7 @@ package model
 import chisel3._
 import operators._
 import topHelper.DataTypes._
+import topHelper.TensorUtils._
 
 case class HardwareTensor(data: Data, shape: Seq[Int], bitWidth: Int, valid: Bool, ready: Bool)
 
@@ -32,13 +33,13 @@ object ModelBuilder {
   // Build node
   // ==========================================================================
 
-  def build(model: QuantizedModel, node: ModelNode, input: HardwareTensor, operatorMacs: Int = 1): HardwareTensor =
+  def build(model: QuantizedModel, node: ModelNode, input: HardwareTensor, parallelism: Int): HardwareTensor =
     node match {
-      case node: ConvNode => buildConv(model, node, input, operatorMacs)
+      case node: ConvNode => buildConv(model, node, input, parallelism)
       case node: FlattenNode => buildFlatten(node, input)
-      case node: LinearNode => buildLinear(model, node, input, operatorMacs)
+      case node: LinearNode => buildLinear(model, node, input, parallelism)
       case node: ReLuNode => buildReLu(node, input)
-      case node: RequantizeNode => buildRequantize(node, input)
+      case node: RequantizeNode => buildRequantize(node, input, parallelism)
       case node: ReshapeNode => buildReshape(node, input)
       case node: TanhNode => buildTanh(node, input)
       case other => throw new IllegalArgumentException(s"Unsupported node type: ${other.nodeType}")
@@ -48,9 +49,8 @@ object ModelBuilder {
   // Conv
   // ==========================================================================
 
-  private def buildConv(model: QuantizedModel, node: ConvNode, input: HardwareTensor, macCount: Int): HardwareTensor = {
-    require(input.bitWidth == node.input.bits, s"Conv '${node.name}' expects ${node.input.bits}-bit input, got ${input.bitWidth}-bit"
-    )
+  private def buildConv(model: QuantizedModel, node: ConvNode, input: HardwareTensor, parallelism: Int): HardwareTensor = {
+    require(input.bitWidth == node.input.bits, s"Conv '${node.name}' expects ${node.input.bits}-bit input, got ${input.bitWidth}-bit")
     // Input dimensions
     require(input.shape.length == 3, s"Conv expects input shape [C, H, W], got ${input.shape.mkString("[", ", ", "]")}")
     val inChannels = input.shape(0)
@@ -87,7 +87,7 @@ object ModelBuilder {
     val padding = pads.head
 
     // Mac
-    require(macCount > 0, s"Conv '${node.name}' requires at least one MAC")
+    require(parallelism > 0, s"Conv '${node.name}' requires at least one MAC")
 
     // Output dimensions
     val outputHeight = ((inputHeight + 2 * padding - kernelSize) / stride) + 1
@@ -95,26 +95,17 @@ object ModelBuilder {
 
     val outputShape = Seq(outChannels, outputHeight, outputWidth)
 
+    // Correct weight/bias filepath
+    val weightData = model.parameter(node.weight.name).file.toString
+    val biasData = model.parameter(node.bias.name).file.toString
+
     // Create Conv
     val conv = Module(new Conv(inChannels, outChannels, inputHeight, inputWidth,
-      kernelSize, stride, padding, macCount))
+      kernelSize, stride, padding, parallelism, weightData, biasData))
     conv.io.in.bits := input.data
     conv.io.in.valid := input.valid
 
-    // Conv tells the previous operator when it can accept data
     input.ready := conv.io.in.ready
-
-    // Parameters
-    val weightData = model.parameter(node.weight.name)
-    val biasData = model.parameter(node.bias.name)
-
-    for {oc <- 0 until outChannels; ic <- 0 until inChannels; kh <- 0 until kernelSize; kw <- 0 until kernelSize} {
-      conv.io.weights(oc)(ic)(kh)(kw) := weightData(oc, ic, kh, kw).S(weightBitWidth.W)
-    }
-
-    for (oc <- 0 until outChannels) {
-      conv.io.bias(oc) := biasData(oc).S(biasBitWidth.W)
-    }
 
     val outputReady = Wire(Bool())
     conv.io.out.ready := outputReady
@@ -141,7 +132,7 @@ object ModelBuilder {
   // Linear
   // ==========================================================================
 
-  private def buildLinear(model: QuantizedModel, node: LinearNode, input: HardwareTensor, macCount: Int): HardwareTensor = {
+  private def buildLinear(model: QuantizedModel, node: LinearNode, input: HardwareTensor, parallelism: Int): HardwareTensor = {
     // Input dimensions
     require(input.shape.length == 1, s"Linear expects input shape [features], got ${input.shape.mkString("[", ", ", "]")}")
     val inFeatures = input.shape.head
@@ -161,24 +152,16 @@ object ModelBuilder {
     require(node.bias.bits == biasBitWidth, s"Current Linear implementation requires $biasBitWidth-bit bias, model specifies ${node.bias.bits}")
     require(node.accumulator.bits == accumulatorBitWidth, s"Current Linear implementation requires $accumulatorBitWidth-bit accumulator, model specifies ${node.accumulator.bits}")
 
+    // Correct weight/bias filepath
+    val weightData = model.parameter(node.weight.name).file.toString
+    val biasData = model.parameter(node.bias.name).file.toString
+
     // Create Linear
-    val linear = Module(new Linear(inFeatures, outFeatures, macCount))
+    val linear = Module(new Linear(inFeatures, outFeatures, parallelism, weightData, biasData))
     linear.io.in.bits := input.data
     linear.io.in.valid := input.valid
 
     input.ready := linear.io.in.ready
-
-    // Parameters
-    val weightData = model.parameter(node.weight.name)
-    val biasData = model.parameter(node.bias.name)
-
-    for {out <- 0 until outFeatures; in <- 0 until inFeatures} {
-      linear.io.weights(out)(in) := weightData(out, in).S(weightBitWidth.W)
-    }
-
-    for (out <- 0 until outFeatures) {
-      linear.io.bias(out) := biasData(out).S(biasBitWidth.W)
-    }
 
     // Linear output
     val outputReady = Wire(Bool())
@@ -201,8 +184,8 @@ object ModelBuilder {
   // Requantize
   // ==========================================================================
 
-  private def buildRequantize(node: RequantizeNode, input: HardwareTensor): HardwareTensor = {
-    val requant = Module(new Requantize(input.shape, input.bitWidth, node.output.bits, node.requantization.scale, node.output.zeroPoint))
+  private def buildRequantize(node: RequantizeNode, input: HardwareTensor, parallelism: Int): HardwareTensor = {
+    val requant = Module(new Requantize(input.shape, input.bitWidth, node.output.bits, node.requantization.scale, node.output.zeroPoint, parallelism))
     requant.io.in := input.data
     combinationalOutput(input, requant.io.out, input.shape, node.output.bits)
   }
@@ -212,22 +195,15 @@ object ModelBuilder {
   // ==========================================================================
 
   private def buildReshape(node: ReshapeNode, input: HardwareTensor): HardwareTensor = {
-    require(node.shape.nonEmpty, s"Reshape '${node.name}' output shape must not be empty")
-    require(node.shape.forall(_ > 0), s"Reshape '${node.name}' dimensions must be positive, got ${node.shape}")
-
-    val inputElements = input.shape.product
-    val outputElements = node.shape.product
-    require(inputElements == outputElements, s"Reshape '${node.name}' cannot reshape ${input.shape} ($inputElements elements) into ${node.shape} ($outputElements elements)")
-
-    val reshaped = Wire(topHelper.TensorUtils.tensor(node.shape, SInt(input.bitWidth.W)))
-
+    val outputShape = node.outputShape
+    val reshaped = Wire(tensor(outputShape, SInt(input.bitWidth.W)))
     val inputData = getElements(input.data)
     val outputData = getElements(reshaped)
+
     require(inputData.length == outputData.length, s"Reshape '${node.name}' element count mismatch")
 
     outputData.zip(inputData).foreach { case (out, in) => out := in }
-
-    combinationalOutput(input, reshaped, node.shape, input.bitWidth)
+    combinationalOutput(input, reshaped, outputShape, input.bitWidth)
   }
 
   // ==========================================================================

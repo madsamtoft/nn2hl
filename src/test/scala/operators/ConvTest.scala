@@ -5,18 +5,20 @@ import chiseltest._
 
 import org.scalatest.flatspec.AnyFlatSpec
 
+import java.nio.file.Files
+
 import topHelper.DataTypes._
 import testHelper.TestUtils._
 import testHelper.RandomTestUtils._
 
 class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
-
   behavior of "Conv"
 
   val repetitions = 10
   val randomConfigurations = 6
 
-  // channels, output channels, height, width, kernel, stride, padding
+  // input channels, output channels, height, width,
+  // kernel, stride, padding, parallelism
   val fixedConfigurations = Seq(
     (1, 1, 3, 4, 2, 1, 0, 1),
     (2, 2, 3, 4, 3, 1, 1, 2),
@@ -24,63 +26,48 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
     (1, 1, 1, 1, 1, 1, 0, 8)
   )
 
-  val configurations =
-    fixedConfigurations ++ Seq.tabulate(randomConfigurations) { _ =>
+  val configurations = fixedConfigurations ++ Seq.tabulate(randomConfigurations) { _ =>
       val channels = randomInt(1, 3)
       val outputs = randomInt(1, 3)
-
       val height = randomInt(1, 6)
       val width = randomInt(1, 6)
-
       val kernel = randomInt(1, math.min(height, width))
       val stride = randomInt(1, kernel)
       val padding = randomInt(0, kernel / 2)
+      val parallelism = randomInt(1, 16)
 
-      val operatorMacs = randomInt(5, 16)
-
-      (channels, outputs, height, width, kernel, stride, padding, operatorMacs)
+      ( channels, outputs, height, width, kernel, stride, padding, parallelism)
     }
 
-  for (((channels, outputs, height, width, kernel, stride, padding, operatorMacs), index) <- configurations.zipWithIndex) {
-    it should
-      s"match reference for ${channels}x${height}x$width, " +
-        s"$outputs outputs, kernel $kernel, stride $stride, " +
-        s"padding $padding, MACs $operatorMacs - test $index" in {
+  for (((channels, outputs, height, width, kernel, stride, padding, parallelism), index) <- configurations.zipWithIndex) {
+    it should s"match reference for ${channels}x${height}x$width, " + s"$outputs outputs, kernel $kernel, stride $stride, " + s"padding $padding, parallelism=$parallelism - test $index" in {
+      // Fixed model parameters
+      val weights = Seq.fill(outputs, channels, kernel, kernel)(randomSigned(weightBitWidth))
+      val biases = Seq.fill(outputs)(randomSigned(biasBitWidth))
+      val weightFile = writeHex(weights.flatten.flatten.flatten, weightBitWidth)
+      val biasFile = writeHex(biases, biasBitWidth)
 
-      test(new Conv(channels, outputs, height, width, kernel, stride, padding, operatorMacs)
+      test(new Conv(channels, outputs, height, width, kernel, stride, padding, parallelism, weightFile.toString, biasFile.toString)
       ) { dut =>
-
         val outH = (height + 2 * padding - kernel) / stride + 1
         val outW = (width + 2 * padding - kernel) / stride + 1
 
         dut.clock.setTimeout(0)
 
+        // Initial handshake state
         dut.io.in.valid.poke(false.B)
         dut.io.out.ready.poke(false.B)
         dut.clock.step()
 
         for (_ <- 0 until repetitions) {
-          val values = Array.fill(channels, height, width)(randomSigned(activationBitWidth))
-          val weights = Array.fill(outputs, channels, kernel, kernel)(randomSigned(weightBitWidth))
-          val biases = Array.fill(outputs)(randomSigned(biasBitWidth))
+          val values = Seq.fill(channels, height, width)(randomSigned(activationBitWidth))
 
-          // Drive input tensor
+          // Drive input
           for {c <- 0 until channels; y <- 0 until height; x <- 0 until width} {
             dut.io.in.bits(c)(y)(x).poke(values(c)(y)(x).S)
           }
 
-          // Drive weights and biases
-          for (o <- 0 until outputs) {
-            dut.io.bias(o).poke(biases(o).S)
-            for {c <- 0 until channels; ky <- 0 until kernel; kx <- 0 until kernel} {
-              dut.io.weights(o)(c)(ky)(kx).poke(weights(o)(c)(ky)(kx).S)
-            }
-          }
-
-          // --------------------------------------------------------------------------
           // Send input
-          // --------------------------------------------------------------------------
-
           dut.io.in.ready.expect(true.B)
           dut.io.in.valid.poke(true.B)
 
@@ -88,13 +75,11 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
 
           dut.io.in.valid.poke(false.B)
 
-          // --------------------------------------------------------------------------
           // Wait for output
-          // --------------------------------------------------------------------------
-
           val totalOutputs = outputs * outH * outW
-          val outputBatches = (totalOutputs + operatorMacs - 1) / operatorMacs
-          val expectedCycles = 1L + outputBatches.toLong * (channels.toLong * kernel * kernel + 2L)
+          val outputBatches = (totalOutputs + parallelism - 1) / parallelism
+          val macCycles = channels.toLong * kernel.toLong * kernel.toLong
+          val expectedCycles = 1L + outputBatches.toLong * (2L * macCycles + 2L)
           val maxCycles = expectedCycles + math.max(expectedCycles / 2, 100L)
           var cycles = 1L
 
@@ -106,12 +91,11 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
           assert(dut.io.out.valid.peek().litToBoolean, s"Conv did not produce valid output within $maxCycles cycles " + s"(expected $expectedCycles)")
           info(s"Conv produced valid output in $cycles cycles " + s"(expected $expectedCycles)")
 
-          // Check output tensor
-          for {o <- 0 until outputs; y <- 0 until outH; x <- 0 until outW
-          } {
+
+          // Check output
+          for {o <- 0 until outputs; y <- 0 until outH; x <- 0 until outW} {
 
             var expected = biases(o)
-
             for {c <- 0 until channels; ky <- 0 until kernel; kx <- 0 until kernel} {
               val iy = y * stride + ky - padding
               val ix = x * stride + kx - padding
@@ -120,24 +104,28 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
                 expected += values(c)(iy)(ix) * weights(o)(c)(ky)(kx)
               }
             }
-            val wrappedExpected = wrapSigned(expected, accumulatorBitWidth)
 
+            val wrappedExpected = wrapSigned(expected, accumulatorBitWidth)
             dut.io.out.bits(o)(y)(x).expect(wrappedExpected.S)
           }
-          // Conv must keep valid asserted until the consumer accepts it
+
+          // Conv must keep valid asserted until consumer accepts it
           dut.io.out.valid.expect(true.B)
 
           // Accept output
           dut.io.out.ready.poke(true.B)
           dut.clock.step()
 
-          // Transaction has completed
+          // Transaction completed
           dut.io.out.ready.poke(false.B)
 
           dut.io.out.valid.expect(false.B)
           dut.io.in.ready.expect(true.B)
         }
       }
+
+      Files.deleteIfExists(weightFile)
+      Files.deleteIfExists(biasFile)
     }
   }
 }

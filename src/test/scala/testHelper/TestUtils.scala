@@ -2,9 +2,12 @@ package testHelper
 
 import chisel3._
 import chiseltest._
+
 import org.scalatest.Assertions.fail
-import model._
+
 import java.nio.file.{Path, Paths}
+
+import model._
 
 object TestUtils {
 
@@ -133,9 +136,7 @@ object TestUtils {
       case node: RequantizeNode => TensorInfo(input.shape, node.output.bits, node.output.signed)
       case node: FlattenNode => TensorInfo(node.outputShape, input.bits, input.signed)
       case node: LinearNode => TensorInfo(node.outputShape, node.accumulator.bits, node.accumulator.signed)
-      case node: ReshapeNode =>
-        require(input.shape.product == node.shape.product, s"Reshape '${node.name}' changes element count from " + s"${input.shape.product} to ${node.shape.product}")
-        TensorInfo(node.shape, input.bits, input.signed)
+      case node: ReshapeNode => TensorInfo(node.outputShape, input.bits, input.signed)
       case node: TanhNode => TensorInfo(node.outputShape, node.output.bits, node.output.signed)
       case other => throw new IllegalArgumentException(s"Unsupported node type '${other.nodeType}'")
     }
@@ -146,31 +147,32 @@ object TestUtils {
     Paths.get("verification", "vectors", modelName, "nodes", directoryName)
   }
 
-  def expectedCycles(model: QuantizedModel, node: ModelNode, macCount: Int = 1): Long = {
+  def expectedCycles(model: QuantizedModel, node: ModelNode, parallelism: Int): Long = {
     val inputInfo = nodeInputInfo(model, node)
     val outputInfo = nodeOutputInfo(model, node)
     node match {
       case conv: ConvNode =>
-        require(macCount > 0, s"MAC count must be positive, got $macCount")
+        require(parallelism > 0, s"MAC count must be positive, got $parallelism")
         val inChannels = inputInfo.shape(0).toLong
         val totalOutputs = outputInfo.shape.product.toLong
         val kernelHeight = conv.attributes.kernelShape(0).toLong
         val kernelWidth = conv.attributes.kernelShape(1).toLong
         val macCycles = inChannels * kernelHeight * kernelWidth
-        val outputBatches =  (totalOutputs + macCount - 1L) / macCount
-        1L + outputBatches * (macCycles + 2L)
+        val outputBatches = (totalOutputs + parallelism - 1L) / parallelism
+        1L + outputBatches * (2L * macCycles + 2L)
       case linear: LinearNode =>
-        val inFeatures = inputInfo.shape.head.toLong
-        val outFeatures = outputInfo.shape.head.toLong
-        val outputBatches = (outFeatures + macCount - 1L) / macCount
-        1L + outputBatches * (inFeatures + 2L)
+        require(parallelism > 0, s"MAC count must be positive, got $parallelism")
+        val inFeatures = linear.weight.shape(1).toLong
+        val outFeatures = linear.weight.shape(0).toLong
+        val outputBatches = (outFeatures + parallelism - 1L) / parallelism
+        1L + outputBatches * (2L * inFeatures + 2L)
       // Remaining operators are combinational
       case _ => 0L
     }
   }
 
-  def timeoutCycles(model: QuantizedModel, node: ModelNode, macCount: Int = 1): Long = {
-    val expected = expectedCycles(model, node, macCount)
+  def timeoutCycles(model: QuantizedModel, node: ModelNode, parallelism: Int): Long = {
+    val expected = expectedCycles(model, node, parallelism)
     if (expected == 0) {
       1L
     } else {
@@ -179,11 +181,11 @@ object TestUtils {
     }
   }
 
-  def expectedModelCycles(model: QuantizedModel, operatorMacs: Int = 1): Long =
-    model.nodes.map(node => expectedCycles(model, node, operatorMacs)).sum
+  def expectedModelCycles(model: QuantizedModel, parallelism: Int): Long =
+    model.nodes.map(node => expectedCycles(model, node, parallelism)).sum
 
-  def timeoutModelCycles(model: QuantizedModel, operatorMacs: Int = 1): Long = {
-    val expected = expectedModelCycles(model, operatorMacs)
+  def timeoutModelCycles(model: QuantizedModel, parallelism: Int): Long = {
+    val expected = expectedModelCycles(model, parallelism)
     expected + math.max(expected / 2L, 100L)
   }
 

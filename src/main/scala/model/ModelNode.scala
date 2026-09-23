@@ -1,6 +1,7 @@
 package model
 
-case class ConvAttributes(dilations: Seq[Int], group: Int, kernelShape: Seq[Int], pads: Seq[Int], strides: Seq[Int])
+case class ConvAttributes(dilations: Seq[Int], group: Int, kernelShape: Seq[Int], pads: Seq[Int],
+                          strides: Seq[Int])
 case class FlattenAttributes(axis: Int)
 case class LinearAttributes(alpha: Double, beta: Double, transB: Int)
 
@@ -40,13 +41,15 @@ case class ReLuNode(name: String, input: String, output: String) extends ModelNo
   override def outputTensor: String = output
 }
 
-case class RequantizeNode(name: String, input: String, output: QuantizedTensor, requantization: RequantizationInfo) extends ModelNode {
+case class RequantizeNode(name: String, input: String, output: QuantizedTensor,
+                          requantization: RequantizationInfo) extends ModelNode {
   override val nodeType: String = "Requantize"
   override def inputTensor: String = input
   override def outputTensor: String = output.tensor
 }
 
-case class ReshapeNode(name: String, input: String, output: String, shape: Seq[Int]) extends ModelNode {
+case class ReshapeNode(name: String, input: String, output: String,
+                       targetShape: Seq[Int], outputShape: Seq[Int], allowZero: Int) extends ModelNode {
   override val nodeType: String = "Reshape"
   override def inputTensor: String = input
   override def outputTensor: String = output

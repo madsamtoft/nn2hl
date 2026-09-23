@@ -6,7 +6,7 @@ object ModelGraph {
 
   case class Result(output: HardwareTensor, nodeOutputs: Seq[HardwareTensor])
 
-  def build(model: QuantizedModel, input: HardwareTensor, operatorMacs: Int = 1): Result = {
+  def build(model: QuantizedModel, input: HardwareTensor, parallelism: Int): Result = {
 
     require(model.inputs.size == 1, "Only one model input is currently supported")
     require(model.outputs.size == 1, "Only one model output is currently supported")
@@ -17,7 +17,7 @@ object ModelGraph {
           s"Tensor '${node.inputTensor}' required by " + s"'${node.name}' is not available")
         )
 
-        val nodeOutput = ModelBuilder.build(model, node, nodeInput, operatorMacs)
+        val nodeOutput = ModelBuilder.build(model, node, nodeInput, parallelism)
         tensors(node.outputTensor) = nodeOutput
         nodeOutput
       }

@@ -296,6 +296,28 @@ def resolve_qdq_source(name, producers):
 
     return name
 
+def resolve_output_tensor(name, producers, quantization):
+    name = resolve_qdq_source(name, producers)
+    visited = set()
+
+    while name not in quantization:
+        if name in visited:
+            raise ValueError(f"Cycle while resolving output tensor '{name}'")
+
+        visited.add(name)
+
+        producer = producers.get(name)
+
+        if producer is None:
+            raise KeyError(f"Could not resolve quantized output tensor '{name}'")
+
+        if producer.op_type not in {"Reshape", "Flatten"}:
+            raise KeyError(f"Output tensor '{name}' has no quantization information and is produced by unsupported '{producer.op_type}'")
+
+        name = resolve_qdq_source(producer.input[0], producers)
+
+    return name
+
 def resolve_layer_output(node, consumers, quantization):
     """
     Find the quantized output of a Conv/Gemm layer and
@@ -468,12 +490,23 @@ def extract_hardware_nodes(model, quantization, parameters):
             shape = resolve_static_tensor(node.input[1], model)
             if shape is None or shape.ndim != 1 or not np.issubdtype(shape.dtype, np.integer):
                 raise ValueError(f"Reshape '{node.name}' requires a static integer target shape")
+
+            input_name = resolve_qdq_source(node.input[0],producers)
+            output_name = node.output[0]
+
+            if input_name in quantization:
+                quantization[output_name] = dict(quantization[input_name])
+
             attributes = extract_attributes(node)
             attributes.setdefault("allowzero", 0)
+
             nodes.append({
-                "index": len(nodes), "name": node.name, "type": "Reshape",
-                "input": resolve_qdq_source(node.input[0], producers),
-                "output": node.output[0], "shape": shape.tolist(),
+                "index": len(nodes),
+                "name": node.name,
+                "type": "Reshape",
+                "input": input_name,
+                "output": output_name,
+                "shape": shape.tolist(),
                 "attributes": attributes,
             })
             continue
@@ -922,10 +955,9 @@ def extract_model(onnx_path, output_dir):
     }
 
     producers = get_producer_map(model)
+
     for output in description["outputs"]:
-        source = resolve_qdq_source(output["name"], producers)
-        if source != output["name"]:
-            output["tensor"] = source
+        output["tensor"] = resolve_qdq_source(output["name"],producers,)
 
     json_path = output_dir / "model.json"
 

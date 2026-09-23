@@ -7,66 +7,66 @@ ifeq ($(OS),Windows_NT)
     RM := powershell -NoProfile -Command "& { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -Exclude .gitkeep -Path $$args }"
 else
     UNAME_S := $(shell uname -s)
-
-    ifeq ($(UNAME_S),Darwin)
-        PYTHON ?= python3
-    else
-        PYTHON ?= .venv/bin/python
-    endif
-
+    PYTHON ?= $(if $(filter Darwin,$(UNAME_S)),python3,.venv/bin/python)
     RM := rm -rf
 endif
 
 # ============================================================================
-# Configuration
+# Model Configuration
 # ============================================================================
 
+MODELS := simple_mnist mlp denoising_cnn gan
+
 MODEL         ?= simple_mnist
-QUANT_MODEL   := $(MODEL)_int8
+QUANT_MODEL   ?= $(if $(filter gan,$(MODEL)),gan_generator_int8,$(MODEL)_int8)
 DATASET       ?= mnist
-QAT           ?= 1
+
 BATCH_SIZE    ?= 64
 EPOCHS        ?= 5
 LEARNING_RATE ?= 1e-3
-TEST_VECTORS  ?= 3
-OPERATOR_MACS ?= 8
-ONNX_FILES    ?=
 
-ARTIFACTS := artifacts
-DATA_DIR ?= data
-TEST_MODELS_DIR ?= src/test/resources/models
-BUILD_DIRS ?= target project/target project/project/target generated
-TEST_RUN_DIR ?= test_run_dir
-VERIFICATION_DIR ?= verification/vectors
-
-SBT := sbt -J-Xms256m -J-Xmx1G \
-       	-Dmodel=$(QUANT_MODEL) \
-       	-Dtests=$(TEST_VECTORS) \
-       	-DoperatorMacs=$(OPERATOR_MACS)
+TEST_VECTORS ?= 1
+PARALLELISM  ?= 4
 
 # ============================================================================
-# FPGA Board
+# Directories
 # ============================================================================
 
-PART := xc7a200tfbv484-1
+ARTIFACTS        := artifacts
+DATA_DIR         := data
+TEST_MODELS_DIR  := src/test/resources/models
+TEST_RUN_DIR     := test_run_dir
+VERIFICATION_DIR := verification/vectors
+
+BUILD_DIRS := target project/target project/project/target generated
 
 # ============================================================================
-# Targets
+# Tools
 # ============================================================================
 
-.PHONY: all train extract inspect reference test test-operators compile-model \
-        verify verify-model verify-nodes coverage ensure-dependencies \
-        clean clean-all
+SBT := sbt \
+	-J-Xms256m \
+	-J-Xmx1G \
+	-Dmodel=$(QUANT_MODEL) \
+	-Dtests=$(TEST_VECTORS) \
+	-Dparallelism=$(PARALLELISM)
 
-all:
-ifneq ($(QAT),1)
-	$(error all requires QAT=1; use 'make train QAT=0' for floating-point training)
-endif
-	$(MAKE) train
-	$(MAKE) extract
+# ============================================================================
+# FPGA
+# ============================================================================
 
-compile-model:
-	$(SBT) "runMain ModelTop $(QUANT_MODEL)"
+PART ?= xc7a200tfbv484-1
+
+# ============================================================================
+# Main Flow
+# ============================================================================
+
+.PHONY: all train extract inspect reference compile-model
+.PHONY: test test-all test-single test-model test-nodes test-operators
+.PHONY: verify verify-model verify-nodes coverage
+.PHONY: ensure-dependencies clean clean-all
+
+all: train extract test
 
 train:
 	$(PYTHON) -m training.train \
@@ -75,10 +75,11 @@ train:
 		--batch-size $(BATCH_SIZE) \
 		--epochs $(EPOCHS) \
 		--learning-rate $(LEARNING_RATE) \
-		$(if $(filter 1,$(QAT)),--qat,)
+		--qat
 
 extract:
-	$(PYTHON) -m training.extract $(if $(strip $(ONNX_FILES)),$(ONNX_FILES),--model $(MODEL))
+	$(PYTHON) -m training.extract \
+		$(if $(strip $(ONNX_FILES)),$(ONNX_FILES),--model $(MODEL))
 
 inspect:
 	$(PYTHON) -m training.inspect_onnx --model $(MODEL)
@@ -88,25 +89,74 @@ reference: all
 		--model $(QUANT_MODEL) \
 		--tests $(TEST_VECTORS)
 
-test: reference
-	$(SBT) test
+compile-model:
+	$(SBT) "runMain ModelTop $(QUANT_MODEL)"
+
+
+# ============================================================================
+# Testing
+# ============================================================================
+
+test: test-operators
+ifeq ($(MODEL),all)
+	$(MAKE) test-all
+else
+	$(MAKE) test-single MODEL=$(MODEL)
+endif
+
+test-all:
+	@for model in $(MODELS); do \
+		echo "============================================================"; \
+		echo "Testing $$model"; \
+		echo "============================================================"; \
+		$(MAKE) reference test-model test-nodes MODEL=$$model || exit 1; \
+	done
+
+test-single:
+	@if ! echo "$(MODELS)" | tr ' ' '\n' | grep -qx "$(MODEL)"; then \
+		echo "Unknown model: $(MODEL)"; \
+		echo "Available models: $(MODELS)"; \
+		exit 1; \
+	fi
+	$(MAKE) reference test-model test-nodes MODEL=$(MODEL)
+
+test-model:
+	$(SBT) "testOnly ModelTopTest"
+
+test-nodes:
+	$(SBT) "testOnly model.ModelReferenceTest"
 
 test-operators:
 	$(SBT) "testOnly operators.*"
 
-verify-model: reference
-	$(SBT) "testOnly ModelTopTest"
 
-verify-nodes: reference
-	$(SBT) "testOnly model.ModelReferenceTest"
+# ============================================================================
+# Verification
+# ============================================================================
 
-verify: reference verify-model verify-nodes
+verify: reference test-top test-nodes
+
+verify-model: reference test-top
+
+verify-nodes: reference test-nodes
+
+# ============================================================================
+# Coverage
+# ============================================================================
 
 coverage:
-	sbt coverageTest
+	$(SBT) coverageTest
+
+# ============================================================================
+# Dependencies
+# ============================================================================
 
 ensure-dependencies:
 	$(PYTHON) -m pip install -r training/requirements.txt
+
+# ============================================================================
+# Cleanup
+# ============================================================================
 
 clean:
 	$(RM) "$(ARTIFACTS)"/*
