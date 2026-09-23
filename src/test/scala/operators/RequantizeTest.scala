@@ -2,6 +2,7 @@ package operators
 
 import chisel3._
 import chiseltest._
+import chiseltest.simulator.VerilatorBackendAnnotation
 import testHelper.RandomTestUtils._
 import testHelper.TestUtils._
 import org.scalatest.flatspec.AnyFlatSpec
@@ -62,7 +63,9 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
   for (((shape, inputWidth, outputWidth, scale, outputZeroPoint, parallelism), testIndex)
          <- configurations.zipWithIndex) {
     it should s"requantize shape ${shape.mkString("[", ", ", "]")} - test $testIndex" in {
-      test(new Requantize(shape, inputWidth, outputWidth, scale, outputZeroPoint, parallelism)) { dut =>
+      test(new Requantize(shape, inputWidth, outputWidth, scale, outputZeroPoint, parallelism)
+      ).withAnnotations(Seq(VerilatorBackendAnnotation)
+      ) { dut =>
         val inputs = getElements(dut.io.in)
         val outputs = getElements(dut.io.out)
 

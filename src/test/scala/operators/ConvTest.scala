@@ -2,11 +2,10 @@ package operators
 
 import chisel3._
 import chiseltest._
-
+import chiseltest.simulator.VerilatorBackendAnnotation
 import org.scalatest.flatspec.AnyFlatSpec
 
 import java.nio.file.Files
-
 import topHelper.DataTypes._
 import testHelper.TestUtils._
 import testHelper.RandomTestUtils._
@@ -48,82 +47,175 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
       val biasFile = writeHex(biases, biasBitWidth)
 
       test(new Conv(channels, outputs, height, width, kernel, stride, padding, parallelism, weightFile.toString, biasFile.toString)
+      ).withAnnotations(Seq(VerilatorBackendAnnotation)
       ) { dut =>
         val outH = (height + 2 * padding - kernel) / stride + 1
         val outW = (width + 2 * padding - kernel) / stride + 1
 
         dut.clock.setTimeout(0)
 
-        // Initial handshake state
         dut.io.in.valid.poke(false.B)
         dut.io.out.ready.poke(false.B)
         dut.clock.step()
 
         for (_ <- 0 until repetitions) {
-          val values = Seq.fill(channels, height, width)(randomSigned(activationBitWidth))
+          val values = Seq.fill(channels, height, width)(
+            randomSigned(activationBitWidth)
+          )
 
-          // Drive input
-          for {c <- 0 until channels; y <- 0 until height; x <- 0 until width} {
-            dut.io.in.bits(c)(y)(x).poke(values(c)(y)(x).S)
+          val flatInput = values.flatten.flatten
+          val inputBeats =
+            (flatInput.length + parallelism - 1) / parallelism
+
+          // --------------------------------------------------------------------------
+          // Send input tensor as TensorBeat packets
+          // --------------------------------------------------------------------------
+
+          for (beat <- 0 until inputBeats) {
+            while (!dut.io.in.ready.peek().litToBoolean) {
+              dut.clock.step()
+            }
+
+            for (lane <- 0 until parallelism) {
+              val flatIndex = beat * parallelism + lane
+              val validLane = flatIndex < flatInput.length
+
+              dut.io.in.bits.laneValid(lane).poke(validLane.B)
+
+              if (validLane) {
+                dut.io.in.bits.data(lane).poke(flatInput(flatIndex).S)
+              } else {
+                dut.io.in.bits.data(lane).poke(0.S)
+              }
+            }
+
+            dut.io.in.bits.last.poke((beat == inputBeats - 1).B)
+            dut.io.in.valid.poke(true.B)
+
+            dut.clock.step()
+
+            dut.io.in.valid.poke(false.B)
           }
 
-          // Send input
-          dut.io.in.ready.expect(true.B)
-          dut.io.in.valid.poke(true.B)
+          // --------------------------------------------------------------------------
+          // Software reference in the same flattened output order
+          // --------------------------------------------------------------------------
 
-          dut.clock.step()
+          val outH =
+            (height + 2 * padding - kernel) / stride + 1
 
-          dut.io.in.valid.poke(false.B)
+          val outW =
+            (width + 2 * padding - kernel) / stride + 1
 
-          // Wait for output
-          val totalOutputs = outputs * outH * outW
-          val outputBatches = (totalOutputs + parallelism - 1) / parallelism
-          val macCycles = channels.toLong * kernel.toLong * kernel.toLong
-          val expectedCycles = 1L + outputBatches.toLong * (2L * macCycles + 2L)
-          val maxCycles = expectedCycles + math.max(expectedCycles / 2, 100L)
-          var cycles = 1L
+          val expectedOutput = for {
+            o <- 0 until outputs
+            y <- 0 until outH
+            x <- 0 until outW
+          } yield {
+            var expected = biases(o)
 
-          while (!dut.io.out.valid.peek().litToBoolean && cycles < maxCycles) {
+            for {
+              c <- 0 until channels
+              ky <- 0 until kernel
+              kx <- 0 until kernel
+            } {
+              val iy = y * stride + ky - padding
+              val ix = x * stride + kx - padding
+
+              if (
+                iy >= 0 &&
+                  iy < height &&
+                  ix >= 0 &&
+                  ix < width
+              ) {
+                expected +=
+                  values(c)(iy)(ix) *
+                    weights(o)(c)(ky)(kx)
+              }
+            }
+
+            wrapSigned(expected, accumulatorBitWidth)
+          }
+
+          val totalOutputs = expectedOutput.length
+          val outputBeats =
+            (totalOutputs + parallelism - 1) / parallelism
+
+          val macCycles =
+            channels.toLong * kernel.toLong * kernel.toLong
+
+          val maxCycles =
+            outputBeats.toLong * (2L * macCycles + 4L) + 100L
+
+          var cycles = 0L
+
+          def expectOutputBeat(beat: Int): Unit = {
+            val baseIndex = beat * parallelism
+
+            for (lane <- 0 until parallelism) {
+              val flatIndex = baseIndex + lane
+              val validLane = flatIndex < totalOutputs
+
+              dut.io.out.bits.laneValid(lane).expect(validLane.B)
+
+              if (validLane) {
+                dut.io.out.bits.data(lane)
+                  .expect(expectedOutput(flatIndex).S)
+              }
+            }
+
+            dut.io.out.bits.last
+              .expect((beat == outputBeats - 1).B)
+          }
+
+          // --------------------------------------------------------------------------
+          // Receive output TensorBeat packets
+          // --------------------------------------------------------------------------
+
+          for (beat <- 0 until outputBeats) {
+            while (
+              !dut.io.out.valid.peek().litToBoolean &&
+                cycles < maxCycles
+            ) {
+              dut.clock.step()
+              cycles += 1
+            }
+
+            assert(
+              dut.io.out.valid.peek().litToBoolean,
+              s"Conv did not produce output beat $beat " +
+                s"within $maxCycles cycles"
+            )
+
+            expectOutputBeat(beat)
+
+            if (beat == 0) {
+              // Verify that valid and data remain stable under backpressure.
+              dut.clock.step(2)
+              cycles += 2
+
+              dut.io.out.valid.expect(true.B)
+              expectOutputBeat(beat)
+
+              dut.io.out.ready.poke(true.B)
+            }
+
+            // Consume the current beat.
             dut.clock.step()
             cycles += 1
           }
 
-          assert(dut.io.out.valid.peek().litToBoolean, s"Conv did not produce valid output within $maxCycles cycles " + s"(expected $expectedCycles)")
-          info(s"Conv produced valid output in $cycles cycles " + s"(expected $expectedCycles)")
+          info(
+            s"Conv produced $outputBeats output beats " +
+              s"in $cycles cycles"
+          )
 
-
-          // Check output
-          for {o <- 0 until outputs; y <- 0 until outH; x <- 0 until outW} {
-
-            var expected = biases(o)
-            for {c <- 0 until channels; ky <- 0 until kernel; kx <- 0 until kernel} {
-              val iy = y * stride + ky - padding
-              val ix = x * stride + kx - padding
-
-              if (iy >= 0 && iy < height && ix >= 0 && ix < width) {
-                expected += values(c)(iy)(ix) * weights(o)(c)(ky)(kx)
-              }
-            }
-
-            val wrappedExpected = wrapSigned(expected, accumulatorBitWidth)
-            dut.io.out.bits(o)(y)(x).expect(wrappedExpected.S)
-          }
-
-          // Conv must keep valid asserted until consumer accepts it
-          dut.io.out.valid.expect(true.B)
-
-          // Accept output
-          dut.io.out.ready.poke(true.B)
-          dut.clock.step()
-
-          // Transaction completed
           dut.io.out.ready.poke(false.B)
 
           dut.io.out.valid.expect(false.B)
           dut.io.in.ready.expect(true.B)
         }
       }
-
       Files.deleteIfExists(weightFile)
       Files.deleteIfExists(biasFile)
     }

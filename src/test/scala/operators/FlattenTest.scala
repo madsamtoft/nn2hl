@@ -2,6 +2,7 @@ package operators
 
 import chisel3._
 import chiseltest._
+import chiseltest.simulator.VerilatorBackendAnnotation
 import topHelper.DataTypes._
 import testHelper.RandomTestUtils._
 import org.scalatest.flatspec.AnyFlatSpec
@@ -32,7 +33,9 @@ class FlattenTest extends AnyFlatSpec with ChiselScalatestTester {
 
   for (((channels, height, width), testIndex) <- configurations.zipWithIndex) {
     it should s"flatten ${channels}x${height}x$width in channel, row, column order - test $testIndex" in {
-      test(new Flatten(channels, height, width)) { dut =>
+      test(new Flatten(channels, height, width)
+      ).withAnnotations(Seq(VerilatorBackendAnnotation)
+      ) { dut =>
         val numElements = channels * height * width
 
         for (_ <- 0 until repetitions) {

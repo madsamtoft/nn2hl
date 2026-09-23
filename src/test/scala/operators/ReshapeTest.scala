@@ -2,6 +2,7 @@ package operators
 
 import chisel3._
 import chiseltest._
+import chiseltest.simulator.VerilatorBackendAnnotation
 import topHelper.DataTypes._
 import testHelper.RandomTestUtils._
 import org.scalatest.flatspec.AnyFlatSpec
@@ -36,7 +37,9 @@ class ReshapeTest extends AnyFlatSpec with ChiselScalatestTester {
 
   for (((inputShape, outputShape), testIndex) <- configurations.zipWithIndex) {
     it should s"reshape ${inputShape.mkString("x")} to ${outputShape.mkString("x")} without changing element order - test $testIndex" in {
-      test(new Reshape(inputShape, outputShape)) { dut =>
+      test(new Reshape(inputShape, outputShape)
+      ).withAnnotations(Seq(VerilatorBackendAnnotation)
+      ) { dut =>
         val numElements = inputShape.product
 
         assert(inputShape.product == outputShape.product)

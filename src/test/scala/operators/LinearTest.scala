@@ -2,11 +2,10 @@ package operators
 
 import chisel3._
 import chiseltest._
-
+import chiseltest.simulator.VerilatorBackendAnnotation
 import org.scalatest.flatspec.AnyFlatSpec
 
-import java.nio.file.{Files}
-
+import java.nio.file.Files
 import topHelper.DataTypes._
 import testHelper.TestUtils._
 import testHelper.RandomTestUtils._
@@ -46,7 +45,9 @@ class LinearTest extends AnyFlatSpec with ChiselScalatestTester {
       val weightFile = writeHex(weights.flatten, weightBitWidth)
       val biasFile = writeHex(biases, biasBitWidth)
 
-      test(new Linear(inputs, outputs, parallelism, weightFile.toString, biasFile.toString)) { dut =>
+      test(new Linear(inputs, outputs, parallelism, weightFile.toString, biasFile.toString)
+      ).withAnnotations(Seq(VerilatorBackendAnnotation)
+      ) { dut =>
         dut.clock.setTimeout(0)
 
         // Initial handshake state
