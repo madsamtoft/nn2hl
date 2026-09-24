@@ -1,0 +1,10 @@
+{
+  "model": "mnist",
+  "qat": true,
+  "exports": [
+    {
+      "name": "mnist",
+      "onnx": "mnist_int8.onnx"
+    }
+  ]
+}

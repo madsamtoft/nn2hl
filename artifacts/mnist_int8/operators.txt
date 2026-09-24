@@ -1,0 +1,6 @@
+Conv
+Flatten
+Linear
+MaxPool
+Relu
+Softmax

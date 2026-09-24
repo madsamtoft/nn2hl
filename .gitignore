@@ -11,8 +11,8 @@ __pycache__/
 data/
 
 # Generated model artifacts
-artifacts/*
-!artifacts/.gitkeep
+#artifacts/*
+#!artifacts/.gitkeep
 
 # Scala
 target/

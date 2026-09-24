@@ -1,0 +1,273 @@
+{
+    "name": "simple_mnist_int8",
+    "source": "simple_mnist_int8.onnx",
+    "parameter_format": {
+        "encoding": "twos_complement",
+        "values_per_line": 1
+    },
+    "inputs": [
+        {
+            "name": "input",
+            "shape": [
+                1,
+                1,
+                28,
+                28
+            ],
+            "type": "TensorProto.FLOAT"
+        }
+    ],
+    "outputs": [
+        {
+            "name": "output",
+            "shape": [
+                1,
+                10
+            ],
+            "type": "TensorProto.FLOAT",
+            "tensor": "/fc/Gemm_output_0"
+        }
+    ],
+    "nodes": [
+        {
+            "index": 0,
+            "name": "/conv/Conv",
+            "type": "Conv",
+            "input": {
+                "tensor": "input",
+                "type": "int8",
+                "bits": 8,
+                "signed": true,
+                "scale": 0.007843137718737125,
+                "zero_point": 0
+            },
+            "weight": {
+                "name": "conv.weight",
+                "file": "conv_weight.hex",
+                "shape": [
+                    8,
+                    1,
+                    3,
+                    3
+                ],
+                "elements": 72,
+                "type": "int8",
+                "bits": 8,
+                "signed": true,
+                "scale": 0.005717759020626545,
+                "zero_point": 0
+            },
+            "bias": {
+                "name": "conv.bias",
+                "file": "conv_bias.hex",
+                "shape": [
+                    8
+                ],
+                "elements": 8,
+                "type": "int32",
+                "bits": 32,
+                "signed": true,
+                "scale": 4.48451714413255e-05,
+                "zero_point": 0
+            },
+            "accumulator": {
+                "type": "int32",
+                "bits": 32,
+                "signed": true,
+                "scale": 4.48451714413255e-05
+            },
+            "activation": "relu",
+            "requantization": {
+                "scale": 0.00315439479289199
+            },
+            "output": {
+                "tensor": "/conv/Relu_output_0",
+                "type": "int8",
+                "bits": 8,
+                "signed": true,
+                "scale": 0.014216727577149868,
+                "zero_point": 0
+            },
+            "attributes": {
+                "dilations": [
+                    1,
+                    1
+                ],
+                "group": 1,
+                "kernel_shape": [
+                    3,
+                    3
+                ],
+                "pads": [
+                    0,
+                    0,
+                    0,
+                    0
+                ],
+                "strides": [
+                    1,
+                    1
+                ]
+            }
+        },
+        {
+            "index": 1,
+            "name": "/Flatten",
+            "type": "Flatten",
+            "input": "/conv/Relu_output_0",
+            "output": "/Flatten_output_0",
+            "attributes": {
+                "axis": 1
+            }
+        },
+        {
+            "index": 2,
+            "name": "/fc/Gemm",
+            "type": "Linear",
+            "input": {
+                "tensor": "/Flatten_output_0",
+                "type": "int8",
+                "bits": 8,
+                "signed": true,
+                "scale": 0.014216727577149868,
+                "zero_point": 0
+            },
+            "weight": {
+                "name": "fc.weight",
+                "file": "fc_weight.hex",
+                "shape": [
+                    10,
+                    5408
+                ],
+                "elements": 54080,
+                "type": "int8",
+                "bits": 8,
+                "signed": true,
+                "scale": 0.005555993877351284,
+                "zero_point": 0
+            },
+            "bias": {
+                "name": "fc.bias",
+                "file": "fc_bias.hex",
+                "shape": [
+                    10
+                ],
+                "elements": 10,
+                "type": "int32",
+                "bits": 32,
+                "signed": true,
+                "scale": 7.898805137461582e-05,
+                "zero_point": 0
+            },
+            "accumulator": {
+                "type": "int32",
+                "bits": 32,
+                "signed": true,
+                "scale": 7.898805137461582e-05
+            },
+            "activation": null,
+            "requantization": {
+                "scale": 0.0003536173304914858
+            },
+            "output": {
+                "tensor": "/fc/Gemm_output_0",
+                "type": "int8",
+                "bits": 8,
+                "signed": true,
+                "scale": 0.22337155044078827,
+                "zero_point": 0
+            },
+            "attributes": {
+                "alpha": 1.0,
+                "beta": 1.0,
+                "transB": 1
+            }
+        }
+    ],
+    "quantization": {
+        "input": {
+            "scale": 0.007843137718737125,
+            "zero_point": 0,
+            "type": "int8"
+        },
+        "conv.weight": {
+            "scale": 0.005717759020626545,
+            "zero_point": 0,
+            "type": "int8"
+        },
+        "/conv/Relu_output_0": {
+            "scale": 0.014216727577149868,
+            "zero_point": 0,
+            "type": "int8"
+        },
+        "/Flatten_output_0": {
+            "scale": 0.014216727577149868,
+            "zero_point": 0,
+            "type": "int8"
+        },
+        "fc.weight": {
+            "scale": 0.005555993877351284,
+            "zero_point": 0,
+            "type": "int8"
+        },
+        "/fc/Gemm_output_0": {
+            "scale": 0.22337155044078827,
+            "zero_point": 0,
+            "type": "int8"
+        }
+    },
+    "parameters": {
+        "conv.weight": {
+            "file": "conv_weight.hex",
+            "shape": [
+                8,
+                1,
+                3,
+                3
+            ],
+            "elements": 72,
+            "type": "int8",
+            "bits": 8,
+            "signed": true,
+            "scale": 0.005717759020626545,
+            "zero_point": 0
+        },
+        "fc.weight": {
+            "file": "fc_weight.hex",
+            "shape": [
+                10,
+                5408
+            ],
+            "elements": 54080,
+            "type": "int8",
+            "bits": 8,
+            "signed": true,
+            "scale": 0.005555993877351284,
+            "zero_point": 0
+        },
+        "conv.bias": {
+            "file": "conv_bias.hex",
+            "shape": [
+                8
+            ],
+            "elements": 8,
+            "type": "int32",
+            "bits": 32,
+            "signed": true,
+            "scale": 4.48451714413255e-05,
+            "zero_point": 0
+        },
+        "fc.bias": {
+            "file": "fc_bias.hex",
+            "shape": [
+                10
+            ],
+            "elements": 10,
+            "type": "int32",
+            "bits": 32,
+            "signed": true,
+            "scale": 7.898805137461582e-05,
+            "zero_point": 0
+        }
+    }
+}

@@ -1,0 +1,4 @@
+Conv
+Flatten
+Linear
+Relu
