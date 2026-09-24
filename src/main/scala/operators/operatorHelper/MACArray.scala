@@ -15,16 +15,15 @@ class MACArray(parallelism: Int, dataWidth: Int, accWidth: Int) extends Module {
     val out = Decoupled(new MACResult(parallelism, accWidth))
   })
 
-  val idle :: accumulating :: captureResult :: outputValid :: Nil = Enum(4)
+  val idle :: accumulating :: outputValid :: Nil = Enum(3)
   val state = RegInit(idle)
 
   val macs = Seq.fill(parallelism) { Module(new MAC(dataWidth, accWidth)) }
-  val resultReg = RegInit(0.U.asTypeOf(io.out.bits.data))
   val laneValidReg = RegInit(0.U.asTypeOf(io.out.bits.laneValid))
 
   io.in.ready := state === idle || state === accumulating
   io.out.valid := state === outputValid
-  io.out.bits.data := resultReg
+  io.out.bits.data := VecInit(macs.map(_.io.result))
   io.out.bits.laneValid := laneValidReg
 
   for (lane <- 0 until parallelism) {
@@ -48,7 +47,7 @@ class MACArray(parallelism: Int, dataWidth: Int, accWidth: Int) extends Module {
         assert(io.in.bits.first, "MAC packet must begin with first asserted")
         when(io.in.bits.last) {
           // Single-beat packet: first = true, last = true
-          state := captureResult
+          state := outputValid
         }.otherwise {
           state := accumulating
         }
@@ -60,18 +59,9 @@ class MACArray(parallelism: Int, dataWidth: Int, accWidth: Int) extends Module {
       when(io.in.fire) {
         assert(!io.in.bits.first, "first may only be asserted on the first beat of a MAC packet")
         when(io.in.bits.last) {
-          state := captureResult
+          state := outputValid
         }
       }
-    }
-
-    // MAC registers contain the complete accumulation
-    // TODO: This state might be redundant
-    is(captureResult) {
-      for (lane <- 0 until parallelism) {
-        resultReg(lane) := macs(lane).io.result
-      }
-      state := outputValid
     }
 
     // Hold result until consumed

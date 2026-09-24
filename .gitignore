@@ -84,7 +84,11 @@ build/
 ### Scala ###
 .bsp/
 /src/test/resources/models/
-/test_run_dir/
+/test_run_dir/**
+!/test_run_dir/**/
+!/test_run_dir/**/*.vcd
 /verification/vectors/
 *.ses
 generated/
+
+/test_run_dir/**/*.vcd
