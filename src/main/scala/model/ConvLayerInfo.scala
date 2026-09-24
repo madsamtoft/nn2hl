@@ -17,7 +17,7 @@ case class ConvLayerInfo(
   kernelSize: Int,
   stride: Int = 1,
   padding: Int = 0,
-  bias: Int = 0,
+  bias: Int = 0, //Should be deleted
   requantizationScale: Double = 1.0,
   relu: Boolean = false
 ) {

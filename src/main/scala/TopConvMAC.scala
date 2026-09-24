@@ -4,34 +4,6 @@ import model.ConvLayerInfo
 import bundles._
 import operators.operatorHelper.MAC
 
-/** Sequential CHW cross-correlation using external memories.
-  *
-  * Memory requirements:
-  *   - Activation memory uses CHW element addresses.
-  *   - Weight memory uses OIHW element addresses.
-  *   - Both memories have one-cycle synchronous read latency.
-  *   - Both memories accept simultaneous reads every clock.
-  *   - Addresses are relative to the active layer's tensors.
-  *
-  * Processing order:
-  *   output channel -> output y -> output x ->
-  *   input channel -> kernel y -> kernel x
-  *
-  * The MAC consumes memory responses directly:
-  *   - One kernel tap per accumulation cycle.
-  *   - One emit cycle per output.
-  *   - No full-frame buffer or operand holding registers.
-  *
-  * Padding contributes zero without issuing memory reads.
-  * Accumulation and bias addition wrap at 32 bits.
-  *
-  * MAC must support one accumulation per clock and synchronous first-product load.
-  * Requantize must be combinational.
-  *
-  * Results have no backpressure and are valid for one cycle.
-  * Load and start are accepted only while idle.
-  * Load has priority over start.
-  */
 class TopConvMAC(val layers: Seq[ConvLayerInfo]) extends Module {
   ConvLayerInfo.validateProgram(layers)
 
@@ -61,6 +33,9 @@ class TopConvMAC(val layers: Seq[ConvLayerInfo]) extends Module {
     val weightReadEnable = Output(Bool())
     val weightAddress = Output(UInt(32.W))
     val weight = Input(SInt(8.W))
+
+det samme for bias
+    //External Bias should be implemted as weight
 
     // Shared layer bias, captured on load.
     val bias = Input(SInt(32.W))
@@ -218,6 +193,7 @@ class TopConvMAC(val layers: Seq[ConvLayerInfo]) extends Module {
   biasedResult := mac.io.result +% infoReg.bias
 
   // Per-layer requantization and optional ReLU.
+// Per-layer requantization and optional ReLU.
   val quantized = layers.map { layer =>
     val requant = Module(
       new operators.Requantize(
@@ -225,13 +201,14 @@ class TopConvMAC(val layers: Seq[ConvLayerInfo]) extends Module {
         inputWidth = 32,
         outputWidth = 8,
         scale = layer.requantizationScale,
-        outputZeroPoint = 0
+        outputZeroPoint = 0,
+        parallelism = 1
       )
     )
 
-    // Seq(1) is a one-dimensional tensor with one signed element.
     val requantIn = requant.io.in.asInstanceOf[Vec[SInt]]
     val requantOut = requant.io.out.asInstanceOf[Vec[SInt]]
+
     requantIn(0) := biasedResult
 
     if (layer.relu) {
@@ -244,6 +221,9 @@ class TopConvMAC(val layers: Seq[ConvLayerInfo]) extends Module {
       requantOut(0)
     }
   }
+  
+
+
 
   // Status and result outputs.
   io.selectionValid := validIndex

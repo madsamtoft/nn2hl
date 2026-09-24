@@ -1,5 +1,6 @@
 import chisel3._
 import chisel3.util._
+import bundles._
 
 class NetworkController(
   layerCount: Int
@@ -37,13 +38,7 @@ class NetworkController(
       Output(Bool())
   })
 
-  val sIdle ::
-      sLoad ::
-      sStart ::
-      sWait ::
-      sDone ::
-      Nil =
-    Enum(5)
+  val sIdle ::      sLoad ::      sStart ::      sWait ::      sDone ::      Nil =    Enum(5)
 
   val state =
     RegInit(sIdle)
