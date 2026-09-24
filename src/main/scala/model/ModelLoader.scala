@@ -91,8 +91,9 @@ object ModelLoader {
               case node: FlattenNode => node.outputShape
               case node: LinearNode => node.outputShape
               case node: ReshapeNode => node.outputShape
+              case node: SoftmaxNode => node.outputShape
               case node: TanhNode => node.outputShape
-              case _: ReLuNode => currentShape
+              case _: ReLUNode => currentShape
               case _: RequantizeNode => currentShape
               case other => throw new IllegalArgumentException(s"Unsupported node type '${other.nodeType}'")
             }
@@ -112,6 +113,7 @@ object ModelLoader {
       case "Flatten" => Seq(parseFlattenNode(json, inputShape))
       case "Linear" => parseLinearNodes(json, inputShape)
       case "Reshape" => Seq(parseReshapeNode(json, inputShape))
+      case "Softmax" => Seq(parseSoftmaxNode(json, inputShape))
       case "Tanh" => Seq(parseTanhNode(json, inputShape))
       case other => throw new IllegalArgumentException(s"Unsupported model node type: '$other'")
     }
@@ -157,7 +159,7 @@ object ModelLoader {
           else
             output.tensor
 
-        extraNodes += ReLuNode(s"$name/ReLU", currentTensor, activationOutput)
+        extraNodes += ReLUNode(s"$name/ReLU", currentTensor, activationOutput)
         currentTensor = activationOutput
 
       case other =>
@@ -225,7 +227,7 @@ object ModelLoader {
           else
             output.tensor
 
-        extraNodes += ReLuNode(s"$name/ReLU", currentTensor, activationOutput)
+        extraNodes += ReLUNode(s"$name/ReLU", currentTensor, activationOutput)
         currentTensor = activationOutput
       case other => throw new IllegalArgumentException(s"Unsupported activation '$other' in node '$name'")
     }
@@ -247,6 +249,16 @@ object ModelLoader {
     val outputShape = resolveReshapeShape(inputShape, targetShape, allowZero)
 
     ReshapeNode(string(json, "name"), string(json, "input"), string(json, "output"), targetShape, outputShape, allowZero)
+  }
+
+  private def parseSoftmaxNode(json: JValue, inputShape: Seq[Int]): SoftmaxNode = {
+    val name = string(json, "name")
+    val attributes = json \ "attributes"
+    val input = parseQuantizedTensor(json \ "input")
+    val output = parseQuantizedTensor(json \ "output")
+    val axis = int(attributes, "axis")
+    require(inputShape.length == 1, s"Softmax '$name' currently supports one-dimensional tensors, got ${inputShape.mkString("[", ", ", "]")}")
+    SoftmaxNode(name, input, output, inputShape, SoftmaxAttributes(axis))
   }
 
   private def parseTanhNode(json: JValue, inputShape: Seq[Int]): TanhNode = {

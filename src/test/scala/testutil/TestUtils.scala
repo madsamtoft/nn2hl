@@ -198,12 +198,12 @@ object TestUtils {
 
     node match {
       case node: ConvNode => TensorInfo(node.outputShape, node.accumulator.bits, node.accumulator.signed)
-      case _: ReLuNode => input
+      case _: ReLUNode => input
       case node: RequantizeNode => TensorInfo(input.shape, node.output.bits, node.output.signed)
       case node: FlattenNode => TensorInfo(node.outputShape, input.bits, input.signed)
       case node: LinearNode => TensorInfo(node.outputShape, node.accumulator.bits, node.accumulator.signed)
       case node: ReshapeNode => TensorInfo(node.outputShape, input.bits, input.signed)
-      case node: SoftMaxNode => TensorInfo(node.outputShape, node.output.bits, node.output.signed)
+      case node: SoftmaxNode => TensorInfo(node.outputShape, node.output.bits, node.output.signed)
       case node: TanhNode => TensorInfo(node.outputShape, node.output.bits, node.output.signed)
       case other => throw new IllegalArgumentException(s"Unsupported node type '${other.nodeType}'")
     }
@@ -233,7 +233,7 @@ object TestUtils {
         val outFeatures = linear.weight.shape(0).toLong
         val outputBatches = (outFeatures + parallelism - 1L) / parallelism
         outputBatches * (2L * inFeatures + 2L)
-      case _: SoftMaxNode =>
+      case _: SoftmaxNode =>
         val elements = inputInfo.shape.product.toLong
         val batches = (elements + parallelism - 1L) / parallelism
         7L * batches

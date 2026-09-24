@@ -60,10 +60,10 @@ object NodeBuilder {
       case node: ConvNode => buildConv(model, node,  buildMemory(s"buffer_${node.name}", input), parallelism)
       case node: LinearNode => buildLinear(model, node, buildMemory(s"buffer_${node.name}", input), parallelism)
       case node: FlattenNode => buildFlatten(node, input, parallelism)
-      case node: ReLuNode => buildReLu(node, input, parallelism)
+      case node: ReLUNode => buildReLU(node, input, parallelism)
       case node: RequantizeNode => buildRequantize(node, input, parallelism)
       case node: ReshapeNode => buildReshape(node, input, parallelism)
-      case node: SoftMaxNode => buildSoftMax(node, buildMemory(s"buffer_${node.name}", input), parallelism)
+      case node: SoftmaxNode => buildSoftMax(node, buildMemory(s"buffer_${node.name}", input), parallelism)
       case node: TanhNode => buildTanh(node, input, parallelism)
       case other => throw new IllegalArgumentException(s"Unsupported node type: ${other.nodeType}")
     }
@@ -147,7 +147,7 @@ object NodeBuilder {
     connectMemoryOperator(input, linear.io.in, linear.io.out, Seq(outFeatures), node.accumulator.bits)
   }
 
-  private def buildReLu(node: ReLuNode, input: StreamTensor, parallelism: Int): StreamTensor = {
+  private def buildReLU(node: ReLUNode, input: StreamTensor, parallelism: Int): StreamTensor = {
     val relu = Module(new ReLU(parallelism, input.bitWidth))
     connectOperator(input, relu.io.in, relu.io.out, input.shape, input.bitWidth)
   }
@@ -164,7 +164,7 @@ object NodeBuilder {
     connectOperator(input, reshape.io.in, reshape.io.out, node.outputShape, input.bitWidth)
   }
 
-  private def buildSoftMax(node: SoftMaxNode, input: MemoryTensor, parallelism: Int): StreamTensor = {
+  private def buildSoftMax(node: SoftmaxNode, input: MemoryTensor, parallelism: Int): StreamTensor = {
     require(input.shape.length == 1, s"SoftMax expects a one-dimensional tensor, got ${input.shape.mkString("[", ", ", "]")}")
     val softmax = Module(new Softmax(input.shape.head, parallelism, input.bitWidth, node.output.bits,
       node.input.scale, node.output.scale, node.output.zeroPoint))

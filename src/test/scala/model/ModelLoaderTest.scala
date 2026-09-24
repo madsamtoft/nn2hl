@@ -113,7 +113,7 @@ class ModelLoaderTest extends AnyFlatSpec with Matchers {
             println(s"Groups:        ${node.attributes.group}")
 
           // ReLU
-          case node: ReLuNode =>
+          case node: ReLUNode =>
             println(s"\n--- Node $index: ${node.nodeType} ---")
             println(s"Name:   ${node.name}")
             println(s"Input:  ${node.input}")
@@ -187,7 +187,7 @@ class ModelLoaderTest extends AnyFlatSpec with Matchers {
             println(s"TransB:        ${node.attributes.transB}")
 
           // SoftMax
-          case node: SoftMaxNode =>
+          case node: SoftmaxNode =>
             println(s"\n--- Node $index: ${node.nodeType} ---")
             println(s"Name:          ${node.name}")
 
