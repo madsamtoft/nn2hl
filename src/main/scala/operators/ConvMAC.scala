@@ -3,7 +3,7 @@ package operators
 import chisel3._
 import chisel3.util._
 import topHelper.DataTypes._
-import operatorHelper._
+import operators.operatorHelper.MAC
 /** Sequential 2D cross-correlation with one shared MAC and one input/output channel.
  * Pulse start while idle; keep image, weights, and bias stable until done.
  * Starts while busy are ignored. done pulses after the final output is stored.
@@ -48,7 +48,6 @@ class ConvMAC(height: Int, width: Int, kernelSize: Int, stride: Int, padding: In
   val mac = Module(new MAC())
   mac.io.enable := state === accumulate
   mac.io.first := state === accumulate && kernelX === 0.U && kernelY === 0.U
-  mac.io.enable := state === accumulate
   mac.io.yInput := io.weights(kernelY)(kernelX)
   mac.io.xInput := 0.S
 

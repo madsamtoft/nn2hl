@@ -25,7 +25,8 @@ class TensorCollector(numElements: Int, lanes: Int, dataWidth: Int) extends Modu
 
   val isFinalBeat = finalBeat(index, lanes, numElements)
 
-  io.in.ready := !full
+  // release has priority below, so do not acknowledge an input on that cycle.
+  io.in.ready := !full && !io.release
   io.data := buffer
   io.full := full
   io.complete := io.in.fire && isFinalBeat

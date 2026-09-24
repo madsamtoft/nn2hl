@@ -5,9 +5,8 @@ import chisel3.util._
 import chisel3.util.experimental.loadMemoryFromFileInline
 import firrtl.annotations.MemoryLoadFileType
 
-import operators.operatorHelper.MACArray
-import operators.operatorHelper.StreamTypes._
-import operators.operatorHelper.TensorCollector
+import operators.operatorHelper.{MACArray, TensorCollector, TensorStreamIO}
+import operators.operatorHelper.TensorStream.{counterWidth, finalBeat, laneAddress}
 import topHelper.DataTypes._
 
 /** Sequential fully connected layer with streamed tensor input and output. */
@@ -16,12 +15,7 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
   require(outFeatures > 0)
   require(parallelism > 0)
 
-  private def counterWidth(size: Int): Int = math.max(1, log2Ceil(size))
-
-  val io = IO(new Bundle {
-    val in = Flipped(Decoupled(new TensorBeat(parallelism, activationBitWidth)))
-    val out = Decoupled(new TensorBeat(parallelism, accumulatorBitWidth))
-  })
+  val io = IO(new TensorStreamIO(parallelism, activationBitWidth, accumulatorBitWidth))
 
   val loadInput :: readParameters :: accumulate :: waitMacResult :: Nil = Enum(4)
   val state = RegInit(loadInput)
@@ -35,7 +29,7 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
   io.in.ready := state === loadInput && inputCollector.io.in.ready
 
   val inputData = inputCollector.io.data
-  val finalOutputBeat = outputIndex +& parallelism.U >= outFeatures.U
+  val finalOutputBeat = finalBeat(outputIndex, parallelism, outFeatures)
 
   inputCollector.io.release := state === waitMacResult && io.out.fire && finalOutputBeat
 
@@ -50,12 +44,10 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
   val biasReg = RegInit(VecInit(Seq.fill(parallelism)(0.S(biasBitWidth.W))))
 
   for (lane <- 0 until parallelism) {
-    val outIndex = outputIndex +& lane.U
-    val validLane = outIndex < outFeatures.U
-    val safeOutIndex = Mux(validLane, outIndex, 0.U)
-    val weightAddress = safeOutIndex * inFeatures.U + inFeature
-    weightRead(lane) := weightMem.read(weightAddress, state === readParameters && validLane).asSInt
-    biasRead(lane) := biasMem.read(safeOutIndex, state === readParameters && inFeature === 0.U && validLane).asSInt
+    val address = laneAddress(outputIndex, lane, outFeatures)
+    val weightAddress = address.safeIndex * inFeatures.U + inFeature
+    weightRead(lane) := weightMem.read(weightAddress, state === readParameters && address.valid).asSInt
+    biasRead(lane) := biasMem.read(address.safeIndex, state === readParameters && inFeature === 0.U && address.valid).asSInt
   }
 
   when(state === accumulate && inFeature === 0.U) {
@@ -71,12 +63,11 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
   macArray.io.in.bits.last := inFeature === (inFeatures - 1).U
 
   for (lane <- 0 until parallelism) {
-    val outIndex = outputIndex +& lane.U
-    val validLane = outIndex < outFeatures.U
+    val address = laneAddress(outputIndex, lane, outFeatures)
 
-    macArray.io.in.bits.laneValid(lane) := validLane
+    macArray.io.in.bits.laneValid(lane) := address.valid
     macArray.io.in.bits.x(lane) := inputData(inFeature)
-    macArray.io.in.bits.y(lane) := Mux(validLane, weightRead(lane), 0.S)
+    macArray.io.in.bits.y(lane) := Mux(address.valid, weightRead(lane), 0.S)
     io.out.bits.data(lane) := macArray.io.out.bits.data(lane) + biasReg(lane).pad(accumulatorBitWidth)
     io.out.bits.laneValid(lane) := macArray.io.out.bits.laneValid(lane)
   }

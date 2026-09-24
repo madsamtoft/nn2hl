@@ -6,6 +6,10 @@ import chisel3.util._
 import operators.operatorHelper.StreamTypes.TensorBeat
 
 class TensorStreamIO(lanes: Int, inputWidth: Int, outputWidth: Int) extends Bundle {
+  require(lanes > 0)
+  require(inputWidth > 0)
+  require(outputWidth > 0)
+
   val in = Flipped(Decoupled(new TensorBeat(lanes, inputWidth)))
   val out = Decoupled(new TensorBeat(lanes, outputWidth))
 }

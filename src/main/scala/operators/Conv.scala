@@ -5,8 +5,8 @@ import chisel3.util._
 import chisel3.util.experimental.loadMemoryFromFileInline
 import firrtl.annotations.MemoryLoadFileType
 
-import operators.operatorHelper.{MACArray, TensorCollector}
-import operators.operatorHelper.StreamTypes._
+import operators.operatorHelper.{MACArray, TensorCollector, TensorStreamIO}
+import operators.operatorHelper.TensorStream.{counterWidth, finalBeat, laneAddress}
 import topHelper.DataTypes._
 
 /** Sequential 2D cross-correlation using a configurable MAC array.
@@ -34,12 +34,7 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
   private val outputPlaneSize = outputHeight * outputWidth
   private val totalOutputs = outChannels * outputPlaneSize
 
-  private def counterWidth(size: Int): Int = math.max(1, log2Ceil(size))
-
-  val io = IO(new Bundle {
-    val in = Flipped(Decoupled(new TensorBeat(parallelism, activationBitWidth)))
-    val out = Decoupled(new TensorBeat(parallelism, accumulatorBitWidth))
-  })
+  val io = IO(new TensorStreamIO(parallelism, activationBitWidth, accumulatorBitWidth))
 
   val loadInput :: readParameters :: accumulate :: waitMacResult :: Nil = Enum(4)
   val state = RegInit(loadInput)
@@ -56,7 +51,7 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
   io.in.ready := state === loadInput && inputCollector.io.in.ready
 
   val inputData = inputCollector.io.data
-  val finalOutputBeat = outputIndex +& parallelism.U >= totalOutputs.U
+  val finalOutputBeat = finalBeat(outputIndex, parallelism, totalOutputs)
 
   inputCollector.io.release := state === waitMacResult && io.out.fire && finalOutputBeat
 
@@ -76,14 +71,12 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
                  (kernelX === (kernelSize - 1).U)
 
   for (lane <- 0 until parallelism) {
-    val flatIndex = outputIndex +& lane.U
-    val validLane = flatIndex < totalOutputs.U
-    val safeFlatIndex = Mux(validLane, flatIndex, 0.U)
-    val outChannel = safeFlatIndex / outputPlaneSize.U
+    val address = laneAddress(outputIndex, lane, totalOutputs)
+    val outChannel = address.safeIndex / outputPlaneSize.U
     val weightAddress = ((outChannel * inChannels.U + inChannel) * kernelSize.U + kernelY) * kernelSize.U + kernelX
 
-    weightRead(lane) := weightMem.read(weightAddress, state === readParameters && validLane).asSInt
-    biasRead(lane) := biasMem.read(outChannel, state === readParameters && firstBeat && validLane).asSInt
+    weightRead(lane) := weightMem.read(weightAddress, state === readParameters && address.valid).asSInt
+    biasRead(lane) := biasMem.read(outChannel, state === readParameters && firstBeat && address.valid).asSInt
   }
 
   when(state === accumulate && firstBeat) {
@@ -99,16 +92,14 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
   macArray.io.in.bits.last := lastBeat
 
   for (lane <- 0 until parallelism) {
-    val flatOutputIndex = outputIndex +& lane.U
-    val validLane = flatOutputIndex < totalOutputs.U
-    val safeFlatIndex = Mux(validLane, flatOutputIndex, 0.U)
-    val remainder = safeFlatIndex % outputPlaneSize.U
+    val address = laneAddress(outputIndex, lane, totalOutputs)
+    val remainder = address.safeIndex % outputPlaneSize.U
     val outY = remainder / outputWidth.U
     val outX = remainder % outputWidth.U
 
     val paddedY = outY * stride.U +& kernelY
     val paddedX = outX * stride.U +& kernelX
-    val inside = validLane && (paddedY >= padding.U) && (paddedY < (height + padding).U) &&
+    val inside = address.valid && (paddedY >= padding.U) && (paddedY < (height + padding).U) &&
       (paddedX >= padding.U) && (paddedX < (width + padding).U)
     val inputY = paddedY - padding.U
     val inputX = paddedX - padding.U
@@ -116,8 +107,8 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
     val safeX = Mux(inside, inputX, 0.U)
     val flatInputIndex = (inChannel * height.U + safeY) * width.U + safeX
 
-    macArray.io.in.bits.laneValid(lane) := validLane
-    macArray.io.in.bits.y(lane) := Mux(validLane, weightRead(lane), 0.S)
+    macArray.io.in.bits.laneValid(lane) := address.valid
+    macArray.io.in.bits.y(lane) := Mux(address.valid, weightRead(lane), 0.S)
     macArray.io.in.bits.x(lane) := Mux(inside, inputData(flatInputIndex), 0.S)
 
     io.out.bits.data(lane) := macArray.io.out.bits.data(lane) + biasReg(lane).pad(accumulatorBitWidth)

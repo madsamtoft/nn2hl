@@ -3,7 +3,8 @@ package operators
 import chisel3._
 import chisel3.util._
 
-import operators.operatorHelper.StreamTypes._
+import operators.operatorHelper.{QuantizedMath, TensorCollector, TensorStreamIO}
+import operators.operatorHelper.TensorStream.{counterWidth, finalBeat, laneAddress}
 
 class SoftMax(elements: Int, parallelism: Int, inputWidth: Int, outputWidth: Int, inputScale: Double,
               outputScale: Double, outputZeroPoint: Int, fractionalBits: Int = 24) extends Module {
@@ -15,11 +16,9 @@ class SoftMax(elements: Int, parallelism: Int, inputWidth: Int, outputWidth: Int
   require(outputScale > 0.0 && java.lang.Double.isFinite(outputScale))
   require(fractionalBits > 0 && fractionalBits <= 52)
 
-  private def counterWidth(size: Int): Int = math.max(1, log2Ceil(size))
-
-  private val inputMinimum = -(BigInt(1) << (inputWidth - 1))
-  private val outputMinimum = -(BigInt(1) << (outputWidth - 1))
-  private val outputMaximum = (BigInt(1) << (outputWidth - 1)) - 1
+  private val inputMinimum = QuantizedMath.signedMinimum(inputWidth)
+  private val outputMinimum = QuantizedMath.signedMinimum(outputWidth)
+  private val outputMaximum = QuantizedMath.signedMaximum(outputWidth)
   private val exponentialWidth = fractionalBits + 1
   private val sumWidth = fractionalBits + log2Ceil(elements) + 2
   private val fixedOne = BigInt(1) << fractionalBits
@@ -30,10 +29,7 @@ class SoftMax(elements: Int, parallelism: Int, inputWidth: Int, outputWidth: Int
   require(BigInt(outputZeroPoint) <= outputMaximum)
   require(probabilityLevels > 0)
 
-  val io = IO(new Bundle {
-    val in = Flipped(Decoupled(new TensorBeat(parallelism, inputWidth)))
-    val out = Decoupled(new TensorBeat(parallelism, outputWidth))
-  })
+  val io = IO(new TensorStreamIO(parallelism, inputWidth, outputWidth))
 
   // exp(-difference * inputScale), stored using fractionalBits fractional bits.
   // The difference ranges from zero to 2^inputWidth - 1.
@@ -44,80 +40,56 @@ class SoftMax(elements: Int, parallelism: Int, inputWidth: Int, outputWidth: Int
     }
   )
 
-  val inputBuffer = Reg(Vec(elements, SInt(inputWidth.W)))
   val exponentialBuffer = Reg(Vec(elements, UInt(exponentialWidth.W)))
 
   val collect :: expSum :: emit :: Nil = Enum(3)
   val state = RegInit(collect)
 
-  val inputIndex = RegInit(0.U(counterWidth(elements).W))
   val workIndex = RegInit(0.U(counterWidth(elements).W))
   val outputIndex = RegInit(0.U(counterWidth(elements).W))
 
   val maximum = RegInit(inputMinimum.S(inputWidth.W))
   val normalizationSum = RegInit(0.U(sumWidth.W))
 
-  // Input collection
-  io.in.ready := state === collect
+  val inputCollector = Module(new TensorCollector(elements, parallelism, inputWidth))
+  inputCollector.io.in.valid := io.in.valid && state === collect
+  inputCollector.io.in.bits := io.in.bits
+  io.in.ready := state === collect && inputCollector.io.in.ready
 
-  val finalInputBeat = inputIndex +& parallelism.U >= elements.U
+  val inputData = inputCollector.io.data
+
   val inputBeatMaximum = (0 until parallelism).map { lane =>
-    val elementIndex = inputIndex +& lane.U
-    val validLane = elementIndex < elements.U
-
-    Mux(validLane, io.in.bits.data(lane), inputMinimum.S(inputWidth.W))
+    Mux(io.in.bits.laneValid(lane), io.in.bits.data(lane), inputMinimum.S(inputWidth.W))
   }.reduce { (left, right) => Mux(left > right, left, right) }
 
   when(io.in.fire) {
-    assert(io.in.bits.last === finalInputBeat, "TensorBeat.last does not match the SoftMax input shape")
-
-    for (lane <- 0 until parallelism) {
-      val elementIndex = inputIndex +& lane.U
-      val validLane = elementIndex < elements.U
-      val safeIndex = Mux(validLane, elementIndex, 0.U)
-
-      assert(io.in.bits.laneValid(lane) === validLane, "TensorBeat.laneValid does not match the SoftMax input shape")
-
-      when(validLane) {
-        inputBuffer(safeIndex) := io.in.bits.data(lane)
-      }
-    }
-
     maximum := Mux(inputBeatMaximum > maximum, inputBeatMaximum, maximum)
-
-    when(finalInputBeat) {
-      inputIndex := 0.U
+    when(inputCollector.io.complete) {
       workIndex := 0.U
       normalizationSum := 0.U
       state := expSum
-    }.otherwise {
-      inputIndex := inputIndex + parallelism.U
     }
   }
 
   //Exponential calculation and accumulation
-  val finalWorkBeat = workIndex +& parallelism.U >= elements.U
+  val finalWorkBeat = finalBeat(workIndex, parallelism, elements)
   val laneExponentials = Wire(Vec(parallelism, UInt(exponentialWidth.W)))
   for (lane <- 0 until parallelism) {
-    val elementIndex = workIndex +& lane.U
-    val validLane = elementIndex < elements.U
-    val safeIndex = Mux(validLane, elementIndex, 0.U)
-    val inputValue = Mux(validLane, inputBuffer(safeIndex), maximum)
+    val address = laneAddress(workIndex, lane, elements)
+    val inputValue = Mux(address.valid, inputData(address.safeIndex), maximum)
 
     // The expanded subtraction is required because an INT8 difference can range from zero to 255.
     val difference = (maximum -& inputValue).asUInt
     val tableIndex = difference(inputWidth - 1, 0)
-    laneExponentials(lane) := Mux(validLane, exponentialTable(tableIndex), 0.U)
+    laneExponentials(lane) := Mux(address.valid, exponentialTable(tableIndex), 0.U)
   }
 
   val beatSum = laneExponentials.foldLeft(0.U(sumWidth.W)) { (sum, exponential) => sum + exponential }
   when(state === expSum) {
     for (lane <- 0 until parallelism) {
-      val elementIndex = workIndex +& lane.U
-      val validLane = elementIndex < elements.U
-      val safeIndex = Mux(validLane, elementIndex, 0.U)
-      when(validLane) {
-        exponentialBuffer(safeIndex) := laneExponentials(lane)
+      val address = laneAddress(workIndex, lane, elements)
+      when(address.valid) {
+        exponentialBuffer(address.safeIndex) := laneExponentials(lane)
       }
     }
 
@@ -134,55 +106,32 @@ class SoftMax(elements: Int, parallelism: Int, inputWidth: Int, outputWidth: Int
   }
 
   //Probability normalization and output
-  val finalOutputBeat = outputIndex +& parallelism.U >= elements.U
+  val finalOutputBeat = finalBeat(outputIndex, parallelism, elements)
+  inputCollector.io.release := state === emit && io.out.fire && finalOutputBeat
 
-  /*
-   * Prevent an inactive combinational divider from seeing zero before the
-   * normalization sum has been calculated.
-   */
+  // Prevent an inactive combinational divider from seeing zero before the
+  // normalization sum has been calculated.
   val safeNormalizationSum = Mux(normalizationSum === 0.U, 1.U, normalizationSum)
 
   io.out.valid := state === emit
   io.out.bits.last := finalOutputBeat
 
   for (lane <- 0 until parallelism) {
-    val elementIndex = outputIndex +& lane.U
-    val validLane = elementIndex < elements.U
-    val safeIndex = Mux(validLane, elementIndex, 0.U)
-    val exponential = Mux(validLane, exponentialBuffer(safeIndex), 0.U)
+    val address = laneAddress(outputIndex, lane, elements)
+    val exponential = Mux(address.valid, exponentialBuffer(address.safeIndex), 0.U)
 
     // probabilityLevels is normally 127 for signed INT8 SoftMax output: round(exponential * 127 / normalizationSum)
     val numerator = exponential * probabilityLevels.U
-    val quotient = numerator / safeNormalizationSum
-    val remainder = numerator % safeNormalizationSum
-
-    // Round to nearest, ties to even.
-    val twiceRemainder = remainder << 1
-
-    val roundUp = twiceRemainder.asUInt > safeNormalizationSum || (
-      twiceRemainder === safeNormalizationSum && quotient(0))
-
-    val rounded = quotient +& roundUp.asUInt
+    val rounded = QuantizedMath.divideRoundEven(numerator, safeNormalizationSum)
     val shifted = rounded.zext + outputZeroPoint.S
-    val outputValue = Wire(SInt(outputWidth.W))
-    when(!validLane) {
-      outputValue := 0.S
-    }.elsewhen(shifted < outputMinimum.S) {
-      outputValue := outputMinimum.S(outputWidth.W)
-    }.elsewhen(shifted > outputMaximum.S) {
-      outputValue := outputMaximum.S(outputWidth.W)
-    }.otherwise {
-      outputValue := shifted
-    }
-    io.out.bits.data(lane) := outputValue
-    io.out.bits.laneValid(lane) := validLane
+    io.out.bits.data(lane) := Mux(address.valid, QuantizedMath.clampSigned(shifted, outputWidth), 0.S)
+    io.out.bits.laneValid(lane) := address.valid
   }
 
   // Only advance while the consumer accepts the current output beat.
   // Keeps data, laneValid and last stable during backpressure.
   when(io.out.fire) {
     when(finalOutputBeat) {
-      inputIndex := 0.U
       workIndex := 0.U
       outputIndex := 0.U
       maximum := inputMinimum.S(inputWidth.W)
