@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from ..graph import extract_attributes, resolve_qdq_source, resolve_static_tensor
+from ..graph import extract_attributes, resolve_quantized_source, resolve_static_tensor
 
 
 def extract_reshape(node, context):
@@ -10,9 +10,11 @@ def extract_reshape(node, context):
     if shape is None or shape.ndim != 1 or not np.issubdtype(shape.dtype, np.integer):
         raise ValueError(f"Reshape '{node.name}' requires a static integer target shape")
 
-    input_name = resolve_qdq_source(node.input[0], context.producers)
+    input_name, quantization_source = resolve_quantized_source(node.input[0], context.producers)
     output_name = node.output[0]
-    if input_name in context.quantization:
+    if quantization_source in context.quantization:
+        context.quantization[output_name] = dict(context.quantization[quantization_source])
+    elif input_name in context.quantization:
         context.quantization[output_name] = dict(context.quantization[input_name])
 
     attributes = extract_attributes(node)
@@ -28,10 +30,11 @@ def extract_reshape(node, context):
 
 
 def extract_flatten(node, context):
+    input_name, _ = resolve_quantized_source(node.input[0], context.producers)
     return {
         "name": node.name,
         "type": "Flatten",
-        "input": resolve_qdq_source(node.input[0], context.producers),
+        "input": input_name,
         "output": node.output[0],
         "attributes": extract_attributes(node),
     }

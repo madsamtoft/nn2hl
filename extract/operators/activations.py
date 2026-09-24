@@ -2,20 +2,16 @@
 
 import numpy as np
 
-from ..graph import extract_attributes, resolve_qdq_source
-from ..quantization import make_quantization_description
+from ..graph import extract_attributes
+from ..quantization import make_input_quantization_description, make_quantization_description
 
 
 ACTIVATION_TYPES = ("Relu", "LeakyRelu", "Sigmoid", "Tanh", "Softmax")
 
 
-def _ensure_softmax_output_quantization(node, context, input_name):
+def _ensure_softmax_output_quantization(node, context, input_quantization):
     output_name = node.output[0]
     if output_name in context.quantization:
-        return
-
-    input_quantization = context.quantization.get(input_name)
-    if input_quantization is None:
         return
 
     dtype = np.dtype(input_quantization["type"])
@@ -34,15 +30,17 @@ def _ensure_softmax_output_quantization(node, context, input_name):
 
 
 def extract_activation(node, context):
-    input_name = resolve_qdq_source(node.input[0], context.producers)
+    input_quantization = make_input_quantization_description(
+        node.input[0], context.producers, context.quantization
+    )
     attributes = extract_attributes(node)
     if node.op_type == "Softmax":
         attributes.setdefault("axis", -1)
-        _ensure_softmax_output_quantization(node, context, input_name)
+        _ensure_softmax_output_quantization(node, context, input_quantization)
     return {
         "name": node.name,
         "type": node.op_type,
-        "input": make_quantization_description(input_name, context.quantization),
+        "input": input_quantization,
         "output": make_quantization_description(node.output[0], context.quantization),
         "attributes": attributes,
     }

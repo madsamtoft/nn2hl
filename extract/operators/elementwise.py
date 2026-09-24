@@ -1,14 +1,17 @@
 """Multi-input elementwise operator descriptions."""
 
-from ..graph import extract_attributes, resolve_qdq_source
-from ..quantization import make_quantization_description
+from ..graph import extract_attributes
+from ..quantization import make_input_quantization_description, make_quantization_description
 
 
 def extract_add(node, context):
     if len(node.input) != 2:
         raise ValueError(f"Add '{node.name}' requires exactly two inputs")
 
-    inputs = [resolve_qdq_source(name, context.producers) for name in node.input]
+    inputs = [
+        make_input_quantization_description(name, context.producers, context.quantization)
+        for name in node.input
+    ]
     output_name = node.output[0]
     activation = None
     output_consumers = context.consumers.get(output_name, [])
@@ -18,10 +21,7 @@ def extract_add(node, context):
     return {
         "name": node.name,
         "type": "Add",
-        "inputs": [
-            make_quantization_description(name, context.quantization)
-            for name in inputs
-        ],
+        "inputs": inputs,
         "activation": activation,
         "output": make_quantization_description(output_name, context.quantization),
         "attributes": extract_attributes(node),

@@ -6,8 +6,9 @@ from .graph import (
     get_identity_map,
     get_initializer_map,
     get_producer_map,
+    resolve_hardware_source,
     resolve_initializer,
-    resolve_qdq_source,
+    resolve_quantized_source,
     scalar_value,
 )
 from .serialization import sanitize_name, write_hex
@@ -38,16 +39,20 @@ def export_biases(model, initializers, quantization, output_dir, parameters):
         if node.op_type not in {"Conv", "Gemm"} or len(node.input) < 3 or not node.input[2]:
             continue
 
-        input_name = resolve_qdq_source(node.input[0], producers)
-        weight_name = resolve_qdq_source(node.input[1], producers)
-        bias_name = resolve_qdq_source(node.input[2], producers)
-        if input_name not in quantization or weight_name not in quantization:
+        input_name, input_quantization = resolve_quantized_source(node.input[0], producers)
+        weight_name, weight_quantization = resolve_quantized_source(node.input[1], producers)
+        bias_name = resolve_hardware_source(node.input[2], producers)
+        if input_quantization not in quantization:
+            input_quantization = input_name
+        if weight_quantization not in quantization:
+            weight_quantization = weight_name
+        if input_quantization not in quantization or weight_quantization not in quantization:
             continue
 
         bias = export_bias(
             bias_name,
-            quantization[input_name]["scale"],
-            quantization[weight_name]["scale"],
+            quantization[input_quantization]["scale"],
+            quantization[weight_quantization]["scale"],
             initializers,
             output_dir,
         )

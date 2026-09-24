@@ -1,22 +1,25 @@
 """Parameterized Conv and Gemm operator descriptions."""
 
-from ..graph import extract_attributes, resolve_layer_output, resolve_qdq_source
-from ..quantization import make_quantization_description
+from ..graph import extract_attributes, resolve_hardware_source, resolve_layer_output
+from ..quantization import make_input_quantization_description, make_quantization_description
 
 
 def extract_layer(node, context):
     if len(node.input) < 2:
         raise ValueError(f"Missing layer inputs at '{node.name}'")
 
-    input_name = resolve_qdq_source(node.input[0], context.producers)
-    weight_name = resolve_qdq_source(node.input[1], context.producers)
+    input_quant = make_input_quantization_description(
+        node.input[0], context.producers, context.quantization
+    )
+    weight_quant = make_input_quantization_description(
+        node.input[1], context.producers, context.quantization
+    )
+    weight_name = weight_quant["tensor"]
     bias_name = (
-        resolve_qdq_source(node.input[2], context.producers)
+        resolve_hardware_source(node.input[2], context.producers)
         if len(node.input) >= 3 and node.input[2]
         else None
     )
-    input_quant = make_quantization_description(input_name, context.quantization)
-    weight_quant = make_quantization_description(weight_name, context.quantization)
     output_name, activation, _ = resolve_layer_output(
         node, context.consumers, context.quantization
     )

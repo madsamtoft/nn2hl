@@ -12,7 +12,7 @@ from .graph import (
     extract_outputs,
     get_initializer_map,
     get_producer_map,
-    resolve_qdq_source,
+    resolve_hardware_source,
 )
 from .operators import extract_hardware_nodes
 from .parameters import export_biases, export_parameters
@@ -68,7 +68,7 @@ def extract_model(onnx_path, output_dir):
 
     producers = get_producer_map(model)
     for output in description["outputs"]:
-        output["tensor"] = resolve_qdq_source(output["name"], producers)
+        output["tensor"] = resolve_hardware_source(output["name"], producers)
 
     json_path = output_dir / "model.json"
     with json_path.open("w") as file:

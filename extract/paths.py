@@ -10,10 +10,8 @@ def resolve_exports(model, artifact_dir=None):
     artifact_dir = ARTIFACT_DIR if artifact_dir is None else Path(artifact_dir)
     manifest_path = artifact_dir / f"{model}_exports.json"
     if not manifest_path.is_file():
-        raise FileNotFoundError(
-            f"Export manifest not found: {manifest_path}. Rerun training to create it, "
-            "or use python -m extract with explicit ONNX paths."
-        )
+        raise FileNotFoundError(f"Export manifest not found: {manifest_path}. Rerun training to create it, "
+                                "or use python -m extract with explicit ONNX paths.")
 
     manifest = json.loads(manifest_path.read_text())
     if manifest.get("model") != model or manifest.get("qat") is not True or not manifest.get("exports"):

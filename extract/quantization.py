@@ -2,7 +2,13 @@
 
 import numpy as np
 
-from .graph import get_identity_map, get_initializer_map, resolve_initializer, scalar_value
+from .graph import (
+    get_identity_map,
+    get_initializer_map,
+    resolve_initializer,
+    resolve_quantized_source,
+    scalar_value,
+)
 
 def extract_quantization(model):
     initializers = get_initializer_map(model)
@@ -40,3 +46,11 @@ def make_quantization_description(tensor_name, quantization):
         "scale": q["scale"],
         "zero_point": q["zero_point"],
     }
+
+def make_input_quantization_description(tensor_name, producers, quantization):
+    hardware_source, quantization_source = resolve_quantized_source(tensor_name, producers)
+    if quantization_source not in quantization:
+        quantization_source = hardware_source
+    description = make_quantization_description(quantization_source, quantization)
+    description["tensor"] = hardware_source
+    return description

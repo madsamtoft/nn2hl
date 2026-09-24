@@ -6,7 +6,6 @@ from pathlib import Path
 from .paths import resolve_exports
 from .pipeline import extract_paths
 
-
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Export an ONNX model for Chisel")
     parser.add_argument("--model", help="Training model name from an export manifest")
@@ -15,7 +14,6 @@ def parse_args(argv=None):
     if bool(args.model) == bool(args.paths):
         parser.error("Provide either --model NAME or one or more ONNX paths")
     return args
-
 
 def main(argv=None):
     args = parse_args(argv)

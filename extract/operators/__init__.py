@@ -6,8 +6,7 @@ from .elementwise import extract_add
 from .layers import extract_layer
 from .pooling import extract_max_pool
 from .shapes import extract_flatten, extract_reshape
-from ..graph import extract_inputs, get_consumer_map, get_producer_map, resolve_qdq_source
-
+from ..graph import extract_inputs, get_consumer_map, get_producer_map, resolve_hardware_source
 
 IGNORED_OPERATOR_TYPES = {"Identity", "Constant", "QuantizeLinear", "DequantizeLinear"}
 
@@ -21,17 +20,14 @@ OPERATOR_EXTRACTORS = {
     "Reshape": extract_reshape,
 }
 
-
 def _tensor_name(value):
     return value["tensor"] if isinstance(value, dict) else value
-
 
 def _input_tensors(node):
     values = node.get("inputs")
     if values is None:
         values = [node["input"]]
     return [_tensor_name(value) for value in values]
-
 
 def validate_connections(model, nodes):
     available = {item["name"] for item in extract_inputs(model)}
@@ -43,10 +39,9 @@ def validate_connections(model, nodes):
 
     producers = get_producer_map(model)
     for output in model.graph.output:
-        source = resolve_qdq_source(output.name, producers)
+        source = resolve_hardware_source(output.name, producers)
         if source not in available:
             raise ValueError(f"Unresolved graph output '{output.name}' from '{source}'")
-
 
 def extract_hardware_nodes(model, quantization, parameters):
     producers = get_producer_map(model)
@@ -76,7 +71,6 @@ def extract_hardware_nodes(model, quantization, parameters):
 
     validate_connections(model, nodes)
     return nodes
-
 
 __all__ = [
     "IGNORED_OPERATOR_TYPES",
