@@ -39,7 +39,10 @@ class TensorBufferTest extends AnyFlatSpec with ChiselScalatestTester {
       }
     }
 
-    test(new TensorBuffer(elements, lanes, dataWidth)) { dut =>
+    test(new TensorBuffer(elements, lanes, dataWidth)).withAnnotations(Seq(
+      WriteVcdAnnotation,
+      VerilatorBackendAnnotation
+    )) { dut =>
       val unsent = mutable.Queue.empty[Beat]
       val expected = mutable.Queue.empty[Beat]
 

@@ -66,6 +66,7 @@ class MACArray(parallelism: Int, dataWidth: Int, accWidth: Int) extends Module {
     }
 
     // MAC registers contain the complete accumulation
+    // TODO: This state might be redundant
     is(captureResult) {
       for (lane <- 0 until parallelism) {
         resultReg(lane) := macs(lane).io.result

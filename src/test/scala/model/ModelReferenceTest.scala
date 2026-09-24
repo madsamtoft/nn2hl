@@ -32,8 +32,8 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
 
       try {
         test(new NodeTop(model, node, inputInfo.shape, inputInfo.bits, outputInfo.shape,
-          outputInfo.bits, parallelism)
-        ).withAnnotations(Seq(
+          outputInfo.bits, parallelism)).withAnnotations(Seq(
+          WriteVcdAnnotation,
           VerilatorBackendAnnotation,
           VerilatorFlags(Seq("--output-split", "20000", "--output-split-cfuncs", "20000")
           ))) { dut =>

@@ -42,8 +42,10 @@ class TanhTest extends AnyFlatSpec with ChiselScalatestTester {
   for (((shape, inputScale, outputScale, inputZeroPoint, outputZeroPoint, parallelism), testIndex)
          <- configurations.zipWithIndex) {
     it should s"apply Tanh to shape ${shape.mkString("[", ", ", "]")} with parallelism $parallelism - test $testIndex" in {
-      test(new Tanh(parallelism, activationBitWidth, activationBitWidth, inputScale, outputScale,
-        inputZeroPoint, outputZeroPoint)).withAnnotations(Seq(VerilatorBackendAnnotation)) { dut =>
+      test(new Tanh(parallelism, activationBitWidth, activationBitWidth, inputScale, outputScale, inputZeroPoint, outputZeroPoint)).withAnnotations(Seq(
+        WriteVcdAnnotation,
+        VerilatorBackendAnnotation
+      )) { dut =>
         dut.io.in.valid.poke(false.B)
         dut.io.out.ready.poke(false.B)
         dut.clock.step()

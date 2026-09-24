@@ -12,7 +12,10 @@ class MACTest extends AnyFlatSpec with ChiselScalatestTester {
   private val accWidth = accumulatorBitWidth
 
   it should "compute MAC operation correctly" in {
-    test(new MAC(dataWidth, accWidth)) { dut =>
+    test(new MAC(dataWidth, accWidth)).withAnnotations(Seq(
+      WriteVcdAnnotation,
+      VerilatorBackendAnnotation
+    )) { dut =>
       val repetitions = 10
       for (_ <- 0 until repetitions) {
         val x = randomSigned(dataWidth)

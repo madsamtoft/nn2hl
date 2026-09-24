@@ -47,9 +47,10 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
       val weightFile = writeHex(weights.flatten.flatten.flatten, weightBitWidth)
       val biasFile = writeHex(biases, biasBitWidth)
 
-      test(new Conv(channels, outputs, height, width, kernel, stride, padding, parallelism, weightFile.toString, biasFile.toString)
-      ).withAnnotations(Seq(VerilatorBackendAnnotation)
-      ) { dut =>
+      test(new Conv(channels, outputs, height, width, kernel, stride, padding, parallelism, weightFile.toString, biasFile.toString)).withAnnotations(Seq(
+          WriteVcdAnnotation,
+          VerilatorBackendAnnotation
+        )) { dut =>
         val outH = (height + 2 * padding - kernel) / stride + 1
         val outW = (width + 2 * padding - kernel) / stride + 1
 

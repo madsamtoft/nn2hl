@@ -45,9 +45,10 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
   for (((shape, inputWidth, outputWidth, scale, outputZeroPoint, parallelism), testIndex)
          <- configurations.zipWithIndex) {
     it should s"requantize shape ${shape.mkString("[", ", ", "]")} - test $testIndex" in {
-      test(new Requantize(parallelism, inputWidth, outputWidth, scale, outputZeroPoint)
-      ).withAnnotations(Seq(VerilatorBackendAnnotation)
-      ) { dut =>
+      test(new Requantize(parallelism, inputWidth, outputWidth, scale, outputZeroPoint)).withAnnotations(Seq(
+        WriteVcdAnnotation,
+        VerilatorBackendAnnotation
+      )) { dut =>
         dut.io.in.valid.poke(false.B)
         dut.io.out.ready.poke(false.B)
         dut.clock.step()
@@ -85,9 +86,10 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
     val scale = 0.5
     val outputZeroPoint = 0
 
-    test(new Requantize(parallelism, inputWidth, outputWidth, scale, outputZeroPoint)
-    ).withAnnotations(Seq(VerilatorBackendAnnotation)
-    ) { dut =>
+    test(new Requantize(parallelism, inputWidth, outputWidth, scale, outputZeroPoint)).withAnnotations(Seq(
+      WriteVcdAnnotation,
+      VerilatorBackendAnnotation
+    )) { dut =>
       dut.io.in.valid.poke(false.B)
       dut.io.out.ready.poke(false.B)
       dut.clock.step()

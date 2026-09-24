@@ -1,13 +1,10 @@
 import chisel3._
 import chiseltest._
-import chiseltest.internal.CachingAnnotation
 import chiseltest.simulator.VerilatorBackendAnnotation
-
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.nio.file.{Files, Paths}
-
 import model._
 import testHelper.ReferenceUtils._
 import testHelper.TestUtils._
@@ -64,9 +61,10 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
       }
     }
 
-    test(new ModelTop(modelName, parallelism))
-      .withAnnotations(Seq(VerilatorBackendAnnotation, CachingAnnotation)
-      ) { dut =>
+    test(new ModelTop(modelName, parallelism)).withAnnotations(Seq(
+        WriteVcdAnnotation,
+        VerilatorBackendAnnotation
+      )) { dut =>
 
         dut.clock.setTimeout(0)
         dut.io.in.valid.poke(false.B)

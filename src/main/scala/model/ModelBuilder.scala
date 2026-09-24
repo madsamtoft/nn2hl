@@ -23,6 +23,16 @@ object ModelBuilder {
     HardwareTensor(operatorOut.bits, shape, bitWidth, input.lanes, operatorOut.valid, outputReady)
   }
 
+  /** Add hardware buffering without changing the model's node list or tensor metadata. */
+  def buildMemory(name: String, input: HardwareTensor, bufferedTensors: Int = 1): HardwareTensor = {
+    require(input.shape.nonEmpty && input.shape.forall(_ > 0), s"Memory '$name' requires a positive tensor shape")
+    val elements = input.shape.foldLeft(BigInt(1))((count, size) => count * size)
+    require(elements <= Int.MaxValue, s"Memory '$name' tensor is too large")
+    val buffer = Module(new TensorBuffer(elements.toInt, input.lanes, input.bitWidth, bufferedTensors))
+    buffer.suggestName(name.replaceAll("[^A-Za-z0-9_]", "_"))
+    connectOperator(input, buffer.io.in, buffer.io.out, input.shape, input.bitWidth)
+  }
+
   def build(model: QuantizedModel, node: ModelNode, input: HardwareTensor, parallelism: Int): HardwareTensor = {
     require(input.lanes == parallelism, s"Node '${node.name}' received ${input.lanes} lanes, expected $parallelism")
     node match {
@@ -36,12 +46,6 @@ object ModelBuilder {
       case node: TanhNode => buildTanh(node, input, parallelism)
       case other => throw new IllegalArgumentException(s"Unsupported node type: ${other.nodeType}")
     }
-  }
-
-  def buildMemory(name: String, input: HardwareTensor): HardwareTensor = {
-    val memory = Module(new TensorBuffer(input.shape.product, input.lanes, input.bitWidth))
-    memory.suggestName(name.replaceAll("[^A-Za-z0-9_]", "_"))
-    connectOperator(input, memory.io.in, memory.io.out, input.shape, input.bitWidth)
   }
 
   private def buildConv(model: QuantizedModel, node: ConvNode, input: HardwareTensor, parallelism: Int): HardwareTensor = {

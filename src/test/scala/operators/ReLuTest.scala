@@ -31,9 +31,10 @@ class ReLuTest extends AnyFlatSpec with ChiselScalatestTester {
 
   for (((shape, parallelism), testIndex) <- configurations.zipWithIndex) {
     it should s"apply ReLU to shape ${shape.mkString("[", ", ", "]")} with parallelism $parallelism - test $testIndex" in {
-      test(new ReLu(parallelism, accumulatorBitWidth)
-      ).withAnnotations(Seq(VerilatorBackendAnnotation)
-      ) { dut =>
+      test(new ReLu(parallelism, accumulatorBitWidth)).withAnnotations(Seq(
+        WriteVcdAnnotation,
+        VerilatorBackendAnnotation
+      )) { dut =>
         dut.io.in.valid.poke(false.B)
         dut.io.out.ready.poke(false.B)
         dut.clock.step()

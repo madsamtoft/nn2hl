@@ -45,9 +45,10 @@ class LinearTest extends AnyFlatSpec with ChiselScalatestTester {
       val weightFile = writeHex(weights.flatten, weightBitWidth)
       val biasFile = writeHex(biases, biasBitWidth)
 
-      test(new Linear(inputs, outputs, parallelism, weightFile.toString, biasFile.toString)
-      ).withAnnotations(Seq(VerilatorBackendAnnotation)
-      ) { dut =>
+      test(new Linear(inputs, outputs, parallelism, weightFile.toString, biasFile.toString)).withAnnotations(Seq(
+        WriteVcdAnnotation,
+        VerilatorBackendAnnotation
+      )) { dut =>
         dut.clock.setTimeout(0)
 
         // Initial handshake state
