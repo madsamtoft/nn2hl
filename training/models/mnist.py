@@ -4,6 +4,9 @@ from torch import nn
 class MNISTCNN(nn.Module):
     """Conventional convolutional MNIST classifier with probability outputs.
 
+    MaxPool and Softmax are kept explicit so the exported graph exercises the
+    wider operator set intended for the hardware generator.
+
     Input: [N, 1, 28, 28]
     Output: [N, 10] class probabilities
     """

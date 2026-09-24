@@ -1,0 +1,46 @@
+"""Parameterized Conv and Gemm operator descriptions."""
+
+from ..graph import extract_attributes, resolve_layer_output, resolve_qdq_source
+from ..quantization import make_quantization_description
+
+
+def extract_layer(node, context):
+    if len(node.input) < 2:
+        raise ValueError(f"Missing layer inputs at '{node.name}'")
+
+    input_name = resolve_qdq_source(node.input[0], context.producers)
+    weight_name = resolve_qdq_source(node.input[1], context.producers)
+    bias_name = (
+        resolve_qdq_source(node.input[2], context.producers)
+        if len(node.input) >= 3 and node.input[2]
+        else None
+    )
+    input_quant = make_quantization_description(input_name, context.quantization)
+    weight_quant = make_quantization_description(weight_name, context.quantization)
+    output_name, activation, _ = resolve_layer_output(
+        node, context.consumers, context.quantization
+    )
+    output_quant = make_quantization_description(output_name, context.quantization)
+    accumulator_scale = input_quant["scale"] * weight_quant["scale"]
+
+    return {
+        "name": node.name,
+        "type": "Linear" if node.op_type == "Gemm" else "Conv",
+        "input": input_quant,
+        "weight": {"name": weight_name, **context.parameters[weight_name]},
+        "bias": (
+            {"name": bias_name, **context.parameters[bias_name]}
+            if bias_name is not None and bias_name in context.parameters
+            else None
+        ),
+        "accumulator": {
+            "type": "int32",
+            "bits": 32,
+            "signed": True,
+            "scale": accumulator_scale,
+        },
+        "activation": activation,
+        "requantization": {"scale": accumulator_scale / output_quant["scale"]},
+        "output": output_quant,
+        "attributes": extract_attributes(node),
+    }
