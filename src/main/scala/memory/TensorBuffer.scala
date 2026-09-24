@@ -2,8 +2,9 @@ package memory
 
 import chisel3._
 import helpers.BuildMode
-import operators.operatorHelper.StreamTypes.TensorBeat
-import operators.operatorHelper.TensorStreamIO
+import memory.helper.StreamTypes.TensorBeat
+import operators.helper.TensorStreamIO
+
 
 /** Inter-node FIFO; preserves all lanes, laneValid, and last without changing tensor shape. */
 class TensorBuffer(elements: Int, lanes: Int, dataWidth: Int, bufferedTensors: Int = 1, useFpgaRam: Boolean = BuildMode.useFpgaRam) extends Module {

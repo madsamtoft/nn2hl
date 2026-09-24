@@ -5,7 +5,8 @@ import chisel3.util._
 import chisel3.util.experimental.loadMemoryFromFileInline
 import firrtl.annotations.MemoryLoadFileType
 
-import operators.helper.{MACArray, TensorCollector, TensorStreamIO}
+import operators.helper.{MACArray, TensorStreamIO}
+import memory.PingPongTensorBuffer
 import operators.helper.TensorStream.{counterWidth, finalBeat, laneAddress}
 import topHelper.DataTypes._
 
@@ -36,7 +37,7 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
 
   val io = IO(new TensorStreamIO(parallelism, activationBitWidth, accumulatorBitWidth))
 
-  val loadInput :: readParameters :: accumulate :: waitMacResult :: Nil = Enum(4)
+  val loadInput :: readParameters :: readInputs :: accumulate :: waitMacResult :: Nil = Enum(5)
   val state = RegInit(loadInput)
 
   val outputIndex = RegInit(0.U(counterWidth(totalOutputs).W))
@@ -44,13 +45,13 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
   val kernelY = RegInit(0.U(counterWidth(kernelSize).W))
   val kernelX = RegInit(0.U(counterWidth(kernelSize).W))
 
-  val inputCollector = Module(new TensorCollector(totalInputs, parallelism, activationBitWidth))
+  val inputCollector = Module(new PingPongTensorBuffer(totalInputs, parallelism, activationBitWidth, parallelism))
 
-  inputCollector.io.in.valid := io.in.valid && state === loadInput
+  inputCollector.io.in.valid := io.in.valid
   inputCollector.io.in.bits := io.in.bits
-  io.in.ready := state === loadInput && inputCollector.io.in.ready
+  io.in.ready := inputCollector.io.in.ready
 
-  val inputData = inputCollector.io.data
+  inputCollector.io.readEnable := state === readParameters || state === readInputs
   val finalOutputBeat = finalBeat(outputIndex, parallelism, totalOutputs)
 
   inputCollector.io.release := state === waitMacResult && io.out.fire && finalOutputBeat
@@ -63,12 +64,22 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
 
   val weightRead = Wire(Vec(parallelism, SInt(weightBitWidth.W)))
   val biasRead = Wire(Vec(parallelism, SInt(biasBitWidth.W)))
+  // Parameter RAM returns after the first request cycle. Preserve its values
+  // if activation reads need extra cycles to resolve stripe conflicts.
+  val parametersReturning = RegNext(state === readParameters, false.B)
+  val heldWeights = Reg(Vec(parallelism, SInt(weightBitWidth.W)))
+  val heldBiases = Reg(Vec(parallelism, SInt(biasBitWidth.W)))
   val biasReg = RegInit(VecInit(Seq.fill(parallelism)(0.S(biasBitWidth.W))))
 
   val firstBeat = inChannel === 0.U && kernelY === 0.U && kernelX === 0.U
   val lastBeat = (inChannel === (inChannels - 1).U) &&
                  (kernelY === (kernelSize - 1).U) &&
                  (kernelX === (kernelSize - 1).U)
+
+  when(parametersReturning) {
+    heldWeights := weightRead
+    when(firstBeat) { heldBiases := biasRead }
+  }
 
   for (lane <- 0 until parallelism) {
     val address = laneAddress(outputIndex, lane, totalOutputs)
@@ -81,7 +92,7 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
 
   when(state === accumulate && firstBeat) {
     for (lane <- 0 until parallelism) {
-      biasReg(lane) := biasRead(lane)
+      biasReg(lane) := Mux(parametersReturning, biasRead(lane), heldBiases(lane))
     }
   }
 
@@ -108,8 +119,10 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
     val flatInputIndex = (inChannel * height.U + safeY) * width.U + safeX
 
     macArray.io.in.bits.laneValid(lane) := address.valid
-    macArray.io.in.bits.y(lane) := Mux(address.valid, weightRead(lane), 0.S)
-    macArray.io.in.bits.x(lane) := Mux(inside, inputData(flatInputIndex), 0.S)
+    macArray.io.in.bits.y(lane) := Mux(address.valid, Mux(parametersReturning, weightRead(lane), heldWeights(lane)), 0.S)
+    inputCollector.io.readAddress(lane) := flatInputIndex
+    inputCollector.io.readMask(lane) := inside
+    macArray.io.in.bits.x(lane) := inputCollector.io.readData(lane)
 
     io.out.bits.data(lane) := macArray.io.out.bits.data(lane) + biasReg(lane).pad(accumulatorBitWidth)
     io.out.bits.laneValid(lane) := macArray.io.out.bits.laneValid(lane)
@@ -120,7 +133,7 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
 
   switch(state) {
     is(loadInput) {
-      when(inputCollector.io.complete) {
+      when(inputCollector.io.available) {
         outputIndex := 0.U
         inChannel := 0.U
         kernelY := 0.U
@@ -130,7 +143,11 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
     }
 
     is(readParameters) {
-      state := accumulate
+      state := Mux(inputCollector.io.readIssuedAll, accumulate, readInputs)
+    }
+
+    is(readInputs) {
+      when(inputCollector.io.readIssuedAll) { state := accumulate }
     }
 
     is(accumulate) {

@@ -3,8 +3,8 @@ package operators.operatorHelper
 import chisel3._
 import chisel3.util._
 
-import operators.operatorHelper.StreamTypes.TensorBeat
-import operators.operatorHelper.TensorStream._
+import memory.helper.StreamTypes.TensorBeat
+import operators.helper.TensorStream._
 
 class TensorCollector(numElements: Int, lanes: Int, dataWidth: Int) extends Module {
   require(numElements > 0)

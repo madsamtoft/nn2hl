@@ -2,7 +2,7 @@ package memory
 
 import chisel3._
 import chisel3.util._
-import helpers.{BuildMode, DualPortRAM}
+import helpers.{BuildMode}
 
 /** FIFO with synchronous RAM storage; depth includes prefetched and pending beats. */
 class RamFifo[T <: Data](gen: T, depth: Int, useFpgaRam: Boolean = BuildMode.useFpgaRam) extends Module {

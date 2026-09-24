@@ -2,10 +2,10 @@ package model
 
 import chisel3._
 import chisel3.util.DecoupledIO
-
 import memory.TensorBuffer
 import operators._
 import memory.helper.StreamTypes.TensorBeat
+import operators.SoftMax
 import topHelper.DataTypes._
 
 case class HardwareTensor(data: TensorBeat, shape: Seq[Int], bitWidth: Int, lanes: Int, valid: Bool, ready: Bool)

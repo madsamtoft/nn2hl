@@ -7,7 +7,8 @@ object ModelGraph {
   case class Result(output: HardwareTensor, nodeOutputs: Seq[HardwareTensor])
 
   private def needsInputBuffer(node: ModelNode, bufferedTensors: Int): Boolean = node match {
-    case _: ConvNode | _: LinearNode | _: SoftMaxNode => bufferedTensors > 0
+    // Conv/Linear own two RAM input banks; an extra FIFO duplicates storage.
+    case _: SoftMaxNode => bufferedTensors > 0
     case _ => false
   }
 

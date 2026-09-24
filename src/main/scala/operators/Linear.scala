@@ -5,7 +5,8 @@ import chisel3.util._
 import chisel3.util.experimental.loadMemoryFromFileInline
 import firrtl.annotations.MemoryLoadFileType
 
-import operators.helper.{MACArray, TensorCollector, TensorStreamIO}
+import operators.helper.{MACArray, TensorStreamIO}
+import memory.PingPongTensorBuffer
 import operators.helper.TensorStream.{counterWidth, finalBeat, laneAddress}
 import topHelper.DataTypes._
 
@@ -17,18 +18,20 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
 
   val io = IO(new TensorStreamIO(parallelism, activationBitWidth, accumulatorBitWidth))
 
-  val loadInput :: readParameters :: accumulate :: waitMacResult :: Nil = Enum(4)
+  val loadInput :: readParameters :: readInputs :: accumulate :: waitMacResult :: Nil = Enum(5)
   val state = RegInit(loadInput)
 
   val outputIndex = RegInit(0.U(counterWidth(outFeatures).W))
   val inFeature = RegInit(0.U(counterWidth(inFeatures).W))
-  val inputCollector = Module(new TensorCollector(inFeatures, parallelism, activationBitWidth))
+  val inputCollector = Module(new PingPongTensorBuffer(inFeatures, parallelism, activationBitWidth, 1))
 
-  inputCollector.io.in.valid := io.in.valid && state === loadInput
+  inputCollector.io.in.valid := io.in.valid
   inputCollector.io.in.bits := io.in.bits
-  io.in.ready := state === loadInput && inputCollector.io.in.ready
+  io.in.ready := inputCollector.io.in.ready
 
-  val inputData = inputCollector.io.data
+  inputCollector.io.readEnable := state === readParameters || state === readInputs
+  inputCollector.io.readAddress(0) := inFeature
+  inputCollector.io.readMask(0) := true.B
   val finalOutputBeat = finalBeat(outputIndex, parallelism, outFeatures)
 
   inputCollector.io.release := state === waitMacResult && io.out.fire && finalOutputBeat
@@ -66,7 +69,7 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
     val address = laneAddress(outputIndex, lane, outFeatures)
 
     macArray.io.in.bits.laneValid(lane) := address.valid
-    macArray.io.in.bits.x(lane) := inputData(inFeature)
+    macArray.io.in.bits.x(lane) := inputCollector.io.readData(0)
     macArray.io.in.bits.y(lane) := Mux(address.valid, weightRead(lane), 0.S)
     io.out.bits.data(lane) := macArray.io.out.bits.data(lane) + biasReg(lane).pad(accumulatorBitWidth)
     io.out.bits.laneValid(lane) := macArray.io.out.bits.laneValid(lane)
@@ -77,7 +80,7 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
 
   switch(state) {
     is(loadInput) {
-      when(inputCollector.io.complete) {
+      when(inputCollector.io.available) {
         outputIndex := 0.U
         inFeature := 0.U
         state := readParameters
@@ -85,7 +88,11 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
     }
 
     is(readParameters) {
-      state := accumulate
+      state := Mux(inputCollector.io.readIssuedAll, accumulate, readInputs)
+    }
+
+    is(readInputs) {
+      when(inputCollector.io.readIssuedAll) { state := accumulate }
     }
 
     is(accumulate) {
