@@ -46,16 +46,6 @@ object ModelBuilder {
     HardwareStreamTensor(opOut.bits, shape, bitWidth, input.lanes, opOut.valid, outputReady)
   }
 
-  private def requireStream(input: HardwareTensor, name: String): HardwareStreamTensor = input match {
-    case stream: HardwareStreamTensor => stream
-    case _: HardwareMemoryTensor => throw new IllegalArgumentException(s"Node '$name' requires streamed input, but received TensorMemory input")
-  }
-
-  private def requireMemory(input: HardwareTensor, name: String): HardwareMemoryTensor = input match {
-    case memory: HardwareMemoryTensor => memory
-    case _: HardwareStreamTensor => throw new IllegalArgumentException(s"Node '$name' requires TensorMemory input, but received streamed input")
-  }
-
   def buildMemory(name: String, input: HardwareStreamTensor): HardwareMemoryTensor = {
     require(input.shape.nonEmpty && input.shape.forall(_ > 0), s"Memory '$name' requires a positive tensor shape")
 
@@ -73,17 +63,17 @@ object ModelBuilder {
     HardwareMemoryTensor(memory.io.read, input.shape, input.bitWidth, input.lanes)
   }
 
-  def build(model: QuantizedModel, node: ModelNode, input: HardwareTensor, parallelism: Int): HardwareStreamTensor = {
+  def build(model: QuantizedModel, node: ModelNode, input: HardwareStreamTensor, parallelism: Int): HardwareStreamTensor = {
     require(input.lanes == parallelism, s"Node '${node.name}' received ${input.lanes} lanes, expected $parallelism")
     node match {
-      case node: ConvNode => buildConv(model, node, requireMemory(input, node.name), parallelism)
-      case node: LinearNode => buildLinear(model, node, requireMemory(input, node.name), parallelism)
-      case node: SoftMaxNode => buildSoftMax(node, requireMemory(input, node.name), parallelism)
-      case node: FlattenNode => buildFlatten(node, requireStream(input, node.name), parallelism)
-      case node: ReLuNode => buildReLu(node, requireStream(input, node.name), parallelism)
-      case node: RequantizeNode => buildRequantize(node, requireStream(input, node.name), parallelism)
-      case node: ReshapeNode => buildReshape(node, requireStream(input, node.name), parallelism)
-      case node: TanhNode => buildTanh(node, requireStream(input, node.name), parallelism)
+      case node: ConvNode => buildConv(model, node,  buildMemory(s"buffer_${node.name}", input), parallelism)
+      case node: LinearNode => buildLinear(model, node, buildMemory(s"buffer_${node.name}", input), parallelism)
+      case node: FlattenNode => buildFlatten(node, input, parallelism)
+      case node: ReLuNode => buildReLu(node, input, parallelism)
+      case node: RequantizeNode => buildRequantize(node, input, parallelism)
+      case node: ReshapeNode => buildReshape(node, input, parallelism)
+      case node: SoftMaxNode => buildSoftMax(node, buildMemory(s"buffer_${node.name}", input), parallelism)
+      case node: TanhNode => buildTanh(node, input, parallelism)
       case other => throw new IllegalArgumentException(s"Unsupported node type: ${other.nodeType}")
     }
   }

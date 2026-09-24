@@ -54,7 +54,7 @@
                 "type": "int8",
                 "bits": 8,
                 "signed": true,
-                "scale": 0.005717759020626545,
+                "scale": 0.005826515145599842,
                 "zero_point": 0
             },
             "bias": {
@@ -67,25 +67,25 @@
                 "type": "int32",
                 "bits": 32,
                 "signed": true,
-                "scale": 4.48451714413255e-05,
+                "scale": 4.5698160707247255e-05,
                 "zero_point": 0
             },
             "accumulator": {
                 "type": "int32",
                 "bits": 32,
                 "signed": true,
-                "scale": 4.48451714413255e-05
+                "scale": 4.5698160707247255e-05
             },
             "activation": "relu",
             "requantization": {
-                "scale": 0.00315439479289199
+                "scale": 0.003310920670081508
             },
             "output": {
                 "tensor": "/conv/Relu_output_0",
                 "type": "int8",
                 "bits": 8,
                 "signed": true,
-                "scale": 0.014216727577149868,
+                "scale": 0.013802251778542995,
                 "zero_point": 0
             },
             "attributes": {
@@ -129,7 +129,7 @@
                 "type": "int8",
                 "bits": 8,
                 "signed": true,
-                "scale": 0.014216727577149868,
+                "scale": 0.013802251778542995,
                 "zero_point": 0
             },
             "weight": {
@@ -143,7 +143,7 @@
                 "type": "int8",
                 "bits": 8,
                 "signed": true,
-                "scale": 0.005555993877351284,
+                "scale": 0.004395033232867718,
                 "zero_point": 0
             },
             "bias": {
@@ -156,25 +156,25 @@
                 "type": "int32",
                 "bits": 32,
                 "signed": true,
-                "scale": 7.898805137461582e-05,
+                "scale": 6.066135525510403e-05,
                 "zero_point": 0
             },
             "accumulator": {
                 "type": "int32",
                 "bits": 32,
                 "signed": true,
-                "scale": 7.898805137461582e-05
+                "scale": 6.066135525510403e-05
             },
             "activation": null,
             "requantization": {
-                "scale": 0.0003536173304914858
+                "scale": 0.0002553226986494558
             },
             "output": {
                 "tensor": "/fc/Gemm_output_0",
                 "type": "int8",
                 "bits": 8,
                 "signed": true,
-                "scale": 0.22337155044078827,
+                "scale": 0.23758700489997864,
                 "zero_point": 0
             },
             "attributes": {
@@ -191,27 +191,27 @@
             "type": "int8"
         },
         "conv.weight": {
-            "scale": 0.005717759020626545,
+            "scale": 0.005826515145599842,
             "zero_point": 0,
             "type": "int8"
         },
         "/conv/Relu_output_0": {
-            "scale": 0.014216727577149868,
+            "scale": 0.013802251778542995,
             "zero_point": 0,
             "type": "int8"
         },
         "/Flatten_output_0": {
-            "scale": 0.014216727577149868,
+            "scale": 0.013802251778542995,
             "zero_point": 0,
             "type": "int8"
         },
         "fc.weight": {
-            "scale": 0.005555993877351284,
+            "scale": 0.004395033232867718,
             "zero_point": 0,
             "type": "int8"
         },
         "/fc/Gemm_output_0": {
-            "scale": 0.22337155044078827,
+            "scale": 0.23758700489997864,
             "zero_point": 0,
             "type": "int8"
         }
@@ -229,7 +229,7 @@
             "type": "int8",
             "bits": 8,
             "signed": true,
-            "scale": 0.005717759020626545,
+            "scale": 0.005826515145599842,
             "zero_point": 0
         },
         "fc.weight": {
@@ -242,7 +242,7 @@
             "type": "int8",
             "bits": 8,
             "signed": true,
-            "scale": 0.005555993877351284,
+            "scale": 0.004395033232867718,
             "zero_point": 0
         },
         "conv.bias": {
@@ -254,7 +254,7 @@
             "type": "int32",
             "bits": 32,
             "signed": true,
-            "scale": 4.48451714413255e-05,
+            "scale": 4.5698160707247255e-05,
             "zero_point": 0
         },
         "fc.bias": {
@@ -266,7 +266,7 @@
             "type": "int32",
             "bits": 32,
             "signed": true,
-            "scale": 7.898805137461582e-05,
+            "scale": 6.066135525510403e-05,
             "zero_point": 0
         }
     }
