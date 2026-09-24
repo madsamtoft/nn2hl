@@ -2,9 +2,21 @@ import torch
 from torch import nn
 from . import Network
 
+
+class ProbabilityNLLLoss(nn.Module):
+    """Negative log-likelihood for models that already return probabilities."""
+
+    def forward(self, probabilities, targets):
+        log_probabilities = probabilities.clamp_min(1e-8).log()
+        return nn.functional.nll_loss(log_probabilities, targets)
+
+
 def get_criterion(task):
     if task == "classification":
         return nn.CrossEntropyLoss()
+
+    if task == "probability_classification":
+        return ProbabilityNLLLoss()
 
     if task == "denoising":
         return nn.MSELoss()
@@ -16,7 +28,7 @@ def get_criterion(task):
 def prepare_batch(task, inputs, labels, device):
     inputs = inputs.to(device)
 
-    if task == "classification":
+    if task in {"classification", "probability_classification"}:
         targets = labels.to(device)
 
         return inputs, targets

@@ -35,6 +35,7 @@ def get_task(name: str) -> Task:
 
     tasks = {
         "classification": lambda: StandardTask("classification"),
+        "probability_classification": lambda: StandardTask("probability_classification"),
         "denoising": lambda: StandardTask("denoising"),
         "gan": GANTask,
     }

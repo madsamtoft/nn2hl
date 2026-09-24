@@ -20,6 +20,7 @@ MODELS := simple_mnist mlp denoising_cnn gan
 MODEL         ?= simple_mnist
 QUANT_MODEL   ?= $(if $(filter gan,$(MODEL)),gan_generator_int8,$(MODEL)_int8)
 DATASET       ?= mnist
+ONNX_FILES    ?=
 
 BATCH_SIZE    ?= 64
 EPOCHS        ?= 5
@@ -61,12 +62,14 @@ PART ?= xc7a200tfbv484-1
 # Main Flow
 # ============================================================================
 
-.PHONY: all train extract inspect reference compile-model
+.PHONY: all train-onnx train extract inspect reference compile-model
 .PHONY: test test-all test-single test-model test-nodes test-operators
 .PHONY: verify verify-model verify-nodes coverage
 .PHONY: ensure-dependencies clean clean-all
 
 all: test
+
+train-onnx: train extract
 
 train:
 	$(PYTHON) -m training.train \
