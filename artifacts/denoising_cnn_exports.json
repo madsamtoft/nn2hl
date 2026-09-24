@@ -1,0 +1,10 @@
+{
+  "model": "denoising_cnn",
+  "qat": true,
+  "exports": [
+    {
+      "name": "denoising_cnn",
+      "onnx": "denoising_cnn_int8.onnx"
+    }
+  ]
+}
