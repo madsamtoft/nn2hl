@@ -4,7 +4,6 @@ import numpy as np
 
 from ..graph import extract_attributes, resolve_quantized_source, resolve_static_tensor
 
-
 def extract_reshape(node, context):
     shape = resolve_static_tensor(node.input[1], context.model)
     if shape is None or shape.ndim != 1 or not np.issubdtype(shape.dtype, np.integer):
@@ -27,7 +26,6 @@ def extract_reshape(node, context):
         "shape": shape.tolist(),
         "attributes": attributes,
     }
-
 
 def extract_flatten(node, context):
     input_name, _ = resolve_quantized_source(node.input[0], context.producers)

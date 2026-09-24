@@ -7,6 +7,7 @@ import firrtl.annotations.MemoryLoadFileType
 
 import operators.operatorHelper.MACArray
 import operators.operatorHelper.StreamTypes._
+import operators.operatorHelper.TensorCollector
 import topHelper.DataTypes._
 
 /** Sequential fully connected layer with streamed tensor input and output. */
@@ -25,36 +26,18 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
   val loadInput :: readParameters :: accumulate :: waitMacResult :: Nil = Enum(4)
   val state = RegInit(loadInput)
 
-  val inputIndex = RegInit(0.U(counterWidth(inFeatures).W))
   val outputIndex = RegInit(0.U(counterWidth(outFeatures).W))
   val inFeature = RegInit(0.U(counterWidth(inFeatures).W))
-  val inputReg = RegInit(VecInit(Seq.fill(inFeatures)(0.S(activationBitWidth.W))))
+  val inputCollector = Module(new TensorCollector(inFeatures, parallelism, activationBitWidth))
 
-  io.in.ready := state === loadInput
+  inputCollector.io.in.valid := io.in.valid && state === loadInput
+  inputCollector.io.in.bits := io.in.bits
+  io.in.ready := state === loadInput && inputCollector.io.in.ready
 
-  val finalInputBeat = inputIndex +& parallelism.U >= inFeatures.U
+  val inputData = inputCollector.io.data
+  val finalOutputBeat = outputIndex +& parallelism.U >= outFeatures.U
 
-  when(io.in.fire) {
-    assert(io.in.bits.last === finalInputBeat, "TensorBeat.last does not match the Linear input shape")
-
-    for (lane <- 0 until parallelism) {
-      val featureIndex = inputIndex +& lane.U
-      val validLane = featureIndex < inFeatures.U
-      assert(io.in.bits.laneValid(lane) === validLane, "TensorBeat.laneValid does not match the Linear input shape")
-      when(validLane) {
-        inputReg(featureIndex) := io.in.bits.data(lane)
-      }
-    }
-
-    when(finalInputBeat) {
-      inputIndex := 0.U
-      outputIndex := 0.U
-      inFeature := 0.U
-      state := readParameters
-    }.otherwise {
-      inputIndex := inputIndex + parallelism.U
-    }
-  }
+  inputCollector.io.release := state === waitMacResult && io.out.fire && finalOutputBeat
 
   val weightMem = SyncReadMem(outFeatures * inFeatures, UInt(weightBitWidth.W))
   val biasMem = SyncReadMem(outFeatures, UInt(biasBitWidth.W))
@@ -92,16 +75,24 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
     val validLane = outIndex < outFeatures.U
 
     macArray.io.in.bits.laneValid(lane) := validLane
-    macArray.io.in.bits.x(lane) := inputReg(inFeature)
+    macArray.io.in.bits.x(lane) := inputData(inFeature)
     macArray.io.in.bits.y(lane) := Mux(validLane, weightRead(lane), 0.S)
     io.out.bits.data(lane) := macArray.io.out.bits.data(lane) + biasReg(lane).pad(accumulatorBitWidth)
     io.out.bits.laneValid(lane) := macArray.io.out.bits.laneValid(lane)
   }
 
   io.out.valid := state === waitMacResult && macArray.io.out.valid
-  io.out.bits.last := outputIndex +& parallelism.U >= outFeatures.U
+  io.out.bits.last := finalOutputBeat
 
   switch(state) {
+    is(loadInput) {
+      when(inputCollector.io.complete) {
+        outputIndex := 0.U
+        inFeature := 0.U
+        state := readParameters
+      }
+    }
+
     is(readParameters) {
       state := accumulate
     }
@@ -120,12 +111,10 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
 
     is(waitMacResult) {
       when(io.out.fire) {
-        val nextOutputIndex = outputIndex +& parallelism.U
-
-        when(nextOutputIndex >= outFeatures.U) {
+        when(finalOutputBeat) {
           state := loadInput
         }.otherwise {
-          outputIndex := nextOutputIndex
+          outputIndex := outputIndex + parallelism.U
           inFeature := 0.U
           state := readParameters
         }

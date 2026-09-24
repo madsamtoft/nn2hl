@@ -31,6 +31,7 @@ object ModelBuilder {
       case node: ReLuNode => buildReLu(node, input, parallelism)
       case node: RequantizeNode => buildRequantize(node, input, parallelism)
       case node: ReshapeNode => buildReshape(node, input, parallelism)
+      case node: SoftMaxNode => buildSoftMax(node, input, parallelism)
       case node: TanhNode => buildTanh(node, input, parallelism)
       case other => throw new IllegalArgumentException(s"Unsupported node type: ${other.nodeType}")
     }
@@ -129,6 +130,13 @@ object ModelBuilder {
     require(input.shape.product == node.outputShape.product, s"Reshape '${node.name}' element count mismatch")
     val reshape = Module(new Reshape(parallelism, input.bitWidth))
     connectOperator(input, reshape.io.in, reshape.io.out, node.outputShape, input.bitWidth)
+  }
+
+  private def buildSoftMax(node: SoftMaxNode, input: HardwareTensor, parallelism: Int): HardwareTensor = {
+    val softmax = Module(new SoftMax(input.shape.head, parallelism, input.bitWidth, node.output.bits,
+      node.input.scale, node.output.scale, node.output.zeroPoint))
+
+    connectOperator(input, softmax.io.in, softmax.io.out, input.shape, node.output.bits)
   }
 
   private def buildTanh(node: TanhNode, input: HardwareTensor, parallelism: Int): HardwareTensor = {

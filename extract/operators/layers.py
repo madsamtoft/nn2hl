@@ -3,7 +3,6 @@
 from ..graph import extract_attributes, resolve_hardware_source, resolve_layer_output
 from ..quantization import make_input_quantization_description, make_quantization_description
 
-
 def extract_layer(node, context):
     if len(node.input) < 2:
         raise ValueError(f"Missing layer inputs at '{node.name}'")

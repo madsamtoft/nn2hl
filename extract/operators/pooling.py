@@ -3,14 +3,11 @@
 from ..graph import extract_attributes
 from ..quantization import make_input_quantization_description, make_quantization_description
 
-
 def extract_max_pool(node, context):
     if len(node.output) > 1 and node.output[1]:
         raise ValueError(f"MaxPool '{node.name}' with indices output is not supported")
 
-    input_quantization = make_input_quantization_description(
-        node.input[0], context.producers, context.quantization
-    )
+    input_quantization = make_input_quantization_description(node.input[0], context.producers, context.quantization)
     attributes = extract_attributes(node)
     if "kernel_shape" not in attributes:
         raise ValueError(f"MaxPool '{node.name}' is missing kernel_shape")
@@ -23,10 +20,7 @@ def extract_max_pool(node, context):
     attributes.setdefault("storage_order", 0)
     if node.output[0] not in context.quantization:
         # MaxPool only selects existing values, so it can preserve the input format.
-        context.quantization[node.output[0]] = {
-            key: input_quantization[key]
-            for key in ("scale", "zero_point", "type")
-        }
+        context.quantization[node.output[0]] = { key: input_quantization[key] for key in ("scale", "zero_point", "type") }
     return {
         "name": node.name,
         "type": "MaxPool",

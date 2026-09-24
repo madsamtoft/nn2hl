@@ -62,7 +62,7 @@ PART ?= xc7a200tfbv484-1
 # Main Flow
 # ============================================================================
 
-.PHONY: all train-onnx train extract inspect reference compile-model
+.PHONY: all train-onnx train extract inspect reference reference-only compile-model
 .PHONY: test test-all test-single test-model test-nodes test-operators
 .PHONY: verify verify-model verify-nodes coverage
 .PHONY: ensure-dependencies clean clean-all
@@ -86,10 +86,13 @@ extract:
 inspect:
 	$(PYTHON) -m training.inspect_onnx --model $(MODEL)
 
-reference: train extract
+reference-only:
 	$(PYTHON) verification/generate_reference.py \
-		--model $(QUANT_MODEL) \
-		--tests $(TEST_VECTORS)
+    		--model $(QUANT_MODEL) \
+    		--tests $(TEST_VECTORS)
+
+reference: train extract reference-only
+
 
 compile-model:
 	$(SBT) "runMain ModelTop $(QUANT_MODEL)"

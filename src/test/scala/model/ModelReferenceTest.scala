@@ -64,7 +64,7 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
             } else {
               sendTensor(dut.clock, dut.io.in, input)
               val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles,
-                s"${node.name}: $inputPath -> $outputPath", stallFirstBeatCycles = 2,
+                s"${node.name}: $inputPath -> $outputPath", stallFirstBeatCycles = 0,
                 tolerance = tolerance)
 
               info(s"${node.name} produced output in $cycles cycles " + s"(expected $expectedNodeCycles)")

@@ -3,7 +3,6 @@
 from ..graph import extract_attributes
 from ..quantization import make_input_quantization_description, make_quantization_description
 
-
 def extract_add(node, context):
     if len(node.input) != 2:
         raise ValueError(f"Add '{node.name}' requires exactly two inputs")

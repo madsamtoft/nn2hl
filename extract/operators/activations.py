@@ -5,9 +5,7 @@ import numpy as np
 from ..graph import extract_attributes
 from ..quantization import make_input_quantization_description, make_quantization_description
 
-
 ACTIVATION_TYPES = ("Relu", "LeakyRelu", "Sigmoid", "Tanh", "Softmax")
-
 
 def _ensure_softmax_output_quantization(node, context, input_quantization):
     output_name = node.output[0]
@@ -27,7 +25,6 @@ def _ensure_softmax_output_quantization(node, context, input_quantization):
         "zero_point": 0,
         "type": str(dtype),
     }
-
 
 def extract_activation(node, context):
     input_quantization = make_input_quantization_description(
