@@ -2,139 +2,239 @@ package memory
 
 import chisel3._
 import chiseltest._
+import chiseltest.simulator.{VerilatorBackendAnnotation, WriteVcdAnnotation}
 import org.scalatest.flatspec.AnyFlatSpec
 
-import scala.collection.mutable
-import scala.util.Random
+class TensorMemoryTest extends AnyFlatSpec with ChiselScalatestTester {
 
-class TensorBufferTest extends AnyFlatSpec with ChiselScalatestTester {
-  behavior of "TensorBuffer"
+  behavior of "TensorMemory"
 
-  case class Beat(data: Vector[Int], laneValid: Vector[Boolean], last: Boolean)
+  case class Transfer(
+                       data: Seq[Int],
+                       laneValid: Seq[Boolean],
+                       last: Boolean
+                     )
 
-  it should "preserve ordering and metadata under backpressure" in {
+  it should "allow progressive addressed reads while the tensor is being written" in {
     val elements = 10
-    val lanes = 4
+    val parallelism = 4
     val dataWidth = 8
-    val beatsPerTensor = (elements + lanes - 1) / lanes
-    val random = new Random(42)
 
-    val inputs = (0 until 20).flatMap { tensor =>
-      (0 until beatsPerTensor).map { beat =>
-        val firstElement = beat * lanes
+    val transfers = Seq(
+      Transfer(
+        Seq(0, 1, 2, 3),
+        Seq(true, true, true, true),
+        last = false
+      ),
+      Transfer(
+        Seq(4, 5, 6, 7),
+        Seq(true, true, true, true),
+        last = false
+      ),
+      Transfer(
+        Seq(8, 9, 0, 0),
+        Seq(true, true, false, false),
+        last = true
+      )
+    )
 
-        val laneValid = Vector.tabulate(lanes) { lane =>
-          firstElement + lane < elements
+    test(
+      new TensorMemory(
+        elements,
+        parallelism,
+        dataWidth
+      )
+    ).withAnnotations(
+      Seq(
+        WriteVcdAnnotation,
+        VerilatorBackendAnnotation
+      )
+    ) { dut =>
+
+      def clearWrite(): Unit = {
+        dut.io.write.valid.poke(false.B)
+        dut.io.write.bits.last.poke(false.B)
+
+        for (lane <- 0 until parallelism) {
+          dut.io.write.bits.data(lane).poke(0.S)
+          dut.io.write.bits.laneValid(lane).poke(false.B)
         }
-
-        val data = Vector.tabulate(lanes) { lane =>
-          if (laneValid(lane)) {
-            ((tensor * elements + firstElement + lane) % 255) - 127
-          } else {
-            0
-          }
-        }
-
-        Beat(data, laneValid, beat == beatsPerTensor - 1)
       }
-    }
 
-    test(new TensorBuffer(elements, lanes, dataWidth)).withAnnotations(Seq(
-      WriteVcdAnnotation,
-      VerilatorBackendAnnotation
-    )) { dut =>
-      val unsent = mutable.Queue.empty[Beat]
-      val expected = mutable.Queue.empty[Beat]
+      def pokeWrite(transfer: Transfer): Unit = {
+        dut.io.write.valid.poke(true.B)
+        dut.io.write.bits.last.poke(transfer.last.B)
 
-      unsent.enqueueAll(inputs)
+        for (lane <- 0 until parallelism) {
+          dut.io.write.bits.data(lane).poke(transfer.data(lane).S)
+          dut.io.write.bits.laneValid(lane).poke(transfer.laneValid(lane).B)
+        }
+      }
 
-      var pendingInput: Option[Beat] = None
-      var cycles = 0
-      val maxCycles = 5000
+      def clearRead(): Unit = {
+        dut.io.read.request.poke(false.B)
+        dut.io.read.release.poke(false.B)
+
+        for (lane <- 0 until parallelism) {
+          dut.io.read.address(lane).poke(0.U)
+          dut.io.read.enable(lane).poke(false.B)
+        }
+      }
+
+      def pokeRead(addresses: Seq[Int], enables: Seq[Boolean] = Seq.fill(parallelism)(true)): Unit = {
+        require(addresses.length == parallelism)
+        require(enables.length == parallelism)
+
+        dut.io.read.request.poke(true.B)
+
+        for (lane <- 0 until parallelism) {
+          dut.io.read.address(lane).poke(addresses(lane).U)
+          dut.io.read.enable(lane).poke(enables(lane).B)
+        }
+      }
+
+      def expectRead(expected: Seq[Int]): Unit = {
+        require(expected.length == parallelism)
+
+        for (lane <- 0 until parallelism) {
+          dut.io.read.data(lane).expect(expected(lane).S)
+        }
+      }
 
       dut.reset.poke(true.B)
-      dut.io.in.valid.poke(false.B)
-      dut.io.out.ready.poke(false.B)
+      clearWrite()
+      clearRead()
       dut.clock.step(2)
+
       dut.reset.poke(false.B)
 
-      while (
-        (unsent.nonEmpty ||
-          pendingInput.nonEmpty ||
-          expected.nonEmpty ||
-          dut.io.out.valid.peek().litToBoolean) &&
-          cycles < maxCycles
-      ) {
-        if (pendingInput.isEmpty && unsent.nonEmpty) {
-          pendingInput = Some(unsent.dequeue())
-        }
+      /*
+       * Nothing has been written yet.
+       *
+       * Request elements 0..3. TensorMemory must stall.
+       */
+      pokeRead(Seq(0, 1, 2, 3))
 
-        pendingInput match {
-          case Some(beat) =>
-            dut.io.in.valid.poke(true.B)
+      dut.io.read.ready.expect(false.B)
 
-            for (lane <- 0 until lanes) {
-              dut.io.in.bits.data(lane).poke(beat.data(lane).S)
-              dut.io.in.bits.laneValid(lane).poke(beat.laneValid(lane).B)
-            }
+      /*
+       * Write elements 0..3 while the read request remains active.
+       *
+       * They are not considered available until the write clock edge.
+       */
+      pokeWrite(transfers(0))
 
-            dut.io.in.bits.last.poke(beat.last.B)
+      dut.io.write.ready.expect(true.B)
+      dut.io.read.ready.expect(false.B)
 
-          case None =>
-            dut.io.in.valid.poke(false.B)
-        }
+      dut.clock.step()
 
-        // Random consumer stalls. Once all input has been sent, always drain.
-        val outputReady =
-          random.nextBoolean() ||
-            (unsent.isEmpty && pendingInput.isEmpty)
+      /*
+       * Elements 0..3 have now crossed the write frontier.
+       *
+       * The same request can now be accepted.
+       */
+      dut.io.read.ready.expect(true.B)
 
-        dut.io.out.ready.poke(outputReady.B)
+      /*
+       * Simultaneously write elements 4..7.
+       */
+      pokeWrite(transfers(1))
 
-        val inputFire =
-          dut.io.in.valid.peek().litToBoolean &&
-            dut.io.in.ready.peek().litToBoolean
+      dut.clock.step()
 
-        val outputValid =
-          dut.io.out.valid.peek().litToBoolean
+      /*
+       * The previously accepted read appears exactly one cycle later.
+       */
+      clearRead()
+      clearWrite()
 
-        val outputFire =
-          outputValid &&
-            dut.io.out.ready.peek().litToBoolean
+      expectRead(Seq(0, 1, 2, 3))
 
-        // Check the oldest accepted beat whenever output is valid.
-        // This also checks stability while ready is low.
-        if (outputValid) {
-          assert(expected.nonEmpty, "FIFO produced data that was never accepted")
+      /*
+       * Arbitrary independent addresses should work.
+       *
+       * Elements 0..7 have now been written.
+       */
+      pokeRead(Seq(7, 2, 5, 0))
 
-          val beat = expected.front
+      dut.io.read.ready.expect(true.B)
 
-          for (lane <- 0 until lanes) {
-            dut.io.out.bits.data(lane).expect(beat.data(lane).S)
-            dut.io.out.bits.laneValid(lane).expect(beat.laneValid(lane).B)
-          }
+      dut.clock.step()
 
-          dut.io.out.bits.last.expect(beat.last.B)
-        }
+      clearRead()
 
-        if (outputFire) {
-          expected.dequeue()
-        }
+      expectRead(Seq(7, 2, 5, 0))
 
-        if (inputFire) {
-          expected.enqueue(pendingInput.get)
-          pendingInput = None
-        }
+      /*
+       * Element 8 and 9 have not arrived yet.
+       *
+       * Requesting them must stall.
+       */
+      pokeRead(Seq(6, 7, 8, 9))
 
-        dut.clock.step()
-        cycles += 1
-      }
+      dut.io.read.ready.expect(false.B)
 
-      assert(cycles < maxCycles, "TensorBuffer test timed out")
-      assert(unsent.isEmpty)
-      assert(pendingInput.isEmpty)
-      assert(expected.isEmpty)
-      dut.io.out.valid.expect(false.B)
+      /*
+       * Write final partial TensorTransfer.
+       */
+      pokeWrite(transfers(2))
+
+      dut.io.write.ready.expect(true.B)
+
+      dut.clock.step()
+
+      /*
+       * Elements 8 and 9 are now available.
+       */
+      dut.io.read.ready.expect(true.B)
+
+      clearWrite()
+
+      dut.clock.step()
+
+      clearRead()
+
+      expectRead(Seq(6, 7, 8, 9))
+
+      /*
+       * Disabled lanes do not require valid memory addresses and must
+       * produce zero.
+       */
+      pokeRead(
+        addresses = Seq(0, 1, 0, 0),
+        enables = Seq(true, true, false, false)
+      )
+
+      dut.io.read.ready.expect(true.B)
+
+      dut.clock.step()
+
+      clearRead()
+
+      expectRead(Seq(0, 1, 0, 0))
+
+      /*
+       * The producer has completed the tensor, so write.ready stays low
+       * until the consumer releases it.
+       */
+      dut.io.write.ready.expect(false.B)
+
+      dut.io.read.release.poke(true.B)
+      dut.clock.step()
+      dut.io.read.release.poke(false.B)
+
+      /*
+       * TensorMemory has now been recycled and can accept another tensor.
+       */
+      dut.io.write.ready.expect(true.B)
+
+      /*
+       * The write frontier has also returned to zero.
+       */
+      pokeRead(Seq(0, 1, 2, 3))
+
+      dut.io.read.ready.expect(false.B)
     }
   }
 }

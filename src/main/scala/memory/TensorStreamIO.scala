@@ -1,17 +1,15 @@
-package operators.helper
+package memory
 
 import chisel3._
 import chisel3.util._
+import memory.TensorTransfer
 
-import memory.helper.StreamTypes.TensorBeat
-
-class TensorStreamIO(lanes: Int, inputWidth: Int, outputWidth: Int) extends Bundle {
-  require(lanes > 0)
+class TensorStreamIO(parallelism: Int, inputWidth: Int, outputWidth: Int) extends Bundle {
+  require(parallelism > 0)
   require(inputWidth > 0)
   require(outputWidth > 0)
-
-  val in = Flipped(Decoupled(new TensorBeat(lanes, inputWidth)))
-  val out = Decoupled(new TensorBeat(lanes, outputWidth))
+  val in = Flipped(Decoupled(new TensorTransfer(parallelism, inputWidth)))
+  val out = Decoupled(new TensorTransfer(parallelism, outputWidth))
 }
 
 object TensorStream {
@@ -27,9 +25,10 @@ object TensorStream {
     LaneAddress(elementIndex, valid, Mux(valid, elementIndex, 0.U))
   }
 
-  def connectCombinational(input: DecoupledIO[TensorBeat], output: DecoupledIO[TensorBeat]): Unit = {
+  def connectCombinational(input: DecoupledIO[TensorTransfer], output: DecoupledIO[TensorTransfer]): Unit = {
     input.ready := output.ready
     output.valid := input.valid
+    output.bits.data := input.bits.data
     output.bits.laneValid := input.bits.laneValid
     output.bits.last := input.bits.last
   }

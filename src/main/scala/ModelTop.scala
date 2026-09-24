@@ -3,7 +3,7 @@ import chisel3.util._
 import chisel3.stage.ChiselStage
 
 import model._
-import memory.helper.StreamTypes.TensorBeat
+import memory.TensorTransfer
 import topHelper.DataTypes._
 
 object ModelTop extends App {
@@ -38,12 +38,12 @@ class ModelTop(modelName: String, parallelism: Int) extends Module {
   // Tensors cross the top-level boundary as row-major groups of parallelism.
   // laneValid marks padding in the final group and last marks the tensor boundary.
   val io = IO(new Bundle {
-    val in = Flipped(Decoupled(new TensorBeat(parallelism, activationBitWidth)))
-    val out = Decoupled(new TensorBeat(parallelism, activationBitWidth))
+    val in = Flipped(Decoupled(new TensorTransfer(parallelism, activationBitWidth)))
+    val out = Decoupled(new TensorTransfer(parallelism, activationBitWidth))
   })
 
   // Construct model graph
-  private val input = HardwareTensor(io.in.bits, inputShape, activationBitWidth, parallelism, io.in.valid, io.in.ready)
+  private val input = HardwareStreamTensor(io.in.bits, inputShape, activationBitWidth, parallelism, io.in.valid, io.in.ready)
   private val graph = ModelGraph.build(model, input, parallelism)
   private val output = graph.output
 
@@ -53,6 +53,5 @@ class ModelTop(modelName: String, parallelism: Int) extends Module {
 
   io.out.bits := output.data
   io.out.valid := output.valid
-
   output.ready := io.out.ready
 }

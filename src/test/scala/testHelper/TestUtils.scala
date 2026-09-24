@@ -1,4 +1,4 @@
-package helper
+package testHelper
 
 import chisel3._
 import chisel3.util.DecoupledIO
@@ -9,7 +9,7 @@ import org.scalatest.Assertions.fail
 import java.nio.file.{Path, Paths}
 
 import model._
-import memory.helper.StreamTypes.TensorBeat
+import memory.TensorTransfer
 
 object TestUtils {
 
@@ -89,16 +89,16 @@ object TestUtils {
     }
   }
 
-  def tensorBeatCount(elements: Int, lanes: Int): Int = {
+  def tensorTransferCount(elements: Int, lanes: Int): Int = {
     require(elements > 0, s"Tensor must contain at least one element, got $elements")
-    require(lanes > 0, s"TensorBeat must contain at least one lane, got $lanes")
+    require(lanes > 0, s"TensorTransfer must contain at least one lane, got $lanes")
     (elements + lanes - 1) / lanes
   }
 
-  def pokeTensorBeat(port: DecoupledIO[TensorBeat], values: Seq[BigInt], beat: Int): Unit = {
+  def pokeTensorTransfer(port: DecoupledIO[TensorTransfer], values: Seq[BigInt], beat: Int): Unit = {
     val lanes = port.bits.data.length
-    val beats = tensorBeatCount(values.length, lanes)
-    require(beat >= 0 && beat < beats, s"TensorBeat index $beat outside 0 until $beats")
+    val beats = tensorTransferCount(values.length, lanes)
+    require(beat >= 0 && beat < beats, s"TensorTransfer index $beat outside 0 until $beats")
 
     for (lane <- 0 until lanes) {
       val index = beat * lanes + lane
@@ -110,12 +110,12 @@ object TestUtils {
     port.bits.last.poke((beat == beats - 1).B)
   }
 
-  def expectTensorBeat(port: DecoupledIO[TensorBeat], expected: Seq[BigInt], beat: Int,
+  def expectTensorTransfer(port: DecoupledIO[TensorTransfer], expected: Seq[BigInt], beat: Int,
                        clue: String = "", tolerance: BigInt = 0): Unit = {
     require(tolerance >= 0, s"Tolerance must be non-negative, got $tolerance")
     val lanes = port.bits.data.length
-    val beats = tensorBeatCount(expected.length, lanes)
-    require(beat >= 0 && beat < beats, s"TensorBeat index $beat outside 0 until $beats")
+    val beats = tensorTransferCount(expected.length, lanes)
+    require(beat >= 0 && beat < beats, s"TensorTransfer index $beat outside 0 until $beats")
 
     for (lane <- 0 until lanes) {
       val index = beat * lanes + lane
@@ -134,8 +134,8 @@ object TestUtils {
     port.bits.last.expect((beat == beats - 1).B, s"$clue last, beat $beat")
   }
 
-  def sendTensor(clock: Clock, port: DecoupledIO[TensorBeat], values: Seq[BigInt]): Unit = {
-    val beats = tensorBeatCount(values.length, port.bits.data.length)
+  def sendTensor(clock: Clock, port: DecoupledIO[TensorTransfer], values: Seq[BigInt]): Unit = {
+    val beats = tensorTransferCount(values.length, port.bits.data.length)
     port.valid.poke(false.B)
 
     for (beat <- 0 until beats) {
@@ -143,19 +143,19 @@ object TestUtils {
         clock.step()
       }
 
-      pokeTensorBeat(port, values, beat)
+      pokeTensorTransfer(port, values, beat)
       port.valid.poke(true.B)
       clock.step()
       port.valid.poke(false.B)
     }
   }
 
-  def receiveTensor(clock: Clock, port: DecoupledIO[TensorBeat], expected: Seq[BigInt], maxCycles: Long,
-                    clue: String = "", stallFirstBeatCycles: Int = 0, tolerance: BigInt = 0): Long = {
+  def receiveTensor(clock: Clock, port: DecoupledIO[TensorTransfer], expected: Seq[BigInt], maxCycles: Long,
+                    clue: String = "", stallFirstTransferCycles: Int = 0, tolerance: BigInt = 0): Long = {
     require(maxCycles > 0, s"Maximum cycle count must be positive, got $maxCycles")
-    require(stallFirstBeatCycles >= 0, s"Stall cycle count must be non-negative, got $stallFirstBeatCycles")
+    require(stallFirstTransferCycles >= 0, s"Stall cycle count must be non-negative, got $stallFirstTransferCycles")
 
-    val beats = tensorBeatCount(expected.length, port.bits.data.length)
+    val beats = tensorTransferCount(expected.length, port.bits.data.length)
     var cycles = 0L
     port.ready.poke(false.B)
 
@@ -169,13 +169,13 @@ object TestUtils {
         fail(s"$clue output beat $beat did not become valid within $maxCycles cycles")
       }
 
-      expectTensorBeat(port, expected, beat, clue, tolerance)
+      expectTensorTransfer(port, expected, beat, clue, tolerance)
 
-      if (beat == 0 && stallFirstBeatCycles > 0) {
-        clock.step(stallFirstBeatCycles)
-        cycles += stallFirstBeatCycles
+      if (beat == 0 && stallFirstTransferCycles > 0) {
+        clock.step(stallFirstTransferCycles)
+        cycles += stallFirstTransferCycles
         port.valid.expect(true.B)
-        expectTensorBeat(port, expected, beat, clue, tolerance)
+        expectTensorTransfer(port, expected, beat, clue, tolerance)
       }
 
       port.ready.poke(true.B)
@@ -187,28 +187,28 @@ object TestUtils {
     cycles
   }
 
-  def transferTensor(clock: Clock, input: DecoupledIO[TensorBeat], output: DecoupledIO[TensorBeat],
+  def transferTensor(clock: Clock, input: DecoupledIO[TensorTransfer], output: DecoupledIO[TensorTransfer],
                      values: Seq[BigInt], expected: Seq[BigInt], clue: String = "",
                      tolerance: BigInt = 0): Unit = {
     require(values.length == expected.length, s"Combinational transfer changes element count: ${values.length} != ${expected.length}")
-    require(input.bits.data.length == output.bits.data.length, "Input and output TensorBeat lane counts differ")
+    require(input.bits.data.length == output.bits.data.length, "Input and output TensorTransfer lane counts differ")
 
-    val beats = tensorBeatCount(values.length, input.bits.data.length)
+    val beats = tensorTransferCount(values.length, input.bits.data.length)
     input.valid.poke(false.B)
     output.ready.poke(false.B)
 
     for (beat <- 0 until beats) {
-      pokeTensorBeat(input, values, beat)
+      pokeTensorTransfer(input, values, beat)
       input.valid.poke(true.B)
 
       input.ready.expect(false.B)
       output.valid.expect(true.B)
-      expectTensorBeat(output, expected, beat, clue, tolerance)
+      expectTensorTransfer(output, expected, beat, clue, tolerance)
 
       clock.step()
 
       output.valid.expect(true.B)
-      expectTensorBeat(output, expected, beat, clue, tolerance)
+      expectTensorTransfer(output, expected, beat, clue, tolerance)
 
       output.ready.poke(true.B)
       input.ready.expect(true.B)
@@ -269,6 +269,7 @@ object TestUtils {
       case node: FlattenNode => TensorInfo(node.outputShape, input.bits, input.signed)
       case node: LinearNode => TensorInfo(node.outputShape, node.accumulator.bits, node.accumulator.signed)
       case node: ReshapeNode => TensorInfo(node.outputShape, input.bits, input.signed)
+      case node: SoftMaxNode => TensorInfo(node.outputShape, node.output.bits, node.output.signed)
       case node: TanhNode => TensorInfo(node.outputShape, node.output.bits, node.output.signed)
       case other => throw new IllegalArgumentException(s"Unsupported node type '${other.nodeType}'")
     }
@@ -298,6 +299,10 @@ object TestUtils {
         val outFeatures = linear.weight.shape(0).toLong
         val outputBatches = (outFeatures + parallelism - 1L) / parallelism
         outputBatches * (2L * inFeatures + 2L)
+      case _: SoftMaxNode =>
+        val elements = inputInfo.shape.product.toLong
+        val batches = (elements + parallelism - 1L) / parallelism
+        7L * batches
         // Remaining operators are combinational
       case _ => 0L
     }

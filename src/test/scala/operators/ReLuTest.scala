@@ -5,8 +5,8 @@ import chiseltest._
 import chiseltest.simulator.VerilatorBackendAnnotation
 import org.scalatest.flatspec.AnyFlatSpec
 
-import helper.RandomTestUtils._
-import helper.TestUtils._
+import testHelper.RandomTestUtils._
+import testHelper.TestUtils._
 import topHelper.DataTypes._
 
 class ReLuTest extends AnyFlatSpec with ChiselScalatestTester {

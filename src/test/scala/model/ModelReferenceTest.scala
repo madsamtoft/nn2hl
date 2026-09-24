@@ -7,9 +7,9 @@ import chiseltest.simulator.{VerilatorBackendAnnotation, VerilatorFlags}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import helper.TestUtils._
-import helper.ReferenceUtils._
-import helper._
+import testHelper.TestUtils._
+import testHelper.ReferenceUtils._
+import testHelper._
 
 class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Matchers {
   private val modelName = sys.props.getOrElse("model", "simple_mnist_int8")
@@ -64,7 +64,7 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
             } else {
               sendTensor(dut.clock, dut.io.in, input)
               val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles,
-                s"${node.name}: $inputPath -> $outputPath", stallFirstBeatCycles = 0,
+                s"${node.name}: $inputPath -> $outputPath", stallFirstTransferCycles = 0,
                 tolerance = tolerance)
 
               info(s"${node.name} produced output in $cycles cycles " + s"(expected $expectedNodeCycles)")

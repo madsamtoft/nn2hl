@@ -1,4 +1,4 @@
-package helper
+package testHelper
 
 import java.nio.file.{Files, Path}
 import scala.io.Source

@@ -4,22 +4,24 @@ import scala.collection.mutable
 
 object ModelGraph {
 
-  case class Result(output: HardwareTensor, nodeOutputs: Seq[HardwareTensor])
+  case class Result(output: HardwareStreamTensor, nodeOutputs: Seq[HardwareStreamTensor])
 
-  private def needsInputBuffer(node: ModelNode, bufferedTensors: Int): Boolean = node match {
-    case _: ConvNode | _: LinearNode | _: SoftMaxNode => bufferedTensors > 0
+  private def needsInputMemory(node: ModelNode): Boolean = node match {
+    case _: ConvNode | _: LinearNode | _: SoftMaxNode => true
     case _ => false
   }
 
-  def build(model: QuantizedModel, input: HardwareTensor, parallelism: Int, bufferedTensors: Int = 1): Result = {
+  def build(model: QuantizedModel, input: HardwareStreamTensor, parallelism: Int, bufferedTensors: Int = 1): Result = {
     require(model.inputs.size == 1, "Only one model input is currently supported")
     require(model.outputs.size == 1, "Only one model output is currently supported")
     require(bufferedTensors >= 0, "Use zero to disable inter-node buffering")
 
-    val tensors = mutable.Map[String, HardwareTensor](model.inputs.head.name -> input)
+    val tensors = mutable.Map[String, HardwareStreamTensor](model.inputs.head.name -> input)
     val nodeOutputs = model.nodes.map { node =>
       val source = tensors.getOrElse(node.inputTensor, throw new IllegalArgumentException(s"Tensor '${node.inputTensor}' required by '${node.name}' is not available"))
-      val nodeInput = if (needsInputBuffer(node, bufferedTensors)) ModelBuilder.buildMemory(s"buffer_${node.name}", source, bufferedTensors) else source
+      val nodeInput = if (needsInputMemory(node)) {
+        ModelBuilder.buildMemory(s"buffer_${node.name}", source)
+      } else source
       val nodeOutput = ModelBuilder.build(model, node, nodeInput, parallelism)
       tensors(node.outputTensor) = nodeOutput
       nodeOutput

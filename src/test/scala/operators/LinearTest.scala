@@ -8,8 +8,9 @@ import org.scalatest.flatspec.AnyFlatSpec
 import java.nio.file.Files
 
 import topHelper.DataTypes._
-import helper.TestUtils._
-import helper.RandomTestUtils._
+import testHelper.TestUtils._
+import testHelper.RandomTestUtils._
+import operators.helper.MemoryHarness._
 
 class LinearTest extends AnyFlatSpec with ChiselScalatestTester {
 
@@ -45,7 +46,7 @@ class LinearTest extends AnyFlatSpec with ChiselScalatestTester {
       val weightFile = writeHex(weights.flatten, weightBitWidth)
       val biasFile = writeHex(biases, biasBitWidth)
 
-      test(new Linear(inputs, outputs, parallelism, weightFile.toString, biasFile.toString)).withAnnotations(Seq(
+      test(new LinearMemoryHarness(inputs, outputs, parallelism, weightFile.toString, biasFile.toString)).withAnnotations(Seq(
         WriteVcdAnnotation,
         VerilatorBackendAnnotation
       )) { dut =>
@@ -65,10 +66,10 @@ class LinearTest extends AnyFlatSpec with ChiselScalatestTester {
 
           sendTensor(dut.clock, dut.io.in, values)
 
-          val outputBeats = tensorBeatCount(outputs, parallelism)
+          val outputBeats = tensorTransferCount(outputs, parallelism)
           val maxCycles = outputBeats.toLong * (2L * inputs + 4L) + 100L
           val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles,
-            s"Linear with $inputs inputs, $outputs outputs and parallelism $parallelism", stallFirstBeatCycles = 2)
+            s"Linear with $inputs inputs, $outputs outputs and parallelism $parallelism", stallFirstTransferCycles = 2)
 
           info(s"Linear produced $outputBeats output beats in $cycles cycles")
 

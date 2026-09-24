@@ -1,10 +1,10 @@
-package helpers
+package memory
 
 import chisel3._
 import chisel3.util._
 
 /** Memory-branch RAM wrapper. The optional backend argument avoids changing global state in tests. */
-class DualPortRAM[T <: Data](gen: T, n: Int, useFpgaRam: Boolean = BuildMode.useFpgaRam) extends Module {
+class DualPortRAM[T <: Data](gen: T, n: Int, useFpgaRam: Boolean = false) extends Module {
   require(n > 0)
   private val addrW = math.max(1, log2Ceil(n))
   private val dataW = gen.getWidth

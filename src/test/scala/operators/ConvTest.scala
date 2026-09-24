@@ -6,10 +6,10 @@ import chiseltest._
 import org.scalatest.flatspec.AnyFlatSpec
 
 import java.nio.file.Files
-
 import topHelper.DataTypes._
-import helper.TestUtils._
-import helper.RandomTestUtils._
+import testHelper.TestUtils._
+import testHelper.RandomTestUtils._
+import operators.helper.MemoryHarness.ConvMemoryHarness
 
 class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "Conv"
@@ -47,7 +47,7 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
       val weightFile = writeHex(weights.flatten.flatten.flatten, weightBitWidth)
       val biasFile = writeHex(biases, biasBitWidth)
 
-      test(new Conv(channels, outputs, height, width, kernel, stride, padding, parallelism, weightFile.toString, biasFile.toString)).withAnnotations(Seq(
+      test(new ConvMemoryHarness(channels, outputs, height, width, kernel, stride, padding, parallelism, weightFile.toString, biasFile.toString)).withAnnotations(Seq(
           WriteVcdAnnotation,
           VerilatorBackendAnnotation
         )) { dut =>

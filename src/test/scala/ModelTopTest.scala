@@ -6,8 +6,8 @@ import org.scalatest.matchers.should.Matchers
 
 import java.nio.file.{Files, Paths}
 import model._
-import helper.ReferenceUtils._
-import helper.TestUtils._
+import testHelper.ReferenceUtils._
+import testHelper.TestUtils._
 
 class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers {
   behavior of "ModelTop"
@@ -76,9 +76,9 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
           val clue = s"Model $modelName, $inputPath -> $outputPath"
 
           sendTensor(dut.clock, dut.io.in, input)
-          val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles, clue, stallFirstBeatCycles = 0)
+          val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles, clue, stallFirstTransferCycles = 0)
 
-          info(s"Model produced ${tensorBeatCount(expected.length, parallelism)} output beats in $cycles cycles")
+          info(s"Model produced ${tensorTransferCount(expected.length, parallelism)} output Transfers in $cycles cycles")
 
           dut.io.out.valid.expect(false.B)
           dut.io.in.ready.expect(true.B)

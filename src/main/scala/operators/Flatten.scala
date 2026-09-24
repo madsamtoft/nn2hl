@@ -1,8 +1,8 @@
 package operators
 
 import chisel3._
+import memory.TensorStreamIO
 
-import operators.helper.TensorStreamIO
 /** Changes only the logical tensor shape; row-major stream order is unchanged. */
 class Flatten(parallelism: Int, dataWidth: Int) extends Module {
   require(parallelism > 0)

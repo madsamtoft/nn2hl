@@ -1,8 +1,9 @@
 package operators
 
 import chisel3._
+import memory.{TensorStream, TensorStreamIO}
 
-import operators.helper.{TanhLUT, TensorStream, TensorStreamIO}
+import operators.helper.TanhLUT
 
 /** Applies quantized tanh independently to every valid stream lane. */
 class Tanh(parallelism: Int, inputWidth: Int, outputWidth: Int, inputScale: Double, outputScale: Double,
