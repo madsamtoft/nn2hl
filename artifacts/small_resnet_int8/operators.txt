@@ -1,0 +1,5 @@
+Add
+Conv
+Flatten
+Linear
+Relu

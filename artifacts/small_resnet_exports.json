@@ -1,0 +1,10 @@
+{
+  "model": "small_resnet",
+  "qat": true,
+  "exports": [
+    {
+      "name": "small_resnet",
+      "onnx": "small_resnet_int8.onnx"
+    }
+  ]
+}
