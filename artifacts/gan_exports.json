@@ -1,0 +1,10 @@
+{
+  "model": "gan",
+  "qat": true,
+  "exports": [
+    {
+      "name": "gan_generator",
+      "onnx": "gan_generator_int8.onnx"
+    }
+  ]
+}
