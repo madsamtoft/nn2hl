@@ -2,7 +2,7 @@ package memory
 
 import chisel3._
 import chisel3.util._
-import stream.TensorTransfer
+import stream.TensorBeat
 
 class TensorMemory(numElements: Int, parallelism: Int, dataWidth: Int) extends Module {
   require(numElements > 0)
@@ -14,8 +14,8 @@ class TensorMemory(numElements: Int, parallelism: Int, dataWidth: Int) extends M
   private val countWidth = math.max(1, log2Ceil(numElements + 1))
 
   val io = IO(new Bundle {
-    val write = Flipped(Decoupled(new TensorTransfer(parallelism, dataWidth)))
-    val read = Flipped(new TensorMemoryReadIO(parallelism, numElements, dataWidth))
+    val write = Flipped(Decoupled(new TensorBeat(parallelism, dataWidth)))
+    val read = Flipped(new TensorReadPort(parallelism, numElements, dataWidth))
   })
 
   /* Each RAM contains a complete copy of the tensor.

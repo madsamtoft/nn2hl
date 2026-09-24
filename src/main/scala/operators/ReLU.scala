@@ -4,7 +4,7 @@ import chisel3._
 import stream.{TensorStream, TensorStreamIO}
 
 /** Applies ReLU independently to every valid stream lane. */
-class ReLu(parallelism: Int, dataWidth: Int) extends Module {
+class ReLU(parallelism: Int, dataWidth: Int) extends Module {
   require(parallelism > 0)
   require(dataWidth > 0)
 

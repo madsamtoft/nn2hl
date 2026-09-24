@@ -3,9 +3,9 @@ package top
 import chisel3._
 import chisel3.stage.ChiselStage
 import chisel3.util._
-import generator.{HardwareStreamTensor, ModelGraph}
+import generator._
 import model._
-import stream.TensorTransfer
+import stream.TensorBeat
 import config.HardwareConfig._
 
 object ModelTop extends App {
@@ -40,13 +40,13 @@ class ModelTop(modelName: String, parallelism: Int) extends Module {
   // Tensors cross the top-level boundary as row-major groups of parallelism.
   // laneValid marks padding in the final group and last marks the tensor boundary.
   val io = IO(new Bundle {
-    val in = Flipped(Decoupled(new TensorTransfer(parallelism, activationBitWidth)))
-    val out = Decoupled(new TensorTransfer(parallelism, activationBitWidth))
+    val in = Flipped(Decoupled(new TensorBeat(parallelism, activationBitWidth)))
+    val out = Decoupled(new TensorBeat(parallelism, activationBitWidth))
   })
 
   // Construct model graph
-  private val input = HardwareStreamTensor(io.in.bits, inputShape, activationBitWidth, parallelism, io.in.valid, io.in.ready)
-  val output = ModelGraph.build(model, input, parallelism)
+  private val input = StreamTensor(io.in.bits, inputShape, activationBitWidth, parallelism, io.in.valid, io.in.ready)
+  val output = ModelBuilder.build(model, input, parallelism)
 
   // Model output
   require(output.shape == outputShape, s"Generated output shape ${output.shape} " + s"does not match model output shape $outputShape")

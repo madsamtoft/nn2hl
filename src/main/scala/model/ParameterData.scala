@@ -2,8 +2,8 @@ package model
 
 import java.nio.file.Path
 
-case class QuantizedParameter(name: String, file: Path, shape: Seq[Int], bits: Int, signed: Boolean,
-                              scale: Double, zeroPoint: Int, values: Vector[BigInt]) {
+case class ParameterData(name: String, file: Path, shape: Seq[Int], bits: Int, signed: Boolean,
+                         scale: Double, zeroPoint: Int, values: Vector[BigInt]) {
   require(values.length == shape.product, s"$name: expected ${shape.product} values, found ${values.length}")
 
   def apply(indices: Int*): BigInt = {

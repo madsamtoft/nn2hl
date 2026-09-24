@@ -3,7 +3,7 @@ package memory
 import chisel3._
 import chisel3.util._
 
-class TensorMemoryReadIO(parallelism: Int, elements: Int, dataWidth: Int) extends Bundle {
+class TensorReadPort(parallelism: Int, elements: Int, dataWidth: Int) extends Bundle {
   require(parallelism > 0)
   require(elements > 0)
   require(dataWidth > 0)

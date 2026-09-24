@@ -3,12 +3,12 @@ package operators
 import chisel3._
 import chisel3.util._
 
-import memory.TensorMemoryReadIO
+import memory.TensorReadPort
 import stream.TensorStream.{counterWidth, finalBeat, laneAddress}
 import operators.common.QuantizedMath
-import stream.TensorTransfer
+import stream.TensorBeat
 
-class SoftMax(numElements: Int, parallelism: Int, inputWidth: Int, outputWidth: Int, inputScale: Double,
+class Softmax(numElements: Int, parallelism: Int, inputWidth: Int, outputWidth: Int, inputScale: Double,
               outputScale: Double, outputZeroPoint: Int, fractionalBits: Int = 24) extends Module {
 
   require(numElements > 0)
@@ -35,8 +35,8 @@ class SoftMax(numElements: Int, parallelism: Int, inputWidth: Int, outputWidth: 
   require(probabilityLevels > 0)
 
   val io = IO(new Bundle {
-    val in = new TensorMemoryReadIO(parallelism, numElements, inputWidth)
-    val out = Decoupled(new TensorTransfer(parallelism, outputWidth))
+    val in = new TensorReadPort(parallelism, numElements, inputWidth)
+    val out = Decoupled(new TensorBeat(parallelism, outputWidth))
   })
 
   /*

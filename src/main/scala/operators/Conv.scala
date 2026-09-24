@@ -6,9 +6,9 @@ import chisel3.util.experimental.loadMemoryFromFileInline
 import firrtl.annotations.MemoryLoadFileType
 
 import operators.common.MACArray
-import memory.TensorMemoryReadIO
+import memory.TensorReadPort
 import stream.TensorStream.{counterWidth, finalBeat, laneAddress}
-import stream.TensorTransfer
+import stream.TensorBeat
 import config.HardwareConfig._
 /** Sequential 2D cross-correlation using a configurable MAC array.
  *
@@ -38,8 +38,8 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
   private val totalOutputs = outChannels * outputPlaneSize
 
   val io = IO(new Bundle {
-    val in = new TensorMemoryReadIO(parallelism, totalInputs, activationBitWidth)
-    val out = Decoupled(new TensorTransfer(parallelism, accumulatorBitWidth))
+    val in = new TensorReadPort(parallelism, totalInputs, activationBitWidth)
+    val out = Decoupled(new TensorBeat(parallelism, accumulatorBitWidth))
   })
 
   val readOperands :: accumulate :: waitMacResult :: Nil = Enum(3)

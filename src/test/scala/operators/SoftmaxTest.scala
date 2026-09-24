@@ -9,9 +9,9 @@ import testutil.TestUtils._
 import testutil.RandomTestUtils._
 import operators.common.MemoryHarness.SoftMaxMemoryHarness
 
-class SoftMaxTest extends AnyFlatSpec with ChiselScalatestTester {
+class SoftmaxTest extends AnyFlatSpec with ChiselScalatestTester {
 
-  behavior of "SoftMax"
+  behavior of "Softmax"
 
   val repetitions = 10
   val randomConfigurations = 6
@@ -80,7 +80,7 @@ class SoftMaxTest extends AnyFlatSpec with ChiselScalatestTester {
 
     val normalizationSum = exponentials.sum
 
-    require(normalizationSum > 0, "SoftMax normalization sum must be positive")
+    require(normalizationSum > 0, "Softmax normalization sum must be positive")
 
     exponentials.map { exponential =>
       val numerator = exponential * probabilityLevels
@@ -111,7 +111,7 @@ class SoftMaxTest extends AnyFlatSpec with ChiselScalatestTester {
           val transfers = tensorTransferCount(numElements, parallelism)
 
           /*
-           * SoftMax performs:
+           * Softmax performs:
            *
            * max pass:  2 cycles / transfer
            * exp pass:  2 cycles / transfer
@@ -123,13 +123,13 @@ class SoftMaxTest extends AnyFlatSpec with ChiselScalatestTester {
           val maxCycles = transfers.toLong * 8L + 100L
 
           val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles,
-              s"SoftMax with $numElements numElements and parallelism $parallelism", stallFirstTransferCycles = 2
+              s"Softmax with $numElements numElements and parallelism $parallelism", stallFirstTransferCycles = 2
           )
 
-          info(s"SoftMax produced $transfers output transfers in $cycles cycles")
+          info(s"Softmax produced $transfers output transfers in $cycles cycles")
           dut.io.out.valid.expect(false.B)
 
-          // SoftMax Output
+          // Softmax Output
           dut.io.in.ready.expect(true.B)
         }
       }

@@ -13,8 +13,8 @@ sealed trait ModelNode {
   def outputTensor: String
 }
 
-case class ConvNode(name: String, input: QuantizedTensor, weight: ParameterRef, bias: ParameterRef,
-                    accumulator: AccumulatorInfo, output: String, outputShape: Seq[Int],
+case class ConvNode(name: String, input: QuantizedTensorSpec, weight: ParameterSpec, bias: ParameterSpec,
+                    accumulator: AccumulatorSpec, output: String, outputShape: Seq[Int],
                     attributes: ConvAttributes) extends ModelNode {
   override val nodeType: String = "Conv"
   override def inputTensor: String = input.tensor
@@ -28,8 +28,8 @@ case class FlattenNode(name: String, input: String, output: String, outputShape:
   override def outputTensor: String = output
 }
 
-case class LinearNode(name: String, input: QuantizedTensor, weight: ParameterRef, bias: ParameterRef,
-                      accumulator: AccumulatorInfo, output: String, outputShape: Seq[Int],
+case class LinearNode(name: String, input: QuantizedTensorSpec, weight: ParameterSpec, bias: ParameterSpec,
+                      accumulator: AccumulatorSpec, output: String, outputShape: Seq[Int],
                       attributes: LinearAttributes) extends ModelNode {
   override val nodeType: String = "Linear"
   override def inputTensor: String = input.tensor
@@ -42,8 +42,8 @@ case class ReLuNode(name: String, input: String, output: String) extends ModelNo
   override def outputTensor: String = output
 }
 
-case class RequantizeNode(name: String, input: String, output: QuantizedTensor,
-                          requantization: RequantizationInfo) extends ModelNode {
+case class RequantizeNode(name: String, input: String, output: QuantizedTensorSpec,
+                          requantization: RequantizationParams) extends ModelNode {
   override val nodeType: String = "Requantize"
   override def inputTensor: String = input
   override def outputTensor: String = output.tensor
@@ -56,14 +56,14 @@ case class ReshapeNode(name: String, input: String, output: String,
   override def outputTensor: String = output
 }
 
-case class SoftMaxNode(name: String, input: QuantizedTensor, output: QuantizedTensor, outputShape: Seq[Int],
+case class SoftMaxNode(name: String, input: QuantizedTensorSpec, output: QuantizedTensorSpec, outputShape: Seq[Int],
                        attributes: SoftMaxAttributes) extends ModelNode {
   override val nodeType = "Softmax"
   override def inputTensor = input.tensor
   override def outputTensor = output.tensor
 }
 
-case class TanhNode(name: String, input: QuantizedTensor, output: QuantizedTensor,
+case class TanhNode(name: String, input: QuantizedTensorSpec, output: QuantizedTensorSpec,
                     outputShape: Seq[Int]) extends ModelNode {
   override val nodeType: String = "Tanh"
   override def inputTensor: String = input.tensor

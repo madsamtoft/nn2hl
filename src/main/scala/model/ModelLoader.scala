@@ -1,9 +1,9 @@
 package model
 
-import model.ModelShapes._
+import model.ModelInference._
 import org.json4s._
 import org.json4s.native.JsonMethods._
-import model.ModelShapes._
+import model.ModelInference._
 
 import java.nio.file.{Files, Path, Paths}
 import scala.io.Source
@@ -50,8 +50,8 @@ object ModelLoader {
     val parameterFormatJson = json \ "parameter_format"
 
     val parameterFormat = ParameterFormat(string(parameterFormatJson, "encoding"), int(parameterFormatJson, "values_per_line"))
-    val inputs = array(json, "inputs").map(parseModelIO)
-    val outputs = array(json, "outputs").map(parseModelIO)
+    val inputs = array(json, "inputs").map(parseModelPort)
+    val outputs = array(json, "outputs").map(parseModelPort)
     val expandedNodes = parseNodes(array(json, "nodes"), inputs)
     val nodes = orderNodes(expandedNodes, modelInputs = inputs.map(_.name).toSet)
     val quantization = parseQuantization(json \ "quantization")
@@ -64,7 +64,7 @@ object ModelLoader {
   // Graph
   // ==========================================================================
 
-  private def parseNodes(jsonNodes: Seq[JValue], inputs: Seq[ModelIO]): Seq[ModelNode] = {
+  private def parseNodes(jsonNodes: Seq[JValue], inputs: Seq[ModelPort]): Seq[ModelNode] = {
     val tensorShapes = scala.collection.mutable.Map.empty[String, Seq[Int]]
     inputs.foreach { input =>
       require(input.shape.nonEmpty && input.shape.head == 1, s"Expected batch size 1 for input '${input.name}', " + s"got ${input.shape.mkString("[", ", ", "]")}")
@@ -121,8 +121,8 @@ object ModelLoader {
     val attributes = json \ "attributes"
 
     val input = parseQuantizedTensor(json \ "input")
-    val weight = parseParameterRef(json \ "weight")
-    val bias = parseParameterRef(json \ "bias")
+    val weight = parseParameterSpec(json \ "weight")
+    val bias = parseParameterSpec(json \ "bias")
     val accumulator = parseAccumulator(json \ "accumulator")
 
     val activation = optionalString(json, "activation")
@@ -187,8 +187,8 @@ object ModelLoader {
     val attributes = json \ "attributes"
 
     val input = parseQuantizedTensor(json \ "input")
-    val weight = parseParameterRef(json \ "weight")
-    val bias = parseParameterRef(json \ "bias")
+    val weight = parseParameterSpec(json \ "weight")
+    val bias = parseParameterSpec(json \ "bias")
     val accumulator = parseAccumulator(json \ "accumulator")
 
     val activation = optionalString(json, "activation")
@@ -259,43 +259,43 @@ object ModelLoader {
   // Tensor metadata
   // ==========================================================================
 
-  private def parseQuantizedTensor(json: JValue): QuantizedTensor =
-    QuantizedTensor(string(json, "tensor"), string(json, "type"), int(json, "bits"),
+  private def parseQuantizedTensor(json: JValue): QuantizedTensorSpec =
+    QuantizedTensorSpec(string(json, "tensor"), string(json, "type"), int(json, "bits"),
       boolean(json, "signed"), double(json, "scale"), int(json, "zero_point"))
 
-  private def parseParameterRef(json: JValue): ParameterRef =
-    ParameterRef(string(json, "name"), string(json, "file"), intSeq(json, "shape"), int(json, "elements"),
+  private def parseParameterSpec(json: JValue): ParameterSpec =
+    ParameterSpec(string(json, "name"), string(json, "file"), intSeq(json, "shape"), int(json, "elements"),
       string(json, "type"), int(json, "bits"), boolean(json, "signed"), double(json, "scale"), int(json, "zero_point"))
 
-  private def parseAccumulator(json: JValue): AccumulatorInfo =
-    AccumulatorInfo(string(json, "type"), int(json, "bits"), boolean(json, "signed"), double(json, "scale"))
+  private def parseAccumulator(json: JValue): AccumulatorSpec =
+    AccumulatorSpec(string(json, "type"), int(json, "bits"), boolean(json, "signed"), double(json, "scale"))
 
-  private def parseRequantization(json: JValue): RequantizationInfo =
-    RequantizationInfo(double(json, "scale"))
+  private def parseRequantization(json: JValue): RequantizationParams =
+    RequantizationParams(double(json, "scale"))
 
   // ==========================================================================
   // Model I/O
   // ==========================================================================
 
-  private def parseModelIO(json: JValue): ModelIO =
-    ModelIO(string(json, "name"), intSeq(json, "shape"), string(json, "type"), optionalString(json, "tensor"))
+  private def parseModelPort(json: JValue): ModelPort =
+    ModelPort(string(json, "name"), intSeq(json, "shape"), string(json, "type"), optionalString(json, "tensor"))
 
   // ==========================================================================
   // Quantization
   // ==========================================================================
 
-  private def parseQuantization(json: JValue): Map[String, QuantizationInfo] =
+  private def parseQuantization(json: JValue): Map[String, QuantizationParams] =
     json match {
       case JObject(fields) =>
         fields.map {
           case (name, value) =>
-            name -> QuantizationInfo(double(value, "scale"), int(value, "zero_point"), string(value, "type"))
+            name -> QuantizationParams(double(value, "scale"), int(value, "zero_point"), string(value, "type"))
         }.toMap
       case JNothing | JNull => Map.empty
       case other => throw new IllegalArgumentException(s"Expected quantization object, found: $other")
     }
 
-  private def optionalRequantization(json: JValue): Option[RequantizationInfo] =
+  private def optionalRequantization(json: JValue): Option[RequantizationParams] =
     json match {
       case JNothing | JNull => None
       case value: JObject => Some(parseRequantization(value))
@@ -306,7 +306,7 @@ object ModelLoader {
   // Parameters
   // ==========================================================================
 
-  private def parseParameters(json: JValue, modelDirectory: Path): Map[String, QuantizedParameter] =
+  private def parseParameters(json: JValue, modelDirectory: Path): Map[String, ParameterData] =
     json match {
       case JObject(fields) =>
         fields.map { case (name, value) =>
@@ -323,7 +323,7 @@ object ModelLoader {
           require(values.length == elements, s"$name expected $elements values, found ${values.length}")
           require(shape.product == elements, s"$name shape ${shape.mkString("[", ", ", "]")} contains ${shape.product} elements, JSON specifies $elements")
 
-          name -> QuantizedParameter(name, parameterPath, shape, bits, signed, scale, zeroPoint, values)
+          name -> ParameterData(name, parameterPath, shape, bits, signed, scale, zeroPoint, values)
         }.toMap
       case other => throw new IllegalArgumentException(s"Expected parameters object, found: $other")
     }

@@ -1,6 +1,6 @@
 package model
 
-object ModelShapes {
+object ModelInference {
   def convOutputShape(inputShape: Seq[Int], weightShape: Seq[Int], attributes: ConvAttributes): Seq[Int] = {
     require(inputShape.length == 3, s"Conv expects input [C,H,W], got ${ inputShape.mkString("[", ", ", "]") }")
     require(weightShape.length == 4, s"Conv expects weights [OC,IC,KH,KW], got ${ weightShape.mkString("[", ", ", "]") }")

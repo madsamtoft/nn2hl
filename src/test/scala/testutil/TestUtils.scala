@@ -9,7 +9,7 @@ import org.scalatest.Assertions.fail
 import java.nio.file.{Path, Paths}
 
 import model._
-import stream.TensorTransfer
+import stream.TensorBeat
 
 object TestUtils {
 
@@ -55,7 +55,7 @@ object TestUtils {
     (elements + lanes - 1) / lanes
   }
 
-  def pokeTensorTransfer(port: DecoupledIO[TensorTransfer], values: Seq[BigInt], beat: Int): Unit = {
+  def pokeTensorTransfer(port: DecoupledIO[TensorBeat], values: Seq[BigInt], beat: Int): Unit = {
     val lanes = port.bits.data.length
     val beats = tensorTransferCount(values.length, lanes)
     require(beat >= 0 && beat < beats, s"TensorTransfer index $beat outside 0 until $beats")
@@ -70,8 +70,8 @@ object TestUtils {
     port.bits.last.poke((beat == beats - 1).B)
   }
 
-  def expectTensorTransfer(port: DecoupledIO[TensorTransfer], expected: Seq[BigInt], beat: Int,
-                       clue: String = "", tolerance: BigInt = 0): Unit = {
+  def expectTensorTransfer(port: DecoupledIO[TensorBeat], expected: Seq[BigInt], beat: Int,
+                           clue: String = "", tolerance: BigInt = 0): Unit = {
     require(tolerance >= 0, s"Tolerance must be non-negative, got $tolerance")
     val lanes = port.bits.data.length
     val beats = tensorTransferCount(expected.length, lanes)
@@ -94,7 +94,7 @@ object TestUtils {
     port.bits.last.expect((beat == beats - 1).B, s"$clue last, beat $beat")
   }
 
-  def sendTensor(clock: Clock, port: DecoupledIO[TensorTransfer], values: Seq[BigInt]): Unit = {
+  def sendTensor(clock: Clock, port: DecoupledIO[TensorBeat], values: Seq[BigInt]): Unit = {
     val beats = tensorTransferCount(values.length, port.bits.data.length)
     port.valid.poke(false.B)
 
@@ -110,7 +110,7 @@ object TestUtils {
     }
   }
 
-  def receiveTensor(clock: Clock, port: DecoupledIO[TensorTransfer], expected: Seq[BigInt], maxCycles: Long,
+  def receiveTensor(clock: Clock, port: DecoupledIO[TensorBeat], expected: Seq[BigInt], maxCycles: Long,
                     clue: String = "", stallFirstTransferCycles: Int = 0, tolerance: BigInt = 0): Long = {
     require(maxCycles > 0, s"Maximum cycle count must be positive, got $maxCycles")
     require(stallFirstTransferCycles >= 0, s"Stall cycle count must be non-negative, got $stallFirstTransferCycles")
@@ -147,7 +147,7 @@ object TestUtils {
     cycles
   }
 
-  def transferTensor(clock: Clock, input: DecoupledIO[TensorTransfer], output: DecoupledIO[TensorTransfer],
+  def transferTensor(clock: Clock, input: DecoupledIO[TensorBeat], output: DecoupledIO[TensorBeat],
                      values: Seq[BigInt], expected: Seq[BigInt], clue: String = "",
                      tolerance: BigInt = 0): Unit = {
     require(values.length == expected.length, s"Combinational transfer changes element count: ${values.length} != ${expected.length}")

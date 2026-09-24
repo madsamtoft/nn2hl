@@ -9,8 +9,8 @@ import testutil.RandomTestUtils._
 import testutil.TestUtils._
 import config.HardwareConfig._
 
-class ReLuTest extends AnyFlatSpec with ChiselScalatestTester {
-  behavior of "ReLu"
+class ReLUTest extends AnyFlatSpec with ChiselScalatestTester {
+  behavior of "ReLU"
 
   val repetitions = 24
   val randomConfigurations = 5
@@ -31,7 +31,7 @@ class ReLuTest extends AnyFlatSpec with ChiselScalatestTester {
 
   for (((shape, parallelism), testIndex) <- configurations.zipWithIndex) {
     it should s"apply ReLU to shape ${shape.mkString("[", ", ", "]")} with parallelism $parallelism - test $testIndex" in {
-      test(new ReLu(parallelism, accumulatorBitWidth)).withAnnotations(Seq(
+      test(new ReLU(parallelism, accumulatorBitWidth)).withAnnotations(Seq(
         WriteVcdAnnotation,
         VerilatorBackendAnnotation
       )) { dut =>
