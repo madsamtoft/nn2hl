@@ -5,10 +5,11 @@ import chisel3.util._
 import chisel3.util.experimental.loadMemoryFromFileInline
 import firrtl.annotations.MemoryLoadFileType
 
-import memory.{TensorMemoryReadIO, TensorTransfer}
-import memory.TensorStream.{counterWidth, finalBeat, laneAddress}
-import operators.helper.MACArray
-import topHelper.DataTypes._
+import memory.TensorMemoryReadIO
+import stream.TensorStream.{counterWidth, finalBeat, laneAddress}
+import operators.common.MACArray
+import stream.TensorTransfer
+import config.HardwareConfig._
 /** Sequential fully connected layer using an external TensorMemory.
  *
  * Each output lane computes one output feature. All lanes read the same input

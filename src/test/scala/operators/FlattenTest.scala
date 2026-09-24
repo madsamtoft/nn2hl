@@ -4,9 +4,9 @@ import chisel3._
 import chiseltest._
 import org.scalatest.flatspec.AnyFlatSpec
 
-import testHelper.RandomTestUtils._
-import testHelper.TestUtils._
-import topHelper.DataTypes._
+import testutil.RandomTestUtils._
+import testutil.TestUtils._
+import config.HardwareConfig._
 
 class FlattenTest extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "Flatten"

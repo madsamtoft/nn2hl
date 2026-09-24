@@ -1,13 +1,12 @@
 package model
 
-import java.nio.file.{Files, Path, Paths}
-import scala.io.Source
-
+import model.ModelShapes._
 import org.json4s._
 import org.json4s.native.JsonMethods._
-
 import model.ModelShapes._
-import topHelper.TensorUtils._
+
+import java.nio.file.{Files, Path, Paths}
+import scala.io.Source
 
 object ModelLoader {
 

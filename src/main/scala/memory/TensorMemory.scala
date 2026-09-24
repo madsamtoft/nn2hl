@@ -2,6 +2,7 @@ package memory
 
 import chisel3._
 import chisel3.util._
+import stream.TensorTransfer
 
 class TensorMemory(numElements: Int, parallelism: Int, dataWidth: Int) extends Module {
   require(numElements > 0)

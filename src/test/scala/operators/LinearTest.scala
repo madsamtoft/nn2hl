@@ -7,10 +7,10 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 import java.nio.file.Files
 
-import topHelper.DataTypes._
-import testHelper.TestUtils._
-import testHelper.RandomTestUtils._
-import operators.helper.MemoryHarness._
+import config.HardwareConfig._
+import testutil.TestUtils._
+import testutil.RandomTestUtils._
+import operators.common.MemoryHarness._
 
 class LinearTest extends AnyFlatSpec with ChiselScalatestTester {
 

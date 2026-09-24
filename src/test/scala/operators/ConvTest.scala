@@ -6,10 +6,10 @@ import chiseltest._
 import org.scalatest.flatspec.AnyFlatSpec
 
 import java.nio.file.Files
-import topHelper.DataTypes._
-import testHelper.TestUtils._
-import testHelper.RandomTestUtils._
-import operators.helper.MemoryHarness.ConvMemoryHarness
+import config.HardwareConfig._
+import testutil.TestUtils._
+import testutil.RandomTestUtils._
+import operators.common.MemoryHarness.ConvMemoryHarness
 
 class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "Conv"

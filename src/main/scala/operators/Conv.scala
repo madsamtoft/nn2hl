@@ -5,11 +5,11 @@ import chisel3.util._
 import chisel3.util.experimental.loadMemoryFromFileInline
 import firrtl.annotations.MemoryLoadFileType
 
-import operators.helper.MACArray
-import memory.TensorTransfer
+import operators.common.MACArray
 import memory.TensorMemoryReadIO
-import memory.TensorStream.{counterWidth, finalBeat, laneAddress}
-import topHelper.DataTypes._
+import stream.TensorStream.{counterWidth, finalBeat, laneAddress}
+import stream.TensorTransfer
+import config.HardwareConfig._
 /** Sequential 2D cross-correlation using a configurable MAC array.
  *
  * Input activations are read from an external TensorMemory. Conv generates
