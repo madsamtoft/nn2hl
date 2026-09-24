@@ -3,6 +3,7 @@ package model
 import chisel3._
 import chisel3.util.DecoupledIO
 
+import memory.TensorBuffer
 import operators._
 import operators.operatorHelper.StreamTypes.TensorBeat
 import topHelper.DataTypes._
@@ -35,6 +36,12 @@ object ModelBuilder {
       case node: TanhNode => buildTanh(node, input, parallelism)
       case other => throw new IllegalArgumentException(s"Unsupported node type: ${other.nodeType}")
     }
+  }
+
+  def buildMemory(name: String, input: HardwareTensor): HardwareTensor = {
+    val memory = Module(new TensorBuffer(input.shape.product, input.lanes, input.bitWidth))
+    memory.suggestName(name.replaceAll("[^A-Za-z0-9_]", "_"))
+    connectOperator(input, memory.io.in, memory.io.out, input.shape, input.bitWidth)
   }
 
   private def buildConv(model: QuantizedModel, node: ConvNode, input: HardwareTensor, parallelism: Int): HardwareTensor = {

@@ -13,9 +13,16 @@ object ModelGraph {
 
     val tensors = mutable.Map[String, HardwareTensor](model.inputs.head.name -> input)
     val nodeOutputs = model.nodes.map { node =>
-      val nodeInput = tensors.getOrElse(node.inputTensor, throw new IllegalArgumentException(
-        s"Tensor '${node.inputTensor}' required by " + s"'${node.name}' is not available")
+      val source = tensors.getOrElse(node.inputTensor, throw new IllegalArgumentException(
+        s"Tensor '${node.inputTensor}' required by '${node.name}' is not available")
       )
+
+      val nodeInput =
+        if (requiresInputMemory(node)) {
+          ModelBuilder.buildMemory(s"${node.name}_input_memory", source)
+        } else {
+          source
+        }
 
       val nodeOutput = ModelBuilder.build(model, node, nodeInput, parallelism)
       tensors(node.outputTensor) = nodeOutput
@@ -28,5 +35,12 @@ object ModelGraph {
     )
 
     Result(output, nodeOutputs)
+  }
+
+  private def requiresInputMemory(node: ModelNode): Boolean = node match {
+    case _: ConvNode => true
+    case _: LinearNode => true
+    case _: SoftMaxNode => true
+    case _ => false
   }
 }
