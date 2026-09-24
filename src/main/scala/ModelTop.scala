@@ -3,7 +3,7 @@ import chisel3.util._
 import chisel3.stage.ChiselStage
 
 import model._
-import operators.operatorHelper.StreamTypes.TensorBeat
+import memory.helper.StreamTypes.TensorBeat
 import topHelper.DataTypes._
 
 object ModelTop extends App {

@@ -5,8 +5,8 @@ import chisel3.util._
 import chisel3.util.experimental.loadMemoryFromFileInline
 import firrtl.annotations.MemoryLoadFileType
 
-import operators.operatorHelper.{MACArray, TensorCollector, TensorStreamIO}
-import operators.operatorHelper.TensorStream.{counterWidth, finalBeat, laneAddress}
+import operators.helper.{MACArray, TensorCollector, TensorStreamIO}
+import operators.helper.TensorStream.{counterWidth, finalBeat, laneAddress}
 import topHelper.DataTypes._
 
 /** Sequential 2D cross-correlation using a configurable MAC array.

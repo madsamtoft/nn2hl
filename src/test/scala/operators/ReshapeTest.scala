@@ -4,8 +4,8 @@ import chisel3._
 import chiseltest._
 import chiseltest.simulator.VerilatorBackendAnnotation
 import org.scalatest.flatspec.AnyFlatSpec
-import testHelper.RandomTestUtils._
-import testHelper.TestUtils._
+import helper.RandomTestUtils._
+import helper.TestUtils._
 import topHelper.DataTypes._
 
 class ReshapeTest extends AnyFlatSpec with ChiselScalatestTester {

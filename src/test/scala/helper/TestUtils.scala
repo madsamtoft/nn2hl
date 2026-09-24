@@ -1,4 +1,4 @@
-package testHelper
+package helper
 
 import chisel3._
 import chisel3.util.DecoupledIO
@@ -9,7 +9,7 @@ import org.scalatest.Assertions.fail
 import java.nio.file.{Path, Paths}
 
 import model._
-import operators.operatorHelper.StreamTypes.TensorBeat
+import memory.helper.StreamTypes.TensorBeat
 
 object TestUtils {
 

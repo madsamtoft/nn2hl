@@ -1,4 +1,4 @@
-package operators.operatorHelper
+package operators.helper
 
 object TanhLUT {
   def generate(inputBitWidth: Int, outputBitWidth: Int, inputScale: Double, outputScale: Double,

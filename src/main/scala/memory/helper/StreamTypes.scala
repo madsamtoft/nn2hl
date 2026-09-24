@@ -1,4 +1,4 @@
-package operators.operatorHelper
+package memory.helper
 
 import chisel3._
 

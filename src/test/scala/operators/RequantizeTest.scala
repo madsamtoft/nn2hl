@@ -4,8 +4,8 @@ import chisel3._
 import chiseltest._
 import org.scalatest.flatspec.AnyFlatSpec
 
-import testHelper.RandomTestUtils._
-import testHelper.TestUtils._
+import helper.RandomTestUtils._
+import helper.TestUtils._
 
 class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "Requantize"

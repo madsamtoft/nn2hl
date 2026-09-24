@@ -5,7 +5,7 @@ import chisel3.util.DecoupledIO
 
 import memory.TensorBuffer
 import operators._
-import operators.operatorHelper.StreamTypes.TensorBeat
+import memory.helper.StreamTypes.TensorBeat
 import topHelper.DataTypes._
 
 case class HardwareTensor(data: TensorBeat, shape: Seq[Int], bitWidth: Int, lanes: Int, valid: Bool, ready: Bool)

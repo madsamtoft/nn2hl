@@ -8,8 +8,8 @@ import org.scalatest.flatspec.AnyFlatSpec
 import java.nio.file.Files
 
 import topHelper.DataTypes._
-import testHelper.TestUtils._
-import testHelper.RandomTestUtils._
+import helper.TestUtils._
+import helper.RandomTestUtils._
 
 class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "Conv"

@@ -1,9 +1,9 @@
-package operators.operatorHelper
+package operators.helper
 
 import chisel3._
 import chisel3.util._
 
-import operators.operatorHelper.StreamTypes.TensorBeat
+import memory.helper.StreamTypes.TensorBeat
 
 class TensorStreamIO(lanes: Int, inputWidth: Int, outputWidth: Int) extends Bundle {
   require(lanes > 0)

@@ -7,9 +7,9 @@ import chiseltest.simulator.{VerilatorBackendAnnotation, VerilatorFlags}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import testHelper.TestUtils._
-import testHelper.ReferenceUtils._
-import testHelper._
+import helper.TestUtils._
+import helper.ReferenceUtils._
+import helper._
 
 class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Matchers {
   private val modelName = sys.props.getOrElse("model", "simple_mnist_int8")

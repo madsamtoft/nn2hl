@@ -1,10 +1,10 @@
-package testHelper
+package helper
 
 import chisel3._
 import chisel3.util._
 
 import model._
-import operators.operatorHelper.StreamTypes.TensorBeat
+import memory.helper.StreamTypes.TensorBeat
 
 class NodeTop(model: QuantizedModel, node: ModelNode, inputShape: Seq[Int], inputWidth: Int,
               outputShape: Seq[Int], outputWidth: Int, parallelism: Int) extends Module {

@@ -1,4 +1,4 @@
-package operators.operatorHelper
+package operators.helper
 
 import chisel3._
 import topHelper.DataTypes._

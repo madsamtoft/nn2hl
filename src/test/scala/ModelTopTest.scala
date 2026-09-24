@@ -6,8 +6,8 @@ import org.scalatest.matchers.should.Matchers
 
 import java.nio.file.{Files, Paths}
 import model._
-import testHelper.ReferenceUtils._
-import testHelper.TestUtils._
+import helper.ReferenceUtils._
+import helper.TestUtils._
 
 class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers {
   behavior of "ModelTop"

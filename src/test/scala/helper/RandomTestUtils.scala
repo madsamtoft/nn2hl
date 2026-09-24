@@ -1,4 +1,4 @@
-package testHelper
+package helper
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Path}

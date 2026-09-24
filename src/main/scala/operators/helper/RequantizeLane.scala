@@ -1,8 +1,8 @@
-package operators.operatorHelper
+package operators.helper
 
 import chisel3._
 
-import operators.operatorHelper.QuantizedMath._
+import operators.helper.QuantizedMath._
 
 class RequantizeLane(inputWidth: Int, outputWidth: Int, scale: Double, outputZeroPoint: Int) extends Module {
   require(inputWidth > 0)

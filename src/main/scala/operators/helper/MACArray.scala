@@ -1,9 +1,9 @@
-package operators.operatorHelper
+package operators.helper
 
 import chisel3._
 import chisel3.util._
 
-import operators.operatorHelper.StreamTypes._
+import memory.helper.StreamTypes._
 
 class MACArray(parallelism: Int, dataWidth: Int, accWidth: Int) extends Module {
   require(parallelism > 0)

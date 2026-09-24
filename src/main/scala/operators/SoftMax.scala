@@ -3,8 +3,8 @@ package operators
 import chisel3._
 import chisel3.util._
 
-import operators.operatorHelper.{QuantizedMath, TensorCollector, TensorStreamIO}
-import operators.operatorHelper.TensorStream.{counterWidth, finalBeat, laneAddress}
+import operators.helper.{QuantizedMath, TensorCollector, TensorStreamIO}
+import operators.helper.TensorStream.{counterWidth, finalBeat, laneAddress}
 
 class SoftMax(elements: Int, parallelism: Int, inputWidth: Int, outputWidth: Int, inputScale: Double,
               outputScale: Double, outputZeroPoint: Int, fractionalBits: Int = 24) extends Module {

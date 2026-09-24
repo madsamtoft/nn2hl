@@ -5,11 +5,11 @@ import chiseltest._
 
 import org.scalatest.flatspec.AnyFlatSpec
 
-import java.nio.file.{Files}
+import java.nio.file.Files
 
 import topHelper.DataTypes._
-import testHelper.TestUtils._
-import testHelper.RandomTestUtils._
+import helper.TestUtils._
+import helper.RandomTestUtils._
 
 class LinearTest extends AnyFlatSpec with ChiselScalatestTester {
 
