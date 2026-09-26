@@ -34,8 +34,13 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
     (shape, inputWidth, outputWidth, scale, outputZeroPoint, parallelism)
   }
 
+  private val fractionalBits = sys.props.get("requantizeFractionalBits").map(_.toInt).getOrElse(32)
+
   private def reference(value: BigInt, outputWidth: Int, scale: Double, outputZeroPoint: Int): BigInt = {
-    val rounded = BigInt(Math.rint(value.toDouble * scale).toLong)
+    val fixedOne = BigInt(1) << fractionalBits
+    val fixedScale = BigInt(Math.round(scale * fixedOne.toDouble))
+    val product = value * fixedScale
+    val rounded = divideRoundEvenSigned(product, fixedOne)
     val shifted = rounded + outputZeroPoint
     val minValue = -(BigInt(1) << (outputWidth - 1))
     val maxValue = (BigInt(1) << (outputWidth - 1)) - 1
@@ -65,15 +70,12 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
         for (value <- edgeValues) {
           val values = Seq.fill(shape.product)(value)
           val expected = values.map(reference(_, outputWidth, scale, outputZeroPoint))
-          transferTensor(dut.clock, dut.io.in, dut.io.out, values, expected,
-            s"input=$value, scale=$scale", tolerance = 1)
+          transferTensor(dut.clock, dut.io.in, dut.io.out, values, expected, s"input=$value, scale=$scale")
         }
-
         for (_ <- 0 until repetitions) {
           val values = Seq.fill(shape.product)(randomSigned(inputWidth))
           val expected = values.map(reference(_, outputWidth, scale, outputZeroPoint))
-          transferTensor(dut.clock, dut.io.in, dut.io.out, values, expected,
-            s"scale=$scale, outputZeroPoint=$outputZeroPoint", tolerance = 1)
+          transferTensor(dut.clock, dut.io.in, dut.io.out, values, expected, s"scale=$scale, outputZeroPoint=$outputZeroPoint")
         }
       }
     }
@@ -99,8 +101,7 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
 
       (minInput to maxInput).toSeq.grouped(parallelism).foreach { values =>
         val expected = values.map(reference(_, outputWidth, scale, outputZeroPoint))
-        transferTensor(dut.clock, dut.io.in, dut.io.out, values, expected,
-          s"exhaustive scale=$scale", tolerance = 1)
+        transferTensor(dut.clock, dut.io.in, dut.io.out, values, expected, s"exhaustive scale=$scale")
       }
     }
   }

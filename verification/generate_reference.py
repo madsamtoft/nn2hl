@@ -35,82 +35,39 @@ def parse_args():
     model_group.add_argument("--all", action="store_true", help="Generate references for all compiled models")
     parser.add_argument("--tests", type=int, default=10)
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--requantize-fractional-bits", type=int, default=32)
+    parser.add_argument("--softmax-fractional-bits", type=int, default=24)
     return parser.parse_args()
 
-def generate_model(model_name, tests, seed):
+def generate_model(model_name, tests, seed, config):
     # Paths
     onnx_path = ARTIFACTS / f"{model_name}.onnx"
 
     if not onnx_path.exists():
-        raise FileNotFoundError(
-            f"ONNX model not found: {onnx_path}"
-        )
+        raise FileNotFoundError(f"ONNX model not found: {onnx_path}")
 
-    output_directory = (
-            VERIFICATION
-            / "vectors"
-            / model_name
-    )
-
-    output_directory.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
+    output_directory = (VERIFICATION / "vectors" / model_name)
+    output_directory.mkdir(parents=True, exist_ok=True)
 
     # Load model metadata
     model_json = load_model_json(model_name)
-
-    parameters = load_parameters(
-        model_json,
-        model_name,
-    )
-
+    parameters = load_parameters(model_json, model_name)
     input_shape = model_json["inputs"][0]["shape"]
 
     if input_shape[0] != 1:
-        raise ValueError(
-            "Reference generator currently supports batch size 1"
-        )
+        raise ValueError("Reference generator currently supports batch size 1")
 
-    input_quant, output_quant = get_quantization(
-        model_json
-    )
-
-    input_min, input_max, input_dtype = (
-        get_integer_range(
-            input_quant["type"]
-        )
-    )
-
-    input_name = (
-        model_json["inputs"][0]["name"]
-    )
-
-    output_tensor = (
-        model_json["outputs"][0]["tensor"]
-    )
-
+    input_quant, output_quant = get_quantization(model_json)
+    input_min, input_max, input_dtype = (get_integer_range(input_quant["type"]))
+    input_name = (model_json["inputs"][0]["name"])
+    output_tensor = (model_json["outputs"][0]["tensor"])
     rng = np.random.default_rng(seed)
 
     # Create ONNX model exposing the final internal tensor
     with tempfile.TemporaryDirectory() as temp_directory:
-        debug_onnx_path = (
-                Path(temp_directory)
-                / f"{model_name}_debug.onnx"
-        )
-
-        create_debug_model(
-            onnx_path,
-            debug_onnx_path,
-            [output_tensor],
-        )
-
-        session = ort.InferenceSession(
-            str(debug_onnx_path),
-            providers=[
-                "CPUExecutionProvider"
-            ],
-        )
+        debug_onnx_path = (Path(temp_directory) / f"{model_name}_debug.onnx")
+        create_debug_model(onnx_path, debug_onnx_path, [output_tensor])
+        session = ort.InferenceSession(str(debug_onnx_path), providers=["CPUExecutionProvider"])
 
         onnx_input = session.get_inputs()[0]
 
@@ -123,70 +80,35 @@ def generate_model(model_name, tests, seed):
 
         for test_index in range(tests):
             # Generate quantized input
-            quantized_input = rng.integers(
-                input_min,
-                input_max + 1,
-                size=input_shape,
-                dtype=np.int16,
-                ).astype(input_dtype)
+            quantized_input = rng.integers(input_min, input_max + 1,
+                                           size=input_shape, dtype=np.int16).astype(input_dtype)
+            quantized_tensors = { input_name: quantized_input }
 
             # Convert to floating-point ONNX input
-            float_input = dequantize(
-                quantized_input,
-                scale=input_quant["scale"],
-                zero_point=input_quant["zero_point"],
-            )
+            float_input = dequantize(quantized_input, scale=input_quant["scale"],
+                                     zero_point=input_quant["zero_point"])
 
             # Full-model ONNX reference
-            reference_output = session.run(
-                [output_tensor],
-                {
-                    onnx_input.name: float_input
-                },
-            )[0]
+            reference_output = session.run([output_tensor], { onnx_input.name: float_input })[0]
 
-            quantized_output = quantize_reference(
-                reference_output,
-                output_quant,
-            )
+            quantized_output = quantize_reference(reference_output, output_quant)
 
             # Individual hardware-node references
-            generate_node_references(
-                model_json,
-                parameters,
-                {
-                    input_name: quantized_input
-                },
-                output_directory,
-                test_index,
-            )
+            hardware_values = generate_node_references(model_json, parameters, quantized_tensors, output_directory,
+                                                       test_index, config)
+            hardware_output = hardware_values[output_tensor]
 
             # Full-model vectors
-            model_input_path = (
-                    output_directory
-                    / f"input_{test_index:03d}.hex"
-            )
+            model_input_path = (output_directory / f"input_{test_index:03d}.hex")
 
-            model_output_path = (
-                    output_directory
-                    / f"output_{test_index:03d}.hex"
-            )
+            model_output_path = (output_directory / f"output_{test_index:03d}.hex")
 
-            write_hex(
-                model_input_path,
-                quantized_input,
-            )
+            write_hex(model_input_path, quantized_input)
+            write_hex(model_output_path, hardware_output)
 
-            write_hex(
-                model_output_path,
-                quantized_output,
-            )
-
-            print(
-                f"[{test_index:03d}] "
-                f"{model_input_path.name} -> "
-                f"{model_output_path.name}"
-            )
+            print(f"[{test_index:03d}] "
+                  f"{model_input_path.name} -> "
+                  f"{model_output_path.name}")
 
 def main():
     args = parse_args()
@@ -196,7 +118,8 @@ def main():
 
     for model_name in models:
         print(f"Generating references for {model_name}")
-        generate_model(model_name, args.tests, args.seed)
+        config = { "requantize_fractional_bits": args.requantize_fractional_bits, "softmax_fractional_bits": args.softmax_fractional_bits }
+        generate_model(model_name, args.tests, args.seed, config)
 
 if __name__ == "__main__":
     main()

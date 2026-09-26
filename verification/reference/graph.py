@@ -7,31 +7,24 @@ def get_node_tensor(node, field):
     value = node.get(field)
     if isinstance(value, str): return value
     if isinstance(value, dict): return value.get("tensor")
-
     return None
 
 def order_nodes(model_json):
     remaining = list(model_json["nodes"])
     available = {model_input["name"] for model_input in model_json["inputs"]}
-
     ordered = []
-
     while remaining:
         ready = [node for node in remaining if get_node_tensor(node, "input") in available]
         if not ready:
             raise ValueError("Could not resolve source model graph")
-
         for node in ready:
             ordered.append(node)
             available.add(get_node_tensor(node, "output"))
-
         remaining = [node for node in remaining if node not in ready]
-
     return ordered
 
 def expand_nodes(model_json):
     nodes = []
-
     for node in model_json["nodes"]:
         name = node["name"]
         input_tensor = get_node_tensor(node, "input",)
@@ -39,8 +32,7 @@ def expand_nodes(model_json):
         activation = node.get("activation")
         requantization = node.get("requantization")
         has_post_processing = (activation is not None or requantization is not None)
-        current_tensor = (f"{name}_accumulator" if has_post_processing else output_tensor
-                          )
+        current_tensor = (f"{name}_accumulator" if has_post_processing else output_tensor)
         nodes.append({
             "name": name,
             "type": node["type"],
@@ -51,11 +43,7 @@ def expand_nodes(model_json):
 
         if activation is not None:
             activation_type = canonical_node_type(activation)
-            activation_output = (
-                f"{name}_{activation_type}"
-                if requantization is not None
-                else output_tensor
-            )
+            activation_output = (f"{name}_{activation_type}" if requantization is not None else output_tensor)
             nodes.append({
                 "name": f"{name}/{activation_type}",
                 "type": activation_type,
@@ -73,7 +61,6 @@ def expand_nodes(model_json):
                 "output_tensor": output_tensor,
                 "source": node,
             })
-
     return nodes
 
 def node_directory(output_directory, name):
@@ -89,7 +76,7 @@ def strip_batch(values):
     if values.ndim > 0 and values.shape[0] == 1: return values[0]
     else: return values
 
-def generate_node_references(model_json, parameters, quantized_tensors, output_directory, test_index):
+def generate_node_references(model_json, parameters, quantized_tensors, output_directory, test_index, config):
     input_name = model_json["inputs"][0]["name"]
     values = {input_name: strip_batch(quantized_tensors[input_name])}
 
@@ -102,10 +89,10 @@ def generate_node_references(model_json, parameters, quantized_tensors, output_d
         if handler is None: raise ValueError(f"Unsupported node type: {node['type']}")
 
         input_values = values[input_tensor]
-        output_values = handler(input_values, node, parameters)
+        output_values = handler(input_values, node, parameters, config)
         values[node["output_tensor"]] = output_values
 
-        write_node_reference(output_directory, node["name"], test_index, input_values, output_values,)
+        write_node_reference(output_directory, node["name"], test_index, input_values, output_values)
 
     return values
 
@@ -114,8 +101,10 @@ def canonical_node_type(node_type):
         "conv": "Conv",
         "linear": "Linear",
         "flatten": "Flatten",
+        "maxpool": "MaxPool",
         "reshape": "Reshape",
         "relu": "ReLU",
+        "softmax": "Softmax",
         "tanh": "Tanh",
         "requantize": "Requantize",
     }

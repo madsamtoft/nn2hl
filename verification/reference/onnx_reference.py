@@ -131,13 +131,40 @@ def create_requantize_session(scale, zero_point, vector_size):
 
     return ort.InferenceSession(model.SerializeToString(), providers=["CPUExecutionProvider"])
 
-def requantize_reference(values, scale, zero_point):
-    shape = values.shape
-    flat = values.reshape(-1).astype(np.int32)
-    session = create_requantize_session(scale, zero_point, len(flat))
 
-    output = session.run(["output"], {"input": flat})[0]
-    return output.reshape(shape)
+def divide_round_even_signed(numerator, denominator):
+    negative = numerator < 0
+    numerator = abs(int(numerator))
+
+    quotient, remainder = divmod(numerator, denominator)
+    twice_remainder = remainder * 2
+
+    if twice_remainder > denominator:
+        quotient += 1
+    elif twice_remainder == denominator and quotient % 2 != 0:
+        quotient += 1
+
+    return -quotient if negative else quotient
+
+
+def requantize_reference(values, scale, zero_point, fractional_bits):
+    # Reproduces the hardware fixed-point calculation
+    fixed_one = 1 << fractional_bits
+
+    # This must use the same rounding as the Chisel elaboration-time constant.
+    fixed_scale = int(np.rint(scale * fixed_one))
+    output_minimum = -128
+    output_maximum = 127
+    values = values.astype(np.int64)
+    output = np.empty(values.shape, dtype=np.int8)
+
+    for index in np.ndindex(values.shape):
+        product = int(values[index]) * fixed_scale
+        rounded = divide_round_even_signed(product, fixed_one)
+        shifted = rounded + zero_point
+        output[index] = np.clip(shifted, output_minimum, output_maximum)
+
+    return output
 
 def tanh_reference(values, input_quantization, output_quantization):
     float_input = dequantize(

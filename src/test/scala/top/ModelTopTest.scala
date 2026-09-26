@@ -78,7 +78,7 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
           val clue = s"Model $modelName, $inputPath -> $outputPath"
 
           sendTensor(dut.clock, dut.io.in, input)
-          val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles, clue, stallFirstTransferCycles = 0)
+          val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles, clue)
 
           info(s"Model produced ${tensorTransferCount(expected.length, parallelism)} output Transfers in $cycles cycles")
 

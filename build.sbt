@@ -6,7 +6,9 @@ Test / javaOptions ++= Seq(
 ) ++ Seq(
   sys.props.get("model").map(value => s"-Dmodel=$value"),
   sys.props.get("tests").map(value => s"-Dtests=$value"),
-  sys.props.get("parallelism").map(v => s"-Dparallelism=$v")
+  sys.props.get("parallelism").map(v => s"-Dparallelism=$v"),
+  sys.props.get("requantize_fractional_bits").map(v => s"-DrequantizeFractionalBits=$v"),
+  sys.props.get("softmax_fractional_bits").map(v => s"-DsoftmaxFractionalBits=$v")
 ).flatten
 
 Compile / run / fork := true

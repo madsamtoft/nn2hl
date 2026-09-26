@@ -4,12 +4,13 @@ import chisel3._
 
 import operators.common.QuantizedMath._
 
-class RequantizeLane(inputWidth: Int, outputWidth: Int, scale: Double, outputZeroPoint: Int) extends Module {
+class RequantizeLane(inputWidth: Int, outputWidth: Int, scale: Double, outputZeroPoint: Int,
+                     fractionalBits: Int = 32) extends Module {
   require(inputWidth > 0)
   require(outputWidth > 0)
   require(scale > 0.0)
+  require(fractionalBits > 0)
 
-  private val fractionalBits = 30
   private val multiplier = BigInt(Math.round(scale * (1L << fractionalBits)))
   private val multiplierWidth = multiplier.bitLength + 1
 

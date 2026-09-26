@@ -7,7 +7,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 import testutil.TestUtils._
 import testutil.RandomTestUtils._
-import operators.common.MemoryHarness.SoftMaxMemoryHarness
+import operators.common.MemoryHarness.SoftmaxMemoryHarness
 
 class SoftmaxTest extends AnyFlatSpec with ChiselScalatestTester {
 
@@ -89,9 +89,10 @@ class SoftmaxTest extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
+
   for (((numElements, parallelism, inputScale, outputScale, outputZeroPoint), index) <- configurations.zipWithIndex) {
     it should s"match reference for $numElements numElements, parallelism=$parallelism - test $index" in {
-      test(new SoftMaxMemoryHarness(numElements, parallelism, inputWidth, outputWidth, inputScale, outputScale,
+      test(new SoftmaxMemoryHarness(Seq(numElements), 0, parallelism, inputWidth, outputWidth, inputScale, outputScale,
           outputZeroPoint, fractionalBits)).withAnnotations(Seq(
           WriteVcdAnnotation,
           VerilatorBackendAnnotation
@@ -121,11 +122,7 @@ class SoftmaxTest extends AnyFlatSpec with ChiselScalatestTester {
            * downstream backpressure.
            */
           val maxCycles = transfers.toLong * 8L + 100L
-
-          val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles,
-              s"Softmax with $numElements numElements and parallelism $parallelism", stallFirstTransferCycles = 2
-          )
-
+          val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles, s"Softmax with $numElements numElements and parallelism $parallelism")
           info(s"Softmax produced $transfers output transfers in $cycles cycles")
           dut.io.out.valid.expect(false.B)
 

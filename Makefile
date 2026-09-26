@@ -1,62 +1,4 @@
-# ============================================================================
-# Platform
-# ============================================================================
-
-ifeq ($(OS),Windows_NT)
-    PYTHON ?= .venv/Scripts/python.exe
-    RM := powershell -NoProfile -Command "& { Remove-Item -Recurse -Force -ErrorAction SilentlyContinue -Exclude .gitkeep -Path $$args }"
-else
-    UNAME_S := $(shell uname -s)
-    PYTHON ?= $(if $(filter Darwin,$(UNAME_S)),python3,.venv/bin/python)
-    RM := rm -rf
-endif
-
-# ============================================================================
-# Model Configuration
-# ============================================================================
-
-MODELS := simple_mnist mlp denoising_cnn gan
-
-MODEL         ?= simple_mnist
-QUANT_MODEL   ?= $(if $(filter gan,$(MODEL)),gan_generator_int8,$(MODEL)_int8)
-DATASET       ?= mnist
-ONNX_FILES    ?=
-
-BATCH_SIZE    ?= 64
-EPOCHS        ?= 5
-LEARNING_RATE ?= 1e-3
-
-TEST_VECTORS ?= 1
-PARALLELISM  ?= 4
-
-# ============================================================================
-# Directories
-# ============================================================================
-
-ARTIFACTS        := artifacts
-DATA_DIR         := data
-TEST_MODELS_DIR  := src/test/resources/models
-TEST_RUN_DIR     := test_run_dir
-VERIFICATION_DIR := verification/vectors
-
-BUILD_DIRS := target project/target project/project/target generated
-
-# ============================================================================
-# Tools
-# ============================================================================
-
-SBT := sbt \
-	-J-Xms256m \
-	-J-Xmx1G \
-	-Dmodel=$(QUANT_MODEL) \
-	-Dtests=$(TEST_VECTORS) \
-	-Dparallelism=$(PARALLELISM)
-
-# ============================================================================
-# FPGA
-# ============================================================================
-
-PART ?= xc7a200tfbv484-1
+include config.mk
 
 # ============================================================================
 # Main Flow
@@ -88,15 +30,16 @@ inspect:
 
 reference-only:
 	$(PYTHON) verification/generate_reference.py \
-    		--model $(QUANT_MODEL) \
-    		--tests $(TEST_VECTORS)
+		--model $(QUANT_MODEL) \
+		--tests $(TEST_VECTORS) \
+		--requantize-fractional-bits $(REQUANTIZE_FRACTIONAL_BITS) \
+		--softmax-fractional-bits $(SOFTMAX_FRACTIONAL_BITS)
 
 reference: train extract reference-only
 
 
 compile-model:
-	$(SBT) "runMain ModelTop $(QUANT_MODEL)"
-
+	$(SBT) "runMain top.ModelTop $(QUANT_MODEL)"
 
 # ============================================================================
 # Testing
@@ -126,10 +69,10 @@ test-single:
 	$(MAKE) reference test-model test-nodes MODEL=$(MODEL)
 
 test-model:
-	$(SBT) "testOnly ModelTopTest"
+	$(SBT) "testOnly top.ModelTopTest"
 
 test-nodes:
-	$(SBT) "testOnly model.ModelReferenceTest"
+	$(SBT) "testOnly generator.ModelReferenceTest"
 
 test-operators:
 	$(SBT) "testOnly operators.*"
@@ -139,9 +82,9 @@ test-operators:
 # Verification
 # ============================================================================
 
-verify: reference test-top test-nodes
+verify: reference test-model test-nodes
 
-verify-model: reference test-top
+verify-model: reference test-model
 
 verify-nodes: reference test-nodes
 

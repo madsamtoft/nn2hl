@@ -1,3 +1,0 @@
-Flatten
-Linear
-Relu

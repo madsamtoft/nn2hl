@@ -59,6 +59,7 @@ object NodeBuilder {
     node match {
       case node: ConvNode => buildConv(model, node,  buildMemory(s"buffer_${node.name}", input), parallelism)
       case node: LinearNode => buildLinear(model, node, buildMemory(s"buffer_${node.name}", input), parallelism)
+      case node: MaxPoolNode => buildMaxPool(node, buildMemory(s"buffer_${node.name}", input), parallelism)
       case node: FlattenNode => buildFlatten(node, input, parallelism)
       case node: ReLUNode => buildReLU(node, input, parallelism)
       case node: RequantizeNode => buildRequantize(node, input, parallelism)
@@ -104,8 +105,6 @@ object NodeBuilder {
     val outputHeight = (inputHeight + 2 * padding - kernelSize) / stride + 1
     val outputWidth = (inputWidth + 2 * padding - kernelSize) / stride + 1
     val outputShape = Seq(outChannels, outputHeight, outputWidth)
-    require(node.outputShape == outputShape, s"Conv '${node.name}' output shape ${node.outputShape} does not match $outputShape")
-
     val weightData = model.parameter(node.weight.name).file.toString
     val biasData = model.parameter(node.bias.name).file.toString
     val conv = Module(new Conv(inChannels, outChannels, inputHeight, inputWidth, kernelSize, stride, padding,
@@ -147,6 +146,29 @@ object NodeBuilder {
     connectMemoryOperator(input, linear.io.in, linear.io.out, Seq(outFeatures), node.accumulator.bits)
   }
 
+  private def buildMaxPool(node: MaxPoolNode, input: MemoryTensor, parallelism: Int): StreamTensor = {
+    require(input.bitWidth == node.input.bits,
+      s"MaxPool '${node.name}' expects ${node.input.bits}-bit input, got ${input.bitWidth}-bit"
+    )
+
+    val maxPool = Module(new MaxPool(
+      input.shape,
+      node.attributes.kernelShape,
+      node.attributes.strides,
+      node.attributes.pads,
+      parallelism,
+      input.bitWidth
+    ))
+
+    connectMemoryOperator(
+      input,
+      maxPool.io.in,
+      maxPool.io.out,
+      node.outputShape,
+      input.bitWidth
+    )
+  }
+
   private def buildReLU(node: ReLUNode, input: StreamTensor, parallelism: Int): StreamTensor = {
     val relu = Module(new ReLU(parallelism, input.bitWidth))
     connectOperator(input, relu.io.in, relu.io.out, input.shape, input.bitWidth)
@@ -165,9 +187,8 @@ object NodeBuilder {
   }
 
   private def buildSoftMax(node: SoftmaxNode, input: MemoryTensor, parallelism: Int): StreamTensor = {
-    require(input.shape.length == 1, s"SoftMax expects a one-dimensional tensor, got ${input.shape.mkString("[", ", ", "]")}")
-    val softmax = Module(new Softmax(input.shape.head, parallelism, input.bitWidth, node.output.bits,
-      node.input.scale, node.output.scale, node.output.zeroPoint))
+    val softmax = Module(new Softmax(input.shape, node.attributes.axis, parallelism, input.bitWidth,
+      node.output.bits, node.input.scale, node.output.scale, node.output.zeroPoint))
     connectMemoryOperator(input, softmax.io.in, softmax.io.out, input.shape, node.output.bits)
   }
 

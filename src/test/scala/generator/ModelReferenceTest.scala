@@ -3,12 +3,11 @@ package generator
 import chisel3._
 import chiseltest._
 import chiseltest.simulator.{VerilatorBackendAnnotation, VerilatorFlags}
-import model.{ModelLoader, RequantizeNode}
+import model.ModelLoader
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import testutil.ReferenceUtils._
 import testutil.TestUtils._
-import testutil._
 
 class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Matchers {
   private val modelName = sys.props.getOrElse("model", "simple_mnist_int8")
@@ -53,19 +52,11 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
             val expectedNodeCycles = expectedCycles(model, node, parallelism)
             val maxCycles = timeoutCycles(model, node, parallelism)
 
-            // Fixed-point requantization may differ from the software reference by one output integer due to rounding.
-            val tolerance = if (node.isInstanceOf[RequantizeNode]) BigInt(1) else BigInt(0)
-
             if (expectedNodeCycles == 0) {
-              transferTensor(dut.clock, dut.io.in, dut.io.out, input, expected,
-                s"${node.name}: $inputPath -> $outputPath", tolerance = tolerance)
-
+              transferTensor(dut.clock, dut.io.in, dut.io.out, input, expected, s"${node.name}: $inputPath -> $outputPath")
             } else {
               sendTensor(dut.clock, dut.io.in, input)
-              val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles,
-                s"${node.name}: $inputPath -> $outputPath", stallFirstTransferCycles = 0,
-                tolerance = tolerance)
-
+              val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles, s"${node.name}: $inputPath -> $outputPath")
               info(s"${node.name} produced output in $cycles cycles " + s"(expected $expectedNodeCycles)")
               dut.io.out.valid.expect(false.B)
               dut.io.in.ready.expect(true.B)

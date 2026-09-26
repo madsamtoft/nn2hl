@@ -4,6 +4,7 @@ case class ConvAttributes(dilations: Seq[Int], group: Int, kernelShape: Seq[Int]
                           strides: Seq[Int])
 case class FlattenAttributes(axis: Int)
 case class LinearAttributes(alpha: Double, beta: Double, transB: Int)
+case class MaxPoolAttributes(kernelShape: Seq[Int], pads: Seq[Int], strides: Seq[Int])
 case class SoftmaxAttributes(axis: Int)
 
 sealed trait ModelNode {
@@ -34,6 +35,13 @@ case class LinearNode(name: String, input: QuantizedTensorSpec, weight: Paramete
   override val nodeType: String = "Linear"
   override def inputTensor: String = input.tensor
   override def outputTensor: String = output
+}
+
+case class MaxPoolNode(name: String, input: QuantizedTensorSpec, output: QuantizedTensorSpec, outputShape: Seq[Int],
+                                attributes: MaxPoolAttributes) extends ModelNode {
+  override val nodeType: String = "MaxPool"
+  override def inputTensor: String = input.tensor
+  override def outputTensor: String = output.tensor
 }
 
 case class ReLUNode(name: String, input: String, output: String) extends ModelNode {

@@ -11,8 +11,8 @@ __pycache__/
 data/
 
 # Generated model artifacts
-#artifacts/*
-#!artifacts/.gitkeep
+artifacts/*
+!artifacts/.gitkeep
 
 # Scala
 target/
@@ -84,11 +84,7 @@ build/
 ### Scala ###
 .bsp/
 /src/test/resources/models/
-/test_run_dir/**
-!/test_run_dir/**/
-!/test_run_dir/**/*.vcd
+test_run_dir/
 /verification/vectors/
 *.ses
 generated/
-
-/test_run_dir/**/*.vcd

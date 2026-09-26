@@ -71,8 +71,7 @@ object TestUtils {
   }
 
   def expectTensorTransfer(port: DecoupledIO[TensorBeat], expected: Seq[BigInt], beat: Int,
-                           clue: String = "", tolerance: BigInt = 0): Unit = {
-    require(tolerance >= 0, s"Tolerance must be non-negative, got $tolerance")
+                           clue: String = ""): Unit = {
     val lanes = port.bits.data.length
     val beats = tensorTransferCount(expected.length, lanes)
     require(beat >= 0 && beat < beats, s"TensorTransfer index $beat outside 0 until $beats")
@@ -83,14 +82,9 @@ object TestUtils {
       port.bits.laneValid(lane).expect(valid.B, s"$clue laneValid($lane), beat $beat")
 
       if (valid) {
-        val actual = port.bits.data(lane).peek().litValue
-        val difference = (actual - expected(index)).abs
-        if (difference > tolerance) {
-          fail(s"$clue output[$index]: actual=$actual, expected=${expected(index)}, difference=$difference")
-        }
+        port.bits.data(lane).expect(expected(index).S, s"$clue output[$index], beat $beat")
       }
     }
-
     port.bits.last.expect((beat == beats - 1).B, s"$clue last, beat $beat")
   }
 
@@ -111,9 +105,8 @@ object TestUtils {
   }
 
   def receiveTensor(clock: Clock, port: DecoupledIO[TensorBeat], expected: Seq[BigInt], maxCycles: Long,
-                    clue: String = "", stallFirstTransferCycles: Int = 0, tolerance: BigInt = 0): Long = {
+                    clue: String = ""): Long = {
     require(maxCycles > 0, s"Maximum cycle count must be positive, got $maxCycles")
-    require(stallFirstTransferCycles >= 0, s"Stall cycle count must be non-negative, got $stallFirstTransferCycles")
 
     val beats = tensorTransferCount(expected.length, port.bits.data.length)
     var cycles = 0L
@@ -129,51 +122,35 @@ object TestUtils {
         fail(s"$clue output beat $beat did not become valid within $maxCycles cycles")
       }
 
-      expectTensorTransfer(port, expected, beat, clue, tolerance)
-
-      if (beat == 0 && stallFirstTransferCycles > 0) {
-        clock.step(stallFirstTransferCycles)
-        cycles += stallFirstTransferCycles
-        port.valid.expect(true.B)
-        expectTensorTransfer(port, expected, beat, clue, tolerance)
-      }
-
+      expectTensorTransfer(port, expected, beat, clue)
       port.ready.poke(true.B)
       clock.step()
       cycles += 1
       port.ready.poke(false.B)
     }
-
     cycles
   }
 
   def transferTensor(clock: Clock, input: DecoupledIO[TensorBeat], output: DecoupledIO[TensorBeat],
-                     values: Seq[BigInt], expected: Seq[BigInt], clue: String = "",
-                     tolerance: BigInt = 0): Unit = {
+                     values: Seq[BigInt], expected: Seq[BigInt], clue: String = ""): Unit = {
     require(values.length == expected.length, s"Combinational transfer changes element count: ${values.length} != ${expected.length}")
     require(input.bits.data.length == output.bits.data.length, "Input and output TensorTransfer lane counts differ")
 
     val beats = tensorTransferCount(values.length, input.bits.data.length)
     input.valid.poke(false.B)
     output.ready.poke(false.B)
-
     for (beat <- 0 until beats) {
       pokeTensorTransfer(input, values, beat)
       input.valid.poke(true.B)
-
       input.ready.expect(false.B)
       output.valid.expect(true.B)
-      expectTensorTransfer(output, expected, beat, clue, tolerance)
-
+      expectTensorTransfer(output, expected, beat, clue)
       clock.step()
-
       output.valid.expect(true.B)
-      expectTensorTransfer(output, expected, beat, clue, tolerance)
-
+      expectTensorTransfer(output, expected, beat, clue)
       output.ready.poke(true.B)
       input.ready.expect(true.B)
       clock.step()
-
       input.valid.poke(false.B)
       output.ready.poke(false.B)
     }
@@ -202,6 +179,7 @@ object TestUtils {
       case node: RequantizeNode => TensorInfo(input.shape, node.output.bits, node.output.signed)
       case node: FlattenNode => TensorInfo(node.outputShape, input.bits, input.signed)
       case node: LinearNode => TensorInfo(node.outputShape, node.accumulator.bits, node.accumulator.signed)
+      case node: MaxPoolNode => TensorInfo(node.outputShape, node.output.bits, node.output.signed)
       case node: ReshapeNode => TensorInfo(node.outputShape, input.bits, input.signed)
       case node: SoftmaxNode => TensorInfo(node.outputShape, node.output.bits, node.output.signed)
       case node: TanhNode => TensorInfo(node.outputShape, node.output.bits, node.output.signed)
@@ -233,11 +211,22 @@ object TestUtils {
         val outFeatures = linear.weight.shape(0).toLong
         val outputBatches = (outFeatures + parallelism - 1L) / parallelism
         outputBatches * (2L * inFeatures + 2L)
-      case _: SoftmaxNode =>
+      case maxPool: MaxPoolNode =>
+        val totalOutputs = outputInfo.shape.product.toLong
+        val kernelElements = maxPool.attributes.kernelShape.product.toLong
+        val outputBatches = (totalOutputs + parallelism - 1L) / parallelism
+        outputBatches * (2L * kernelElements + 1L)
+      case softmax: SoftmaxNode =>
         val elements = inputInfo.shape.product.toLong
-        val batches = (elements + parallelism - 1L) / parallelism
-        7L * batches
-        // Remaining operators are combinational
+        val axisSize = inputInfo.shape(softmax.attributes.axis).toLong
+        val numGroups = elements / axisSize
+        val axisBatches = (axisSize + parallelism - 1L) / parallelism
+        val outputBatches = (elements + parallelism - 1L) / parallelism
+        val maxCycles = numGroups * axisBatches * 2L
+        val expCycles = numGroups * axisBatches * 2L
+        val emitCycles = outputBatches * 3L
+        maxCycles + expCycles + emitCycles
+      // Remaining operators are combinational
       case _ => 0L
     }
   }
@@ -268,5 +257,21 @@ object TestUtils {
       wrapped - modulus
     else
       wrapped
+  }
+
+  def divideRoundEvenSigned(numerator: BigInt, denominator: BigInt): BigInt = {
+    val negative = numerator < 0
+    val absolute = numerator.abs
+    val quotient = absolute / denominator
+    val remainder = absolute % denominator
+    val twiceRemainder = remainder * 2
+
+    val rounded =
+      if (twiceRemainder > denominator) quotient + 1
+      else if (twiceRemainder < denominator) quotient
+      else if (quotient.testBit(0)) quotient + 1
+      else quotient
+
+    if (negative) -rounded else rounded
   }
 }

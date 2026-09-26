@@ -1,12 +1,12 @@
 package model
 
-import model.ModelInference._
 import org.json4s._
 import org.json4s.native.JsonMethods._
-import model.ModelInference._
 
 import java.nio.file.{Files, Path, Paths}
 import scala.io.Source
+
+import model.ModelInference._
 
 object ModelLoader {
 
@@ -85,17 +85,17 @@ object ModelLoader {
         var currentShape = inputShape
 
         nodes.foreach { node =>
-          currentShape =
-            node match {
-              case node: ConvNode => node.outputShape
-              case node: FlattenNode => node.outputShape
-              case node: LinearNode => node.outputShape
-              case node: ReshapeNode => node.outputShape
-              case node: SoftmaxNode => node.outputShape
-              case node: TanhNode => node.outputShape
-              case _: ReLUNode => currentShape
-              case _: RequantizeNode => currentShape
-              case other => throw new IllegalArgumentException(s"Unsupported node type '${other.nodeType}'")
+          currentShape = node match {
+            case node: ConvNode => node.outputShape
+            case node: FlattenNode => node.outputShape
+            case node: LinearNode => node.outputShape
+            case node: MaxPoolNode => node.outputShape
+            case node: ReshapeNode => node.outputShape
+            case node: SoftmaxNode => node.outputShape
+            case node: TanhNode => node.outputShape
+            case _: ReLUNode => currentShape
+            case _: RequantizeNode => currentShape
+            case other => throw new IllegalArgumentException(s"Unsupported node type '${other.nodeType}'")
             }
           tensorShapes(node.outputTensor) = currentShape
         }
@@ -112,6 +112,7 @@ object ModelLoader {
       case "Conv" => parseConvNodes(json, inputShape)
       case "Flatten" => Seq(parseFlattenNode(json, inputShape))
       case "Linear" => parseLinearNodes(json, inputShape)
+      case "MaxPool" => Seq(parseMaxPoolNode(json, inputShape))
       case "Reshape" => Seq(parseReshapeNode(json, inputShape))
       case "Softmax" => Seq(parseSoftmaxNode(json, inputShape))
       case "Tanh" => Seq(parseTanhNode(json, inputShape))
@@ -236,6 +237,45 @@ object ModelLoader {
     Seq(linear) ++ extraNodes
   }
 
+  private def parseMaxPoolNode(json: JValue, inputShape: Seq[Int]): MaxPoolNode = {
+    val name = string(json, "name")
+    val input = parseQuantizedTensor(json \ "input")
+    val output = parseQuantizedTensor(json \ "output")
+    val attributes = json \ "attributes"
+
+    require(inputShape.length == 3, s"MaxPool '$name' expects input shape [C, H, W], got ${inputShape.mkString("[", ", ", "]")}")
+
+    val kernelShape = intSeq(attributes, "kernel_shape")
+    val strides = intSeq(attributes, "strides")
+    val pads = intSeq(attributes, "pads")
+
+    require(kernelShape.length == 2, s"MaxPool '$name' expects kernel_shape [KH, KW], got $kernelShape")
+    require(strides.length == 2, s"MaxPool '$name' expects strides [SH, SW], got $strides")
+    require(pads.length == 4, s"MaxPool '$name' expects pads [top, left, bottom, right], got $pads")
+    require(kernelShape.forall(_ > 0), s"MaxPool '$name' kernel dimensions must be positive")
+    require(strides.forall(_ > 0), s"MaxPool '$name' strides must be positive")
+    require(pads.forall(_ >= 0), s"MaxPool '$name' padding must be non-negative")
+
+    val channels = inputShape(0)
+    val inputHeight = inputShape(1)
+    val inputWidth = inputShape(2)
+    val kernelHeight = kernelShape(0)
+    val kernelWidth = kernelShape(1)
+    val strideHeight = strides(0)
+    val strideWidth = strides(1)
+    val padTop = pads(0)
+    val padLeft = pads(1)
+    val padBottom = pads(2)
+    val padRight = pads(3)
+    val outputHeight = (inputHeight + padTop + padBottom - kernelHeight) / strideHeight + 1
+    val outputWidth = (inputWidth + padLeft + padRight - kernelWidth) / strideWidth + 1
+
+    require(outputHeight > 0 && outputWidth > 0, s"MaxPool '$name' produces invalid output shape [$channels, $outputHeight, $outputWidth]")
+
+    val outputShape = Seq(channels, outputHeight, outputWidth)
+    MaxPoolNode(name, input, output, outputShape, MaxPoolAttributes(kernelShape, pads, strides))
+  }
+
   private def parseReshapeNode(json: JValue, inputShape: Seq[Int]): ReshapeNode = {
     val targetShape = intSeq(json, "shape")
     val attributes = json \ "attributes"
@@ -253,11 +293,17 @@ object ModelLoader {
 
   private def parseSoftmaxNode(json: JValue, inputShape: Seq[Int]): SoftmaxNode = {
     val name = string(json, "name")
-    val attributes = json \ "attributes"
     val input = parseQuantizedTensor(json \ "input")
     val output = parseQuantizedTensor(json \ "output")
-    val axis = int(attributes, "axis")
-    require(inputShape.length == 1, s"Softmax '$name' currently supports one-dimensional tensors, got ${inputShape.mkString("[", ", ", "]")}")
+    val attributes = json \ "attributes"
+    val inputAxis = int(attributes, "axis")
+    val inputRank = inputShape.length + 1
+    val normalizedAxis = if (inputAxis < 0) inputAxis + inputRank else inputAxis
+
+    require(normalizedAxis > 0 && normalizedAxis < inputRank, s"SoftMax '$name' cannot operate over the batch dimension: axis=$inputAxis")
+
+    val axis = normalizedAxis - 1
+
     SoftmaxNode(name, input, output, inputShape, SoftmaxAttributes(axis))
   }
 

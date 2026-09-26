@@ -3,10 +3,8 @@ from pathlib import Path
 
 import numpy as np
 
-
 ROOT = Path(__file__).resolve().parent.parent.parent
 ARTIFACTS = ROOT / "artifacts"
-
 
 def load_model_json(model_name):
     path = ARTIFACTS / model_name / "model.json"
@@ -15,7 +13,6 @@ def load_model_json(model_name):
 
 def write_hex(path, values):
     path.parent.mkdir(parents=True, exist_ok=True)
-
     flat = values.reshape(-1)
     bits = values.dtype.itemsize * 8
     mask = (1 << bits) - 1
@@ -31,9 +28,11 @@ def read_hex(path, bits, signed):
     with path.open() as file:
         for line in file:
             line = line.strip()
-            if not line or line.startswith("#"): continue
+            if not line or line.startswith("#"):
+                continue
             raw = int(line.removeprefix("0x").removeprefix("0X"), 16,)
-            if signed and raw >= (1 << (bits - 1)): raw -= modulus
+            if signed and raw >= (1 << (bits - 1)):
+                raw -= modulus
             values.append(raw)
 
     return np.array(values)
@@ -48,7 +47,8 @@ def load_parameters(model_json, model_name):
     return parameters
 
 def get_models():
-    return sorted(path.parent.name for path in ARTIFACTS.glob("*/model.json") if (ARTIFACTS/ f"{path.parent.name}.onnx").exists())
+    return sorted(path.parent.name for path in ARTIFACTS.glob("*/model.json")
+                  if (ARTIFACTS/ f"{path.parent.name}.onnx").exists())
 
 def get_quantization(model_json):
     input_info = model_json["inputs"][0]
