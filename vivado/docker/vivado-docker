@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+repo_root="$(cd -- "$script_dir/../.." && pwd)"
+license_file="${FPGA_LICENSE_FILE:-$HOME/.licenses/xilinx/Xilinx.lic}"
+
+if [[ ! -f "$license_file" ]]; then
+    echo "Vivado license file not found: $license_file. Set FPGA_LICENSE_FILE to your existing license." >&2
+    exit 1
+fi
+
+# Mount the entire repository so generated RTL and artifacts are both available.
+exec docker run --rm --platform linux/amd64 \
+    --mac-address "${FPGA_DOCKER_MAC_ADDRESS:-02:42:ac:11:00:02}" \
+    -e XILINXD_LICENSE_FILE=/licenses/Xilinx.lic \
+    -e "FPGA_DOCKER_SETTINGS=${FPGA_DOCKER_SETTINGS:-/opt/Xilinx/2026.1/Vivado/settings64.sh}" \
+    -v "$license_file:/licenses/Xilinx.lic:ro" \
+    -v "${FPGA_DOCKER_INSTALL_VOLUME:-vivado-2026.1}:/opt/Xilinx" \
+    -v "${FPGA_DOCKER_USER_VOLUME:-vivado-2026.1-user}:/root/.Xilinx" \
+    -v "$repo_root:/workspace" -w /workspace \
+    "${FPGA_DOCKER_IMAGE:-vivado-runtime:2026.1-rosetta}" \
+    bash -lc 'source "$FPGA_DOCKER_SETTINGS"; export LD_PRELOAD=/opt/udev_stub.so; export LD_LIBRARY_PATH=/opt/udev-stub:${LD_LIBRARY_PATH:-}; exec vivado "$@"' -- "$@"

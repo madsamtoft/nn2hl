@@ -16,6 +16,21 @@
 # set_property CONFIG_MODE SPIx4 [current_design]
 # set_property BITSTREAM.CONFIG.CONFIGRATE 50 [current_design]
 
+#--------------------------------------------------------------------------------------------------
+# USED PINS
+#--------------------------------------------------------------------------------------------------
+
+create_clock -name sys_clk -period 10.000 [get_ports {FPGA_CLK}]
+
+set_property -dict {PACKAGE_PIN W19 IOSTANDARD LVCMOS33} [get_ports {FPGA_CLK}]
+set_property -dict {PACKAGE_PIN Y19 IOSTANDARD LVCMOS33} [get_ports {RESET}]
+set_property -dict {PACKAGE_PIN W17 IOSTANDARD LVCMOS33} [get_ports {UART1_RX}]
+set_property -dict {PACKAGE_PIN V17 IOSTANDARD LVCMOS33} [get_ports {UART1_TX}]
+
+#--------------------------------------------------------------------------------------------------
+# ACTUAL PINS
+#--------------------------------------------------------------------------------------------------
+
 # System clock
 # set_property -dict {PACKAGE_PIN W19 IOSTANDARD LVCMOS33} [get_ports {FPGA_CLK}] # Sheet1!A3:B3
 

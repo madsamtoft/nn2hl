@@ -1,0 +1,56 @@
+# Called from the repository root: make -f vivado/Makefile synth ...
+.DEFAULT_GOAL := synth
+SHELL := bash
+.SHELLFLAGS := -eu -o pipefail -c
+
+VIVADO_DIR ?= vivado
+include $(VIVADO_DIR)/config.mk
+
+ifeq ($(OS),Windows_NT)
+VIVADO_COMMAND = MSYS2_ARG_CONV_EXCL='*' MSYS_NO_PATHCONV=1 "$(FPGA_VIVADO_WINDOWS)"
+else ifeq ($(shell uname -s),Darwin)
+VIVADO_COMMAND = bash "$(VIVADO_DIR)/docker/vivado-docker"
+else
+VIVADO_COMMAND = "$(FPGA_VIVADO_LINUX)"
+endif
+
+export FPGA_DOCKER_IMAGE FPGA_DOCKER_INSTALL_VOLUME FPGA_DOCKER_USER_VOLUME FPGA_DOCKER_SETTINGS FPGA_DOCKER_MAC_ADDRESS FPGA_LICENSE_FILE
+
+FLOW_ARGS = PROJECT="$(FPGA_PROJECT)" TOP="$(FPGA_TOP)" PART="$(FPGA_PART)" RTL_DIR="$(FPGA_RTL_DIR)" PARAMETER_DIR="$(FPGA_PARAMETER_DIR)" WRAPPER_DIR="$(FPGA_WRAPPER_DIR)" XDC_DIR="$(FPGA_XDC_DIR)" CORE_XDC="$(FPGA_CORE_XDC)" CLOCK_PORT="$(FPGA_CLOCK_PORT)" CLOCK_PERIOD_NS="$(FPGA_CLOCK_PERIOD_NS)" THREADS="$(FPGA_THREADS)" PHYS_OPT="$(FPGA_PHYS_OPT)" FAIL_TIMING="$(FPGA_FAIL_TIMING)"
+BITSTREAM = $(FPGA_BUILD_ROOT)/board/$(FPGA_PROJECT).bit
+
+# $(call RUN_FLOW,stage,output-subdirectory,synthesis-mode)
+define RUN_FLOW
+	mkdir -p "$(FPGA_BUILD_ROOT)/$(2)"
+	$(VIVADO_COMMAND) -mode batch -log "$(FPGA_BUILD_ROOT)/$(2)/vivado.log" -nojournal -source "$(VIVADO_DIR)/scripts/flow.tcl" -tclargs FLOW="$(1)" MODE="$(3)" BUILD_DIR="$(FPGA_BUILD_ROOT)/$(2)" $(FLOW_ARGS)
+endef
+
+.PHONY: project synth build program reports clean
+
+project:
+	$(call RUN_FLOW,project,ooc,out_of_context)
+
+synth:
+	$(call RUN_FLOW,synth,ooc,out_of_context)
+
+# Always use normal top-level synthesis when producing a board bitstream.
+build:
+	$(call RUN_FLOW,build,board,default)
+
+# Programming deliberately has no implicit rebuild here; fpga-program orders it.
+program:
+	test -f "$(BITSTREAM)" || { echo "Missing bitstream: $(BITSTREAM). Run make fpga-build first."; exit 1; }
+ifeq ($(OS),Windows_NT)
+	$(VIVADO_COMMAND) -mode batch -log "$(FPGA_BUILD_ROOT)/board/program.log" -nojournal -source "$(VIVADO_DIR)/scripts/program.tcl" -tclargs BITSTREAM="$(BITSTREAM)" HW_SERVER="$(FPGA_HW_SERVER)" HW_TARGET="$(FPGA_HW_TARGET)" HW_DEVICE="$(FPGA_HW_DEVICE)"
+else ifeq ($(shell uname -s),Darwin)
+	"$(FPGA_OPENFPGALOADER)" $(FPGA_OPENFPGALOADER_ARGS) $(if $(strip $(FPGA_BOARD)),-b "$(FPGA_BOARD)") "$(BITSTREAM)"
+else
+	$(VIVADO_COMMAND) -mode batch -log "$(FPGA_BUILD_ROOT)/board/program.log" -nojournal -source "$(VIVADO_DIR)/scripts/program.tcl" -tclargs BITSTREAM="$(BITSTREAM)" HW_SERVER="$(FPGA_HW_SERVER)" HW_TARGET="$(FPGA_HW_TARGET)" HW_DEVICE="$(FPGA_HW_DEVICE)"
+endif
+
+reports:
+	if test -d "$(FPGA_BUILD_ROOT)"; then find "$(FPGA_BUILD_ROOT)" -type f \( -name '*.rpt' -o -name '*.log' \); else echo "No reports yet: $(FPGA_BUILD_ROOT)"; fi
+
+# Only this selected model/parallelism/part/top's Vivado output is removed.
+clean:
+	rm -rf "$(FPGA_BUILD_ROOT)"
