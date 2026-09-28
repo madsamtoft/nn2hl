@@ -259,19 +259,28 @@ object TestUtils {
       wrapped
   }
 
-  def divideRoundEvenSigned(numerator: BigInt, denominator: BigInt): BigInt = {
-    val negative = numerator < 0
-    val absolute = numerator.abs
-    val quotient = absolute / denominator
-    val remainder = absolute % denominator
+  def clampSigned(value: BigInt, width: Int): BigInt = {
+    val minimum = -(BigInt(1) << (width - 1))
+    val maximum = (BigInt(1) << (width - 1)) - 1
+
+    value.max(minimum).min(maximum)
+  }
+
+  def divideRoundEven(numerator: BigInt, denominator: BigInt): BigInt = {
+    require(denominator > 0, "Denominator must be positive")
+
+    val magnitude = numerator.abs
+    val quotient = magnitude / denominator
+    val remainder = magnitude % denominator
     val twiceRemainder = remainder * 2
 
-    val rounded =
-      if (twiceRemainder > denominator) quotient + 1
-      else if (twiceRemainder < denominator) quotient
-      else if (quotient.testBit(0)) quotient + 1
-      else quotient
+    val roundUp =
+      twiceRemainder > denominator ||
+        (twiceRemainder == denominator && quotient.testBit(0))
 
-    if (negative) -rounded else rounded
+    val roundedMagnitude =
+      if (roundUp) quotient + 1 else quotient
+
+    if (numerator < 0) -roundedMagnitude else roundedMagnitude
   }
 }

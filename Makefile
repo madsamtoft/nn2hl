@@ -1,4 +1,5 @@
 include config.mk
+include vivado/targets.mk
 
 # ============================================================================
 # Main Flow
@@ -37,9 +38,8 @@ reference-only:
 
 reference: train extract reference-only
 
-
 compile-model:
-	$(SBT) "runMain top.ModelTop $(QUANT_MODEL)"
+	$(SBT) "runMain top.ModelTop $(QUANT_MODEL) $(PARALLELISM)"
 
 # ============================================================================
 # Testing
@@ -68,10 +68,10 @@ test-single:
 	fi
 	$(MAKE) reference test-model test-nodes MODEL=$(MODEL)
 
-test-model:
+test-model: reference-only
 	$(SBT) "testOnly top.ModelTopTest"
 
-test-nodes:
+test-nodes: reference-only
 	$(SBT) "testOnly generator.ModelReferenceTest"
 
 test-operators:

@@ -5,7 +5,8 @@ import chisel3.util._
 
 import memory.TensorReadPort
 import stream.TensorStream._
-import operators.common.QuantizedMath
+import operators.common.QuantizedMath._
+import operators.common.DivideRoundEven
 import stream.TensorBeat
 
 class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int, outputWidth: Int, inputScale: Double,
@@ -25,16 +26,19 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
   private val outerSize = inputShape.take(axis).product
   private val numGroups = outerSize * innerSize
 
-  private val inputMinimum = QuantizedMath.signedMinimum(inputWidth)
-  private val outputMinimum = QuantizedMath.signedMinimum(outputWidth)
-  private val outputMaximum = QuantizedMath.signedMaximum(outputWidth)
+  private val inputMinimum = signedMinimum(inputWidth)
+  private val outputMinimum = signedMinimum(outputWidth)
+  private val outputMaximum = signedMaximum(outputWidth)
 
   private val exponentialWidth = fractionalBits + 1
   private val sumWidth = fractionalBits + log2Ceil(axisSize max 2) + 2
 
-  private val fixedOne = BigInt(1) << fractionalBits
   private val probabilityLevels = BigInt(math.round(1.0 / outputScale))
-  private val tableSize = 1 << inputWidth
+  private val probabilityWidth = math.max(1, probabilityLevels.bitLength)
+  private val numeratorWidth = exponentialWidth + probabilityWidth
+
+  private val exponentialValues = generateExponential(inputWidth, inputScale, fractionalBits)
+  private val exponentialTable = VecInit(exponentialValues.map(_.U(exponentialWidth.W)))
 
   require(BigInt(outputZeroPoint) >= outputMinimum)
   require(BigInt(outputZeroPoint) <= outputMaximum)
@@ -46,18 +50,6 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
   })
 
   /*
-   * exp(-difference * inputScale)
-   *
-   * Stored using fractionalBits fractional bits.
-   */
-  private val exponentialTable = VecInit(
-    (0 until tableSize).map { difference =>
-      val exponential = math.exp(-difference.toDouble * inputScale)
-      BigInt(math.round(exponential * fixedOne.toDouble)).U(exponentialWidth.W)
-    }
-  )
-
-  /*
    * SoftMax requires three passes:
    *
    *   maxRead -> maxProcess
@@ -67,7 +59,7 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
    * emitCompute stores the result before emitOutput so downstream
    * backpressure does not depend on TensorMemory holding its read data.
    */
-  private val maxRead :: maxProcess :: expRead :: expProcess :: emitRead :: emitCompute :: emitOutput :: Nil = Enum(7)
+  private val maxRead :: maxProcess :: expRead :: expProcess :: emitRead :: emitCompute :: emitDivideWait :: emitOutput :: Nil = Enum(8)
 
   val state = RegInit(maxRead)
   val outputIndex = RegInit(0.U(counterWidth(numElements).W))
@@ -119,16 +111,18 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
   // Maximum
   val finalAxisBeat = finalBeat(axisIndex, parallelism, axisSize)
   val beatMaximum = (0 until parallelism).map { lane =>
-      val address = laneAddress(axisIndex, lane, axisSize)
-      Mux(address.valid, io.in.data(lane), inputMinimum.S(inputWidth.W))
-    }.reduce { (left, right) => Mux(left > right, left, right) }
+    val address = laneAddress(axisIndex, lane, axisSize)
+    Mux(address.valid, io.in.data(lane).asSInt, inputMinimum.S(inputWidth.W))
+  }.reduce { (left, right) =>
+    Mux(left > right, left, right)
+  }
 
   // Exponentials + normalization sum
   val groupMaximum = maxima(groupIndex)
   val laneExponentials = Wire(Vec(parallelism, UInt(exponentialWidth.W)))
   for (lane <- 0 until parallelism) {
     val address = laneAddress(axisIndex, lane, axisSize)
-    val inputValue = Mux(address.valid, io.in.data(lane), groupMaximum)
+    val inputValue = Mux(address.valid, io.in.data(lane).asSInt, groupMaximum)
 
     // Expanded subtraction is needed because an INT8 difference can range from 0 to 255.
     val difference = (groupMaximum -& inputValue).asUInt
@@ -136,7 +130,9 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
     laneExponentials(lane) := Mux(address.valid, exponentialTable(tableIndex), 0.U)
   }
 
-  val beatSum = laneExponentials.foldLeft(0.U(sumWidth.W)) { (sum, exponential) =>sum + exponential}
+  val beatSum = laneExponentials.foldLeft(0.U(sumWidth.W)) {
+    (sum, exponential) => sum + exponential
+  }
 
   // Probability calculation
   val finalOutputBeat = finalBeat(outputIndex, parallelism, numElements)
@@ -146,6 +142,42 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
   io.out.bits.data := outputDataReg
   io.out.bits.laneValid := outputLaneValidReg
   io.out.bits.last := outputLastReg
+
+  // Divider
+  val dividers = Seq.fill(parallelism) { Module(new DivideRoundEven(numeratorWidth, sumWidth, probabilityWidth)) }
+  val dividerNumerators = Wire(Vec(parallelism, UInt(numeratorWidth.W)))
+  val dividerDenominators = Wire(Vec(parallelism, UInt(sumWidth.W)))
+  val emitLaneValid = Wire(Vec(parallelism, Bool()))
+
+  for (lane <- 0 until parallelism) {
+    val address = laneAddress(outputIndex, lane, numElements)
+    val flatIndex = outputIndex +& lane.U
+
+    // Prevent an invalid final lane from indexing maxima/normalizationSums out of range.
+    val safeFlatIndex = Mux(address.valid, flatIndex, 0.U)
+    val outer = safeFlatIndex / (axisSize * innerSize).U
+    val inner = safeFlatIndex % innerSize.U
+    val group = outer * innerSize.U + inner
+
+    val maximum = maxima(group)
+    val normalizationSum = normalizationSums(group)
+    val safeNormalizationSum = Mux(normalizationSum === 0.U, 1.U, normalizationSum)
+
+    val inputValue = Mux(address.valid, io.in.data(lane).asSInt, maximum)
+    val difference = (maximum -& inputValue).asUInt
+    val tableIndex = difference(inputWidth - 1, 0)
+    val exponential = Mux(address.valid, exponentialTable(tableIndex), 0.U)
+
+    dividerNumerators(lane) := exponential * probabilityLevels.U(probabilityWidth.W)
+    dividerDenominators(lane) := safeNormalizationSum
+    emitLaneValid(lane) := address.valid
+
+    dividers(lane).io.numerator := dividerNumerators(lane)
+    dividers(lane).io.denominator := dividerDenominators(lane)
+    dividers(lane).io.start := state === emitCompute
+  }
+
+  val divideDone = dividers.map(_.io.valid).reduce(_ && _)
 
   // Controller
   switch(state) {
@@ -217,26 +249,21 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
     // Calculate probabilities and register them
     is(emitCompute) {
       for (lane <- 0 until parallelism) {
-        val address = laneAddress(outputIndex, lane, numElements)
-        val flatIndex = outputIndex +& lane.U
-        val outer = flatIndex / (axisSize * innerSize).U
-        val inner = flatIndex % innerSize.U
-        val group = outer * innerSize.U + inner
-        val maximum = maxima(group)
-        val normalizationSum = normalizationSums(group)
-        val safeNormalizationSum = Mux(normalizationSum === 0.U, 1.U, normalizationSum)
-        val inputValue = Mux(address.valid, io.in.data(lane), maximum)
-        val difference = (maximum -& inputValue).asUInt
-        val tableIndex = difference(inputWidth - 1, 0)
-        val exponential = Mux(address.valid, exponentialTable(tableIndex), 0.U)
-        val numerator = exponential * probabilityLevels.U
-        val rounded = QuantizedMath.divideRoundEven(numerator, safeNormalizationSum)
-        val shifted = rounded.zext + outputZeroPoint.S
-        outputDataReg(lane) := Mux(address.valid, QuantizedMath.clampSigned(shifted, outputWidth), 0.S)
-        outputLaneValidReg(lane) := address.valid
+        outputLaneValidReg(lane) := emitLaneValid(lane)
       }
       outputLastReg := finalOutputBeat
-      state := emitOutput
+      state := emitDivideWait
+    }
+
+    is(emitDivideWait) {
+      when(divideDone) {
+        for (lane <- 0 until parallelism) {
+          val rounded = dividers(lane).io.result
+          val shifted = rounded.zext + outputZeroPoint.S
+          outputDataReg(lane) := Mux(outputLaneValidReg(lane), clampSigned(shifted, outputWidth), 0.S)
+        }
+        state := emitOutput
+      }
     }
 
     // Hold the calculated transfer until downstream accepts it.

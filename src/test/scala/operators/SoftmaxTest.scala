@@ -42,30 +42,7 @@ class SoftmaxTest extends AnyFlatSpec with ChiselScalatestTester {
         )
       }
 
-  private def divideRoundEven(numerator: BigInt, denominator: BigInt): BigInt = {
-    require(denominator > 0)
 
-    val quotient = numerator / denominator
-    val remainder = numerator % denominator
-    val twiceRemainder = remainder * 2
-
-    if (twiceRemainder > denominator) {
-      quotient + 1
-    } else if (twiceRemainder < denominator) {
-      quotient
-    } else if (quotient.testBit(0)) {
-      quotient + 1
-    } else {
-      quotient
-    }
-  }
-
-  private def clampSigned(value: BigInt, width: Int): BigInt = {
-    val minimum = -(BigInt(1) << (width - 1))
-    val maximum = (BigInt(1) << (width - 1)) - 1
-
-    value.max(minimum).min(maximum)
-  }
 
   private def referenceSoftMax(values: Seq[BigInt], inputScale: Double, outputScale: Double,
                                outputZeroPoint: Int): Seq[BigInt] = {
@@ -114,14 +91,15 @@ class SoftmaxTest extends AnyFlatSpec with ChiselScalatestTester {
           /*
            * Softmax performs:
            *
-           * max pass:  2 cycles / transfer
-           * exp pass:  2 cycles / transfer
-           * emit pass: 3 cycles / transfer
+           * max pass:     2 cycles / transfer
+           * exp pass:     2 cycles / transfer
+           * emit pass:    read/compute/output overhead + numeratorWidth cycles for DivideRoundEven
            *
-           * Add a generous margin for memory availability and
-           * downstream backpressure.
+           * Add additional margin for memory availability and backpressure.
            */
-          val maxCycles = transfers.toLong * 8L + 100L
+          val probabilityWidth = math.max(1, BigInt(math.round(1.0 / outputScale)).bitLength)
+          val numeratorWidth = fractionalBits + 1 + probabilityWidth
+          val maxCycles = transfers.toLong * (numeratorWidth + 8L) + 100L
           val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles, s"Softmax with $numElements numElements and parallelism $parallelism")
           info(s"Softmax produced $transfers output transfers in $cycles cycles")
           dut.io.out.valid.expect(false.B)

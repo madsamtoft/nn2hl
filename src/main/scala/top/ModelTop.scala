@@ -9,9 +9,11 @@ import stream.TensorBeat
 import config.HardwareConfig._
 
 object ModelTop extends App {
-  val modelName = sys.props.getOrElse("model", "simple_mnist_int8")
-  val parallelism = sys.props.get("parallelism").map(_.toInt).getOrElse(1)
-  println(s"Generating hardware for model: $modelName")
+  require(args.length <= 2, "Usage: runMain top.ModelTop [model] [parallelism]")
+  val modelName = args.headOption.orElse(sys.props.get("model")).getOrElse("simple_mnist_int8")
+  val parallelism = args.lift(1).orElse(sys.props.get("parallelism")).map(_.toInt).getOrElse(1)
+  require(parallelism > 0, "Parallelism must be positive")
+  println(s"Generating hardware for model: $modelName, parallelism: $parallelism")
   (new ChiselStage).emitSystemVerilog(new ModelTop(modelName, parallelism), Array("--target-dir", s"generated/$modelName"))
 }
 

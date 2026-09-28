@@ -40,7 +40,7 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
     val fixedOne = BigInt(1) << fractionalBits
     val fixedScale = BigInt(Math.round(scale * fixedOne.toDouble))
     val product = value * fixedScale
-    val rounded = divideRoundEvenSigned(product, fixedOne)
+    val rounded = divideRoundEven(product, fixedOne)
     val shifted = rounded + outputZeroPoint
     val minValue = -(BigInt(1) << (outputWidth - 1))
     val maxValue = (BigInt(1) << (outputWidth - 1)) - 1

@@ -2,7 +2,7 @@ package operators
 
 import chisel3._
 
-import operators.common.TanhLUT
+import operators.common.QuantizedMath._
 import stream.{TensorStream, TensorStreamIO}
 
 /** Applies quantized tanh independently to every valid stream lane. */
@@ -14,7 +14,7 @@ class Tanh(parallelism: Int, inputWidth: Int, outputWidth: Int, inputScale: Doub
 
   val io = IO(new TensorStreamIO(parallelism, inputWidth, outputWidth))
 
-  val table = TanhLUT.generate(inputWidth, outputWidth, inputScale, outputScale, inputZeroPoint, outputZeroPoint)
+  val table = generateTanh(inputWidth, outputWidth, inputScale, outputScale, inputZeroPoint, outputZeroPoint)
   val lut = VecInit(table.map(_.S(outputWidth.W)))
 
   TensorStream.connectCombinational(io.in, io.out)
