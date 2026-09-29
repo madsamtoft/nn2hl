@@ -49,8 +49,9 @@ class TensorStreamIO(parallelism: Int, inputWidth: Int, outputWidth: Int) extend
 
 /** Reader-facing tensor memory interface. The memory uses Flipped(...).
   * request && ready accepts all enabled addresses together at the clock edge.
-  * Hold request, address and enable until acceptance. ready describes request
-  * availability, NOT data validity: data arrives with fixed one-cycle latency.
+  * Hold request, address and enable until acceptance. The memory may service
+  * bank conflicts while ready is low. dataValid marks the response exactly
+  * one cycle after acceptance; ready is NOT a response-valid signal.
   * Consume/capture that response in the following cycle; it has no backpressure
   * and is not required to remain available later. Disabled lanes return zero.
   * Pulse release once all reads of the tensor are finished. The memory may
@@ -67,14 +68,49 @@ class TensorReadPort(parallelism: Int, elements: Int, dataWidth: Int) extends Bu
   val enable = Output(Vec(parallelism, Bool()))
   val ready = Input(Bool())
   val data = Input(Vec(parallelism, SInt(dataWidth.W)))
+  val dataValid = Input(Bool())
   val release = Output(Bool())
 
   def fire: Bool = request && ready
 }
 
 class TensorMemoryIO(parallelism: Int, elements: Int, dataWidth: Int) extends Bundle {
+  // elements is the allocated capacity; length is the current tensor's size.
+  // Keep length stable between clear and the consumer's release.
+  val clear = Input(Bool())
+  val length = Input(UInt(math.max(1, log2Ceil(elements + 1)).W))
+  val written = Output(UInt(math.max(1, log2Ceil(elements + 1)).W))
+  val full = Output(Bool())
   val write = Flipped(new TensorStreamPort(parallelism, dataWidth))
   val read = Flipped(new TensorReadPort(parallelism, elements, dataWidth))
+}
+
+/** Stage starts on a pulse while idle; done pulses on its final output transfer. */
+class ExecutionControl extends Bundle {
+  val start = Input(Bool())
+  val busy = Output(Bool())
+  val done = Output(Bool())
+}
+
+class ExecutionStageIO(parallelism: Int, elements: Int, inputWidth: Int, outputWidth: Int) extends Bundle {
+  val control = new ExecutionControl
+  val in = new TensorReadPort(parallelism, elements, inputWidth)
+  val out = new TensorStreamPort(parallelism, outputWidth)
+}
+
+class ExecutionStatus(stages: Int) extends Bundle {
+  val busy = Bool()
+  val done = Bool()
+  val stage = UInt(math.max(1, log2Ceil(stages max 1)).W)
+  val sourceIsB = Bool()
+  val stageStarted = Bool()
+  val stageFinished = Bool()
+}
+
+class ModelExecutionIO(parallelism: Int, inputWidth: Int, outputWidth: Int, stages: Int) extends Bundle {
+  val in = Flipped(new TensorStreamPort(parallelism, inputWidth))
+  val out = new TensorStreamPort(parallelism, outputWidth)
+  val status = Output(new ExecutionStatus(stages))
 }
 
 /** Conv, Linear, MaxPool and Softmax read memory and produce a stream. */

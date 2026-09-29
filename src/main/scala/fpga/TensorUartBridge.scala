@@ -2,7 +2,6 @@ package fpga
 
 import chisel3._
 import chisel3.util._
-import stream.StreamQueue
 import interfaces._
 
 /** Packs row-major bytes into beats, including a partial final beat. */
@@ -70,10 +69,10 @@ class TensorToBytes(parallelism: Int) extends Module {
   }
 }
 
-/** Fixed-length request/response transport. One complete tensor per transaction.
- * Receive all input bytes, run the model while buffering all output bytes,
- * then transmit the complete response. The host must wait before sending again.
- */
+/** Fixed-length request/response transport with only byte/beat-sized buffering.
+  * ModelExecutor owns the full input and output tensors. The host sends one input
+  * tensor and waits for the entire UART response before beginning another.
+  */
 class TensorUartBridge(inputElements: Int, outputElements: Int, parallelism: Int, clockFrequencyHz: Int, baudRate: Int) extends Module {
   require(inputElements > 0 && inputElements < Int.MaxValue)
   require(outputElements > 0 && outputElements < Int.MaxValue)
@@ -89,56 +88,43 @@ class TensorUartBridge(inputElements: Int, outputElements: Int, parallelism: Int
 
   private val receiver = Module(new UartRx(clockFrequencyHz, baudRate))
   private val transmitter = Module(new UartTx(clockFrequencyHz, baudRate))
-  private val inputBuffer = Module(new StreamQueue(UInt(8.W), inputElements))
-  private val outputBuffer = Module(new StreamQueue(UInt(8.W), outputElements))
   private val packer = Module(new BytesToTensor(inputElements, parallelism))
   private val serializer = Module(new TensorToBytes(parallelism))
-
   private val receive :: compute :: transmit :: Nil = Enum(3)
   private val state = RegInit(receive)
   private val fault = RegInit(false.B)
   private val received = RegInit(0.U(math.max(1, log2Ceil(inputElements + 1)).W))
   private val produced = RegInit(0.U(math.max(1, log2Ceil(outputElements + 1)).W))
-  private val buffered = RegInit(0.U(math.max(1, log2Ceil(outputElements + 1)).W))
   private val sent = RegInit(0.U(math.max(1, log2Ceil(outputElements + 1)).W))
-  private val inputDone = RegInit(false.B)
   private val outputDone = RegInit(false.B)
   private val waitingForStop = RegInit(false.B)
+  private val acceptingInput = state === receive && received < inputElements.U && !fault
+  private val acceptingOutput = state =/= receive && !outputDone && !fault
 
   receiver.io.rx := io.rx
   io.tx := transmitter.io.tx
   io.fault := fault
-
-  inputBuffer.io.enq.bits := receiver.io.out.bits
-  inputBuffer.io.enq.valid := receiver.io.out.valid && state === receive && !fault
-  receiver.io.out.ready := inputBuffer.io.enq.ready && state === receive && !fault
-  packer.io.in.bits := inputBuffer.io.deq.bits
-  packer.io.in.valid := inputBuffer.io.deq.valid && state === compute && !fault
-  inputBuffer.io.deq.ready := packer.io.in.ready && state === compute && !fault
+  packer.io.in.bits := receiver.io.out.bits
+  packer.io.in.valid := receiver.io.out.valid && acceptingInput
+  receiver.io.out.ready := packer.io.in.ready && acceptingInput
   io.modelIn.bits := packer.io.out.bits
-  io.modelIn.valid := packer.io.out.valid && state === compute && !fault
-  packer.io.out.ready := io.modelIn.ready && state === compute && !fault
+  io.modelIn.valid := packer.io.out.valid && state === receive && !fault
+  packer.io.out.ready := io.modelIn.ready && state === receive && !fault
 
   serializer.io.in.bits := io.modelOut.bits
-  serializer.io.in.valid := io.modelOut.valid && state === compute && !outputDone && !fault
-  io.modelOut.ready := serializer.io.in.ready && state === compute && !outputDone && !fault
-  outputBuffer.io.enq.bits := serializer.io.out.bits.data
-  outputBuffer.io.enq.valid := serializer.io.out.valid && state === compute && !outputDone && !fault
-  serializer.io.out.ready := outputBuffer.io.enq.ready && state === compute && !outputDone && !fault
+  serializer.io.in.valid := io.modelOut.valid && acceptingOutput
+  io.modelOut.ready := serializer.io.in.ready && acceptingOutput
+  transmitter.io.in.bits := serializer.io.out.bits.data
+  transmitter.io.in.valid := serializer.io.out.valid && state =/= receive && !waitingForStop && !fault
+  serializer.io.out.ready := transmitter.io.in.ready && state =/= receive && !waitingForStop && !fault
 
-  transmitter.io.in.bits := outputBuffer.io.deq.bits
-  transmitter.io.in.valid := outputBuffer.io.deq.valid && state === transmit && !waitingForStop && !fault
-  outputBuffer.io.deq.ready := transmitter.io.in.ready && state === transmit && !waitingForStop && !fault
-
-  // A corrupted transaction is halted until RESET; it cannot silently shift frames.
-  when(receiver.io.framingError || receiver.io.overrun || (receiver.io.out.valid && state =/= receive)) { fault := true.B }
-
-  when(inputBuffer.io.enq.fire) {
-    received := received + 1.U
-    when(received === (inputElements - 1).U) { state := compute }
+  // UART cannot backpressure the host wire. Unexpected bytes or errors require reset.
+  when(receiver.io.framingError || receiver.io.overrun || (receiver.io.out.valid && !acceptingInput)) { fault := true.B }
+  when(packer.io.in.fire) { received := received + 1.U }
+  when(io.modelIn.fire && io.modelIn.bits.last) {
+    assert(received === inputElements.U)
+    state := compute
   }
-  when(io.modelIn.fire && io.modelIn.bits.last) { inputDone := true.B }
-
   when(io.modelOut.fire) {
     val mask = io.modelOut.bits.laneValid
     val contiguous = (1 until parallelism).map(i => !mask(i) || mask(i - 1)).foldLeft(true.B)(_ && _)
@@ -147,26 +133,20 @@ class TensorUartBridge(inputElements: Int, outputElements: Int, parallelism: Int
     val validMask = mask.asUInt.orR && contiguous && (io.modelOut.bits.last || mask.asUInt.andR)
     when(!validMask || nextProduced > outputElements.U || io.modelOut.bits.last =/= expectedLast) { fault := true.B }
     produced := nextProduced
+    when(io.modelOut.bits.last) { outputDone := true.B }
+    state := transmit
   }
-  when(outputBuffer.io.enq.fire) {
-    val expectedLast = buffered === (outputElements - 1).U
-    when(serializer.io.out.bits.last =/= expectedLast) { fault := true.B }
-    buffered := buffered + 1.U
-    when(expectedLast) { outputDone := true.B }
-  }
-
-  when(state === compute && inputDone && outputDone && !fault) { state := transmit }
   when(transmitter.io.in.fire) {
+    val expectedLast = sent === (outputElements - 1).U
+    when(serializer.io.out.bits.last =/= expectedLast) { fault := true.B }
     sent := sent + 1.U
-    when(sent === (outputElements - 1).U) { waitingForStop := true.B }
+    when(expectedLast) { waitingForStop := true.B }
   }
   when(state === transmit && waitingForStop && transmitter.io.done && !fault) {
     state := receive
     received := 0.U
     produced := 0.U
-    buffered := 0.U
     sent := 0.U
-    inputDone := false.B
     outputDone := false.B
     waitingForStop := false.B
   }

@@ -18,7 +18,7 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
   private val repetitions = sys.props.get("tests").map(_.toInt).getOrElse(3)
   private val parallelism = sys.props.get("parallelism").map(_.toInt).getOrElse(1)
 
-  it should "match the ONNX reference vectors" in {
+  it should "match the reference vectors through ping-pong execution" in {
     require(repetitions > 0, s"Expected a positive reference vector count, found $repetitions")
 
     val model = ModelLoader.load(modelName)

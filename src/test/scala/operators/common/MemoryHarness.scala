@@ -9,11 +9,13 @@ import config.HardwareConfig._
 object MemoryHarness {
   class ConvMemoryHarness(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSize: Int, stride: Int,
                           padding: Int, parallelism: Int, weightFile: String, biasFile: String) extends Module {
-    private val elements = inChannels * height * width
+    private val numElements = inChannels * height * width
 
     val io = IO(new TensorStreamIO(parallelism, activationBitWidth, accumulatorBitWidth))
 
-    val memory = Module(new TensorMemory(elements, parallelism, activationBitWidth))
+    val memory = Module(new TensorMemory(numElements, parallelism, activationBitWidth))
+    memory.io.clear := false.B
+    memory.io.length := numElements.U
     val conv = Module(new Conv(inChannels, outChannels, height, width, kernelSize, stride, padding, parallelism, weightFile, biasFile))
 
     memory.io.write <> io.in
@@ -27,6 +29,8 @@ object MemoryHarness {
     val io = IO(new TensorStreamIO(parallelism, activationBitWidth, accumulatorBitWidth))
 
     val memory = Module(new TensorMemory(inFeatures, parallelism, activationBitWidth))
+    memory.io.clear := false.B
+    memory.io.length := inFeatures.U
     val linear = Module(new Linear(inFeatures, outFeatures, parallelism, weightFile, biasFile))
     memory.io.write <> io.in
     memory.io.read <> linear.io.in
@@ -37,11 +41,13 @@ object MemoryHarness {
                              parallelism: Int, bitWidth: Int) extends Module {
     require(inputShape.nonEmpty)
 
-    private val numElements = inputShape.product
+    private val numnumElements = inputShape.product
 
     val io = IO(new TensorStreamIO(parallelism, bitWidth, bitWidth))
 
-    val memory = Module(new TensorMemory(numElements, parallelism, bitWidth))
+    val memory = Module(new TensorMemory(numnumElements, parallelism, bitWidth))
+    memory.io.clear := false.B
+    memory.io.length := numnumElements.U
     val maxPool = Module(new MaxPool(inputShape, kernelShape, strides, pads, parallelism, bitWidth))
     memory.io.write <> io.in
     memory.io.read <> maxPool.io.in
@@ -53,11 +59,13 @@ object MemoryHarness {
     require(inputShape.nonEmpty)
     require(axis >= 0 && axis < inputShape.length)
 
-    private val numElements = inputShape.product
+    private val numnumElements = inputShape.product
 
     val io = IO(new TensorStreamIO(parallelism, inputWidth, outputWidth))
 
-    val memory = Module(new TensorMemory(numElements, parallelism, inputWidth))
+    val memory = Module(new TensorMemory(numnumElements, parallelism, inputWidth))
+    memory.io.clear := false.B
+    memory.io.length := numnumElements.U
     val softmax = Module(new Softmax(inputShape, axis, parallelism, inputWidth, outputWidth, inputScale, outputScale, outputZeroPoint, fractionalBits))
     memory.io.write <> io.in
     memory.io.read <> softmax.io.in

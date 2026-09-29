@@ -8,6 +8,7 @@ import org.scalatest.Assertions.fail
 import java.nio.file.{Path, Paths}
 
 import model._
+import generator.ExecutionPlan
 import interfaces.TensorStreamPort
 
 object TestUtils {
@@ -202,7 +203,7 @@ object TestUtils {
         val kernelWidth = conv.attributes.kernelShape(1).toLong
         val macCycles = inChannels * kernelHeight * kernelWidth
         val outputBatches = (totalOutputs + parallelism - 1L) / parallelism
-        outputBatches * (2L * macCycles + 2L)
+        outputBatches * ((parallelism + 1L) * macCycles + 2L)
       case linear: LinearNode =>
         require(parallelism > 0, s"MAC count must be positive, got $parallelism")
         val inFeatures = linear.weight.shape(1).toLong
@@ -213,16 +214,18 @@ object TestUtils {
         val totalOutputs = outputInfo.shape.product.toLong
         val kernelElements = maxPool.attributes.kernelShape.product.toLong
         val outputBatches = (totalOutputs + parallelism - 1L) / parallelism
-        outputBatches * (2L * kernelElements + 1L)
+        outputBatches * ((parallelism + 1L) * kernelElements + 1L)
       case softmax: SoftmaxNode =>
         val elements = inputInfo.shape.product.toLong
         val axisSize = inputInfo.shape(softmax.attributes.axis).toLong
         val numGroups = elements / axisSize
         val axisBatches = (axisSize + parallelism - 1L) / parallelism
         val outputBatches = (elements + parallelism - 1L) / parallelism
-        val maxCycles = numGroups * axisBatches * 2L
-        val expCycles = numGroups * axisBatches * 2L
-        val emitCycles = outputBatches * 3L
+        val maxCycles = numGroups * axisBatches * (parallelism + 1L)
+        val expCycles = numGroups * axisBatches * (parallelism + 1L)
+        val probabilityWidth = math.max(1, BigInt(math.round(1.0 / softmax.output.scale)).bitLength)
+        val numeratorWidth = 25 + probabilityWidth // Softmax's default 24 fractional bits
+        val emitCycles = outputBatches * (numeratorWidth + 4L)
         maxCycles + expCycles + emitCycles
         // Remaining operators are combinational
       case _ => 0L
@@ -239,8 +242,17 @@ object TestUtils {
     }
   }
 
-  def expectedModelCycles(model: QuantizedModel, parallelism: Int): Long =
-    model.nodes.map(node => expectedCycles(model, node, parallelism)).sum
+  // Conservative scheduling bound, including bank conflicts, register drain and model I/O.
+  def expectedModelCycles(model: QuantizedModel, parallelism: Int): Long = {
+    val plan = ExecutionPlan.build(model)
+    def beats(elements: Int): Long = (elements.toLong + parallelism - 1) / parallelism
+    val work = model.nodes.map(node => expectedCycles(model, node, parallelism)).sum
+    val boundaries = plan.stages.map { stage =>
+      val prefixRead = if (stage.hasMemoryOperator) 0L else 3L * beats(stage.input.elements)
+      prefixRead + 2L * (stage.nodes.size + 1) + 3L * beats(stage.output.elements) + 2L
+    }.sum
+    work + boundaries + beats(plan.input.elements) + 3L * beats(plan.output.elements)
+  }
 
   def timeoutModelCycles(model: QuantizedModel, parallelism: Int): Long = {
     val expected = expectedModelCycles(model, parallelism)

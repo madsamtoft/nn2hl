@@ -5,6 +5,7 @@ import chisel3.stage.ChiselStage
 import config.HardwareConfig._
 import fpga.TensorUartBridge
 import model.ModelLoader
+import generator.ExecutionPlan
 
 class FPGATop(modelName: String, parallelism: Int, clockFrequencyHz: Int = 100000000, baudRate: Int = 115200) extends RawModule {
   require(parallelism > 0, "Parallelism must be positive")
@@ -16,6 +17,8 @@ class FPGATop(modelName: String, parallelism: Int, clockFrequencyHz: Int = 10000
   val UART1_TX = IO(Output(Bool()))
 
   private val metadata = ModelLoader.load(modelName)
+  private val execution = ExecutionPlan.build(metadata)
+  require(execution.input.bitWidth == 8 && execution.output.bitWidth == 8, "UART transport requires signed 8-bit model inputs and outputs")
   require(metadata.inputs.length == 1 && metadata.outputs.length == 1, "FPGATop requires one input and one output tensor")
 
   private def elements(shape: Seq[Int]): Int = {

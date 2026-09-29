@@ -57,7 +57,7 @@ class MaxPoolTest extends AnyFlatSpec with ChiselScalatestTester {
     val expected = referenceMaxPool(input, inputShape, kernelShape, strides, pads)
     test(new MaxPoolMemoryHarness(inputShape, kernelShape, strides, pads, parallelism, bitWidth)) { dut =>
       dut.io.in.valid.poke(false.B)
-      dut.io.out.ready.poke(true.B)
+      dut.io.out.ready.poke(false.B)
 
       var inputIndex = 0
       while (inputIndex < input.length) {
@@ -82,6 +82,7 @@ class MaxPoolTest extends AnyFlatSpec with ChiselScalatestTester {
         inputIndex += parallelism
       }
 
+      dut.io.out.ready.poke(true.B)
       val received = collection.mutable.ArrayBuffer[Int]()
       while (received.length < expected.length) {
         if (dut.io.out.valid.peek().litToBoolean) {

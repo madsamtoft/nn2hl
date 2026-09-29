@@ -1,22 +1,46 @@
 package stream
 
 import chisel3._
-import chisel3.util.Queue
+import chisel3.util.log2Ceil
 import interfaces.StreamQueueIO
 
-/** Keeps Chisel Queue's implementation behind the project's stream interface.
- * Explicit assignments are the only adapter to its internal ready/valid ports.
- * Default Queue timing (pipe = false, flow = false) is preserved.
- */
 class StreamQueue[T <: Data](gen: T, entries: Int) extends Module {
-  require(entries > 0)
-  val io = IO(new StreamQueueIO(gen))
-  private val queue = Module(new Queue(gen, entries))
+  require(entries > 0, "StreamQueue must contain at least one entry")
 
-  queue.io.enq.bits := io.enq.bits
-  queue.io.enq.valid := io.enq.valid
-  io.enq.ready := queue.io.enq.ready
-  io.deq.bits := queue.io.deq.bits
-  io.deq.valid := queue.io.deq.valid
-  queue.io.deq.ready := io.deq.ready
+  val io = IO(new StreamQueueIO(gen))
+
+  private val ptrWidth = math.max(1, log2Ceil(entries))
+  private val countWidth = math.max(1, log2Ceil(entries + 1))
+
+  private val storage = Reg(Vec(entries, chiselTypeOf(io.enq.bits)))
+  private val readPtr = RegInit(0.U(ptrWidth.W))
+  private val writePtr = RegInit(0.U(ptrWidth.W))
+  private val count = RegInit(0.U(countWidth.W))
+
+  private val empty = count === 0.U
+  private val full = count === entries.U
+
+  io.enq.ready := !full
+  io.deq.valid := !empty
+  io.deq.bits := storage(readPtr)
+
+  private val enqFire = io.enq.valid && io.enq.ready
+  private val deqFire = io.deq.valid && io.deq.ready
+
+  private def nextPtr(ptr: UInt): UInt = if (entries == 1) 0.U else Mux(ptr === (entries - 1).U, 0.U, ptr + 1.U)
+
+  when(enqFire) {
+    storage(writePtr) := io.enq.bits
+    writePtr := nextPtr(writePtr)
+  }
+
+  when(deqFire) {
+    readPtr := nextPtr(readPtr)
+  }
+
+  when(enqFire && !deqFire) {
+    count := count + 1.U
+  }.elsewhen(!enqFire && deqFire) {
+    count := count - 1.U
+  }
 }

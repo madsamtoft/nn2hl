@@ -5,7 +5,6 @@ import chisel3.stage.ChiselStage
 import generator._
 import model._
 import interfaces.TensorStreamIO
-import config.HardwareConfig._
 
 object ModelTop extends App {
   require(args.length <= 2, "Usage: runMain top.ModelTop [model] [parallelism]")
@@ -17,38 +16,10 @@ object ModelTop extends App {
 }
 
 class ModelTop(modelName: String, parallelism: Int) extends Module {
-  require(parallelism > 0, "Parallelism must be positive")
-
-  // Load model
   private val model = ModelLoader.load(modelName)
-
-  require(model.inputs.length == 1, "Currently only models with one input are supported")
-  require(model.outputs.length == 1, "Currently only models with one output are supported")
-
-  private val modelInput = model.inputs.head
-  private val modelOutput = model.outputs.head
-
-  // Top-level shapes
-  require(modelInput.shape.nonEmpty, "Model input shape must not be empty")
-  require(modelOutput.shape.nonEmpty, "Model output shape must not be empty")
-
-  require(modelInput.shape.head == 1, "Current hardware generator only supports batch size 1")
-  require(modelOutput.shape.head == 1, "Current hardware generator only supports batch size 1")
-
-  private val inputShape = modelInput.shape.tail
-  private val outputShape = modelOutput.shape.tail
-
-  // Tensors cross the top-level boundary as row-major groups of parallelism.
-  // laneValid marks padding in the final group and last marks the tensor boundary.
-  val io = IO(new TensorStreamIO(parallelism, activationBitWidth, activationBitWidth))
-
-  // Construct model graph
-  private val input = StreamTensor(io.in, inputShape, activationBitWidth, parallelism)
-  val output = ModelBuilder.build(model, input, parallelism)
-
-  // Model output
-  require(output.shape == outputShape, s"Generated output shape ${output.shape} " + s"does not match model output shape $outputShape")
-  require(output.bitWidth == activationBitWidth, s"Generated output width ${output.bitWidth} " + s"does not match top-level output width $activationBitWidth")
-
-  io.out <> output.port
+  private val plan = ExecutionPlan.build(model)
+  val io = IO(new TensorStreamIO(parallelism, plan.input.bitWidth, plan.output.bitWidth))
+  private val executor = Module(new ModelExecutor(model, parallelism))
+  executor.io.in <> io.in
+  io.out <> executor.io.out
 }

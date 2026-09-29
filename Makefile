@@ -10,7 +10,7 @@ include vivado/targets.mk
 .PHONY: verify verify-model verify-nodes coverage
 .PHONY: ensure-dependencies clean clean-all
 
-all: test
+all: train-onnx test
 
 train-onnx: train extract
 

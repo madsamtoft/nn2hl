@@ -101,6 +101,8 @@ class TensorMemoryTest extends AnyFlatSpec with ChiselScalatestTester {
         }
       }
 
+      dut.io.clear.poke(false.B)
+      dut.io.length.poke(elements.U)
       dut.reset.poke(true.B)
       clearWrite()
       clearRead()

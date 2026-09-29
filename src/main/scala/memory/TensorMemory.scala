@@ -4,153 +4,104 @@ import chisel3._
 import chisel3.util._
 import interfaces.TensorMemoryIO
 
-class TensorMemory(numElements: Int, parallelism: Int, dataWidth: Int) extends Module {
-  require(numElements > 0)
-  require(parallelism > 0)
-  require(dataWidth > 0)
-  private val depth = (numElements + parallelism - 1) / parallelism
-  private val wordAddressWidth = math.max(1, log2Ceil(depth))
-  private val offsetWidth = math.max(1, log2Ceil(parallelism))
-  private val countWidth = math.max(1, log2Ceil(numElements + 1))
+/** One tensor store, striped across parallelism banks (no replicated tensor copies).
+  * One distinct address per bank can be read each cycle; equal addresses broadcast.
+  * Conflicts are collected while request is held. The complete response still
+  * appears exactly one cycle after request && ready, preserving operator timing.
+  */
+class TensorMemory(capacity: Int, parallelism: Int, dataWidth: Int) extends Module {
+  require(capacity > 0 && capacity < Int.MaxValue && parallelism > 0 && dataWidth > 0)
+  private val depth = ((capacity.toLong + parallelism - 1) / parallelism).toInt
+  private val rowWidth = math.max(1, log2Ceil(depth))
+  private val countWidth = math.max(1, log2Ceil(capacity + 1))
+  val io = IO(new TensorMemoryIO(parallelism, capacity, dataWidth))
 
-  val io = IO(new TensorMemoryIO(parallelism, numElements, dataWidth))
+  // Each scalar is stored exactly once: bank = address % P, row = address / P.
+  val banks = Seq.fill(parallelism) { Module(new DualPortRAM(SInt(dataWidth.W), depth)) }
+  private val writeRow = RegInit(0.U(rowWidth.W))
+  private val written = RegInit(0.U(countWidth.W))
+  private val complete = RegInit(false.B)
+  private val released = RegInit(false.B)
+  io.write.ready := !complete && !io.clear
+  io.written := written
+  io.full := complete
+  val nextWritten = written +& PopCount(io.write.bits.laneValid)
 
-  /* Each RAM contains a complete copy of the tensor.
-   *    Port A: Broadcast write from TensorTransfer.
-   *    Port B: Independent read for one consumer lane.
-   * P RAM copies therefore allow: P reads/cycle + 1 incoming TensorTransfer/cycle.
-   */
-  val memories = Seq.fill(parallelism) { Module(new DualPortRAM(Vec(parallelism, SInt(dataWidth.W)), depth)) }
-
-  /* Write state:
-   *    writtenElements acts as the validity frontier:
-   *      [0, writtenElements]     = available
-   *      [writtenElements, N]     = not written yet
-   */
-  private val writeAddress = RegInit(0.U(wordAddressWidth.W))
-  private val writtenElements = RegInit(0.U(countWidth.W))
-  private val writeComplete = RegInit(false.B)
-
-  /* The consumer may theoretically finish before the producer has received the final transfer.
-   * The storage can only be reused once both sides are finished.
-   */
-  private val consumerReleased = RegInit(false.B)
-
-  io.write.ready := !writeComplete
-
-  private val writeFire = io.write.fire
-  private val validCount = PopCount(io.write.bits.laneValid)
-  private val nextWrittenElements = writtenElements + validCount
-
-
-  // Broadcast every accepted TensorTransfer to all RAM copies.
-  for (ram <- memories) {
-    ram.io.data_a := io.write.bits.data
-    ram.io.addr_a := writeAddress
-    ram.io.wren_a := writeFire
+  for ((bank, lane) <- banks.zipWithIndex) {
+    bank.io.data_a := io.write.bits.data(lane)
+    bank.io.addr_a := writeRow
+    bank.io.wren_a := io.write.fire && io.write.bits.laneValid(lane)
+    bank.io.data_b := 0.S
+    bank.io.wren_b := false.B
   }
 
-  /* Check whether all requested scalar addresses have already passed the write frontier.
-   *
-   * Disabled lanes do not participate in the check. This is useful for convolution padding:
-   * a disabled lane will simply return zero.
-   */
-  val laneAvailable = Wire(Vec(parallelism, Bool()))
+  private val served = RegInit(0.U(parallelism.W))
+  private val available = (0 until parallelism).map(lane => !io.read.enable(lane) || io.read.address(lane) < written).reduce(_ && _)
+  private val canIssue = io.read.request && available && !released && !io.clear
+  private val issuedByBank = Wire(Vec(parallelism, UInt(parallelism.W)))
+  private val returnedByBank = RegNext(issuedByBank, VecInit(Seq.fill(parallelism)(0.U(parallelism.W))))
+
+  for ((bank, index) <- banks.zipWithIndex) {
+    val candidates = VecInit((0 until parallelism).map { lane =>
+      canIssue && io.read.enable(lane) && !served(lane) && io.read.address(lane) % parallelism.U === index.U
+    })
+    val chosen = PriorityEncoder(candidates.asUInt)
+    val chosenRow = io.read.address(chosen) / parallelism.U
+    bank.io.addr_b := Mux(candidates.asUInt.orR, chosenRow, 0.U)
+    issuedByBank(index) := VecInit((0 until parallelism).map { lane =>
+      candidates(lane) && io.read.address(lane) / parallelism.U === chosenRow
+    }).asUInt
+  }
+
+  private val issued = issuedByBank.reduce(_ | _)
+  private val remaining = io.read.enable.asUInt & ~(served | issued)
+  io.read.ready := available && !released && !io.clear && !remaining.orR
+  io.read.dataValid := RegNext(io.read.fire, false.B) && !io.clear
+  private val responseEnable = RegEnable(io.read.enable, io.read.fire)
+  private val collected = Reg(Vec(parallelism, SInt(dataWidth.W)))
 
   for (lane <- 0 until parallelism) {
-    laneAvailable(lane) := !io.read.enable(lane) || io.read.address(lane) < writtenElements
+    val returned = VecInit(returnedByBank.map(mask => mask(lane)))
+    val value = Mux1H((0 until parallelism).map(bank => returned(bank) -> banks(bank).io.q_b))
+    when(returned.asUInt.orR) { collected(lane) := value }
+    io.read.data(lane) := Mux(io.read.dataValid && responseEnable(lane), Mux(returned.asUInt.orR, value, collected(lane)), 0.S)
   }
 
-  io.read.ready := laneAvailable.asUInt.andR && !consumerReleased
-  val readFire = io.read.fire
+  when(canIssue) { served := served | issued }
+  when(io.read.fire) { served := 0.U }
 
-  /* Scalar tensor addresses are converted here into:
-   *    physical RAM word address
-   *    element offset within the wide RAM word
-   */
-  val offsetReg = Reg(Vec(parallelism, UInt(offsetWidth.W)))
-  val laneEnableReg = RegInit(VecInit(Seq.fill(parallelism)(false.B)))
-
-  for (lane <- 0 until parallelism) {
-    val logicalAddress = io.read.address(lane)
-    val wordAddress = logicalAddress / parallelism.U
-    val wordOffset = logicalAddress % parallelism.U
-    val ram = memories(lane)
-
-    // Port B is permanently the read port for this lane.
-    ram.io.data_b := 0.U.asTypeOf(ram.io.data_b)
-    ram.io.addr_b := wordAddress
-    ram.io.wren_b := false.B
-
-    // Store the offset alongside the synchronous RAM request.
-    when(readFire) {
-      offsetReg(lane) := wordOffset
-      laneEnableReg(lane) := io.read.enable(lane)
-    }
+  // Requests may span several bank cycles, so the reader must retain the request.
+  private val savedAddresses = RegEnable(io.read.address, canIssue && !served.orR)
+  private val savedEnables = RegEnable(io.read.enable, canIssue && !served.orR)
+  when(served.orR && !io.clear) {
+    assert(io.read.request, "TensorMemory request withdrawn during bank service")
+    assert(io.read.address.asUInt === savedAddresses.asUInt && io.read.enable.asUInt === savedEnables.asUInt, "TensorMemory request changed during bank service")
   }
 
-  // DualPortRAM has one-cycle synchronous read latency.
-  val responseValid = RegNext(readFire, false.B)
-
-  for (lane <- 0 until parallelism) {
-    val selected = memories(lane).io.q_b(offsetReg(lane))
-    io.read.data(lane) := Mux(responseValid && laneEnableReg(lane), selected, 0.S(dataWidth.W))
-  }
-
-  // Validate incoming TensorTransfer formatting.
-  when(writeFire) {
-    assert(io.write.bits.laneValid.asUInt.orR, "TensorTransfer must contain at least one valid element")
-
-
-    for (lane <- 1 until parallelism) {
-      assert(!io.write.bits.laneValid(lane) || io.write.bits.laneValid(lane - 1), "TensorTransfer laneValid must be contiguous")
-    }
-
+  assert(io.length > 0.U && io.length <= capacity.U, "Tensor length exceeds memory capacity")
+  when(io.write.fire) {
+    assert(io.write.bits.laneValid.asUInt.orR, "Tensor beat must contain valid elements")
+    for (lane <- 1 until parallelism) { assert(!io.write.bits.laneValid(lane) || io.write.bits.laneValid(lane - 1), "Valid lanes must form a prefix") }
     when(io.write.bits.last) {
-      assert(nextWrittenElements === numElements.U, "Final TensorTransfer does not complete the tensor")
+      assert(nextWritten === io.length, "Final tensor beat does not match the configured length")
     }.otherwise {
-      assert(io.write.bits.laneValid.asUInt.andR, "Only the final TensorTransfer may be partial")
-      assert(nextWrittenElements < numElements.U, "TensorTransfer exceeded tensor size without last asserted")
+      assert(io.write.bits.laneValid.asUInt.andR && nextWritten < io.length, "Only the final tensor beat may be partial")
     }
+    written := nextWritten
+    when(io.write.bits.last) { complete := true.B }.otherwise { writeRow := writeRow + 1.U }
   }
-
-  // Logical read requests must stay inside the tensor.
   when(io.read.request) {
     for (lane <- 0 until parallelism) {
-      when(io.read.enable(lane)) {
-        assert(io.read.address(lane) < numElements.U, "TensorMemory read address outside tensor")
-      }
+      when(io.read.enable(lane)) { assert(io.read.address(lane) < io.length, "Read address outside the current tensor") }
     }
   }
-
-  // Advance the write frontier.
-  when(writeFire) {
-    writtenElements := nextWrittenElements
-    when(io.write.bits.last) {
-      writeComplete := true.B
-    }.otherwise {
-      writeAddress := writeAddress + 1.U
-    }
-  }
-
-  // Remember when the consumer is finished.
-  when(io.read.release) {
-    consumerReleased := true.B
-  }
-
-  /* Memory can be recycled only after both producer and consumer
-   * have finished with the current tensor.
-   *
-   * Including the current-cycle signals allows release and the
-   * final write to occur in the same cycle.
-   */
-  val producerDone = writeComplete || (writeFire && io.write.bits.last)
-  val consumerDone = consumerReleased || io.read.release
-
-  when(producerDone && consumerDone) {
-    writeAddress := 0.U
-    writtenElements := 0.U
-    writeComplete := false.B
-    consumerReleased := false.B
+  when(io.read.release) { released := true.B }
+  private val recycle = (complete || (io.write.fire && io.write.bits.last)) && (released || io.read.release)
+  when(io.clear || recycle) {
+    writeRow := 0.U
+    written := 0.U
+    complete := false.B
+    released := false.B
+    served := 0.U
   }
 }

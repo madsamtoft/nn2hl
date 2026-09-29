@@ -2,7 +2,6 @@ package generator
 
 import chisel3._
 import interfaces.{TensorReadPort, TensorStreamPort}
-import memory.TensorMemory
 import model._
 import operators._
 import config.HardwareConfig._
@@ -21,34 +20,48 @@ object NodeBuilder {
     StreamTensor(opOut, shape, bitWidth, input.lanes)
   }
 
-  def buildMemory(name: String, input: StreamTensor): MemoryTensor = {
-    require(input.shape.nonEmpty && input.shape.forall(_ > 0), s"Memory '$name' requires a positive tensor shape")
-
-    val elements = input.shape.foldLeft(BigInt(1))((count, size) => count * size)
-
-    require(elements <= Int.MaxValue, s"Memory '$name' tensor is too large")
-
-    val memory = Module(new TensorMemory(elements.toInt, input.lanes, input.bitWidth))
-
-    memory.suggestName(name.replaceAll("[^A-Za-z0-9_]", "_"))
-    memory.io.write <> input.port
-
-    MemoryTensor(memory.io.read, input.shape, input.bitWidth, input.lanes)
+  def requiresMemory(node: ModelNode): Boolean = node match {
+    case _: ConvNode | _: LinearNode | _: MaxPoolNode | _: SoftmaxNode => true
+    case _: ReLUNode | _: RequantizeNode | _: TanhNode | _: FlattenNode | _: ReshapeNode => false
+    case other => throw new IllegalArgumentException(s"Unsupported node type: ${other.nodeType}")
   }
 
-  def build(model: QuantizedModel, node: ModelNode, input: StreamTensor, parallelism: Int): StreamTensor = {
-    require(input.lanes == parallelism, s"Node '${node.name}' received ${input.lanes} lanes, expected $parallelism")
+  def outputLayout(node: ModelNode, input: TensorLayout): TensorLayout = {
+    def check(spec: QuantizedTensorSpec): Unit = require(spec.signed && spec.bits == input.bitWidth, s"${node.name}: incompatible signed input format")
     node match {
-      case node: ConvNode => buildConv(model, node,  buildMemory(s"buffer_${node.name}", input), parallelism)
-      case node: LinearNode => buildLinear(model, node, buildMemory(s"buffer_${node.name}", input), parallelism)
-      case node: MaxPoolNode => buildMaxPool(node, buildMemory(s"buffer_${node.name}", input), parallelism)
-      case node: FlattenNode => buildFlatten(node, input, parallelism)
-      case node: ReLUNode => buildReLU(node, input, parallelism)
-      case node: RequantizeNode => buildRequantize(node, input, parallelism)
-      case node: ReshapeNode => buildReshape(node, input, parallelism)
-      case node: SoftmaxNode => buildSoftMax(node, buildMemory(s"buffer_${node.name}", input), parallelism)
-      case node: TanhNode => buildTanh(node, input, parallelism)
+      case n: ConvNode => check(n.input); require(n.accumulator.signed); TensorLayout(n.outputShape, n.accumulator.bits)
+      case n: LinearNode => check(n.input); require(n.accumulator.signed); TensorLayout(n.outputShape, n.accumulator.bits)
+      case n: MaxPoolNode => check(n.input); require(n.output.signed && n.output.bits == input.bitWidth); TensorLayout(n.outputShape, n.output.bits)
+      case n: SoftmaxNode => check(n.input); require(n.output.signed && n.outputShape == input.shape); TensorLayout(n.outputShape, n.output.bits)
+      case n: TanhNode => check(n.input); require(n.output.signed && n.outputShape == input.shape); TensorLayout(n.outputShape, n.output.bits)
+      case n: RequantizeNode => require(n.output.signed); TensorLayout(input.shape, n.output.bits)
+      case n: FlattenNode => val result = TensorLayout(n.outputShape, input.bitWidth); require(result.elements == input.elements); result
+      case n: ReshapeNode => val result = TensorLayout(n.outputShape, input.bitWidth); require(result.elements == input.elements); result
+      case _: ReLUNode => input
       case other => throw new IllegalArgumentException(s"Unsupported node type: ${other.nodeType}")
+    }
+  }
+
+  def buildMemoryNode(model: QuantizedModel, node: ModelNode, input: MemoryTensor, parallelism: Int): StreamTensor = {
+    require(input.lanes == parallelism)
+    node match {
+      case n: ConvNode => buildConv(model, n, input, parallelism)
+      case n: LinearNode => buildLinear(model, n, input, parallelism)
+      case n: MaxPoolNode => buildMaxPool(n, input, parallelism)
+      case n: SoftmaxNode => buildSoftMax(n, input, parallelism)
+      case other => throw new IllegalArgumentException(s"${other.nodeType} requires a stream input")
+    }
+  }
+
+  def buildStreamNode(node: ModelNode, input: StreamTensor, parallelism: Int): StreamTensor = {
+    require(input.lanes == parallelism)
+    node match {
+      case n: FlattenNode => buildFlatten(n, input, parallelism)
+      case n: ReLUNode => buildReLU(n, input, parallelism)
+      case n: RequantizeNode => buildRequantize(n, input, parallelism)
+      case n: ReshapeNode => buildReshape(n, input, parallelism)
+      case n: TanhNode => buildTanh(n, input, parallelism)
+      case other => throw new IllegalArgumentException(s"${other.nodeType} requires a stored input tensor")
     }
   }
 
@@ -74,6 +87,7 @@ object NodeBuilder {
     require(node.bias.bits == biasBitWidth, s"Current Conv implementation requires $biasBitWidth-bit bias, model specifies ${node.bias.bits}")
     require(node.accumulator.bits == accumulatorBitWidth, s"Current Conv implementation requires $accumulatorBitWidth-bit accumulator, model specifies ${node.accumulator.bits}")
 
+    require(node.attributes.group == 1 && node.attributes.dilations.forall(_ == 1), "Current Conv supports group=1 and dilation=1")
     val strides = node.attributes.strides
     require(strides.length == 2, s"Expected Conv stride [height, width], got $strides")
     require(strides(0) == strides(1), "Current Conv implementation requires equal horizontal and vertical stride")
@@ -87,6 +101,7 @@ object NodeBuilder {
     val outputHeight = (inputHeight + 2 * padding - kernelSize) / stride + 1
     val outputWidth = (inputWidth + 2 * padding - kernelSize) / stride + 1
     val outputShape = Seq(outChannels, outputHeight, outputWidth)
+    require(outputShape == node.outputShape, "Conv output shape mismatch")
     val weightData = model.parameter(node.weight.name).file.toString
     val biasData = model.parameter(node.bias.name).file.toString
     val conv = Module(new Conv(inChannels, outChannels, inputHeight, inputWidth, kernelSize, stride, padding,
@@ -96,9 +111,8 @@ object NodeBuilder {
   }
 
   private def buildFlatten(node: FlattenNode, input: StreamTensor, parallelism: Int): StreamTensor = {
-    require(input.shape.length == 3, s"Flatten expects [C, H, W], got ${input.shape.mkString("[", ", ", "]")}")
-    val outputShape = Seq(input.shape.product)
-    require(node.outputShape == outputShape, s"Flatten '${node.name}' output shape ${node.outputShape} does not match $outputShape")
+    val outputShape = node.outputShape
+    require(outputShape.product == input.shape.product, "Flatten changes element count")
 
     val flatten = Module(new Flatten(parallelism, input.bitWidth))
     connectOperator(input, flatten.io.in, flatten.io.out, outputShape, input.bitWidth)

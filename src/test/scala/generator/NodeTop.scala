@@ -2,6 +2,7 @@ package generator
 
 import chisel3._
 import model._
+import memory.TensorMemory
 import interfaces.TensorStreamIO
 
 class NodeTop(model: QuantizedModel, node: ModelNode, inputShape: Seq[Int], inputWidth: Int,
@@ -9,7 +10,15 @@ class NodeTop(model: QuantizedModel, node: ModelNode, inputShape: Seq[Int], inpu
   val io = IO(new TensorStreamIO(parallelism, inputWidth, outputWidth))
 
   val input = StreamTensor(io.in, inputShape, inputWidth, parallelism)
-  val output = NodeBuilder.build(model, node, input, parallelism)
+  val output = if (NodeBuilder.requiresMemory(node)) {
+    val memory = Module(new TensorMemory(inputShape.product, parallelism, inputWidth))
+    memory.io.clear := false.B
+    memory.io.length := inputShape.product.U
+    memory.io.write <> io.in
+    NodeBuilder.buildMemoryNode(model, node, MemoryTensor(memory.io.read, inputShape, inputWidth, parallelism), parallelism)
+  } else {
+    NodeBuilder.buildStreamNode(node, input, parallelism)
+  }
 
   require(output.shape == outputShape, s"Expected output shape ${outputShape.mkString("[", ", ", "]")}, " + s"got ${output.shape.mkString("[", ", ", "]")}")
   require(output.bitWidth == outputWidth, s"Expected output width $outputWidth, got ${output.bitWidth}")
