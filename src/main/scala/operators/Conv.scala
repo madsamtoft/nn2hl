@@ -6,9 +6,8 @@ import chisel3.util.experimental.loadMemoryFromFileInline
 import firrtl.annotations.MemoryLoadFileType
 
 import operators.common.MACArray
-import memory.TensorReadPort
+import interfaces.MemoryOperatorIO
 import stream.TensorStream.{counterWidth, finalBeat, laneAddress}
-import stream.TensorBeat
 import config.HardwareConfig._
 /** Sequential 2D cross-correlation using a configurable MAC array.
  *
@@ -37,10 +36,7 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
   private val outputPlaneSize = outputHeight * outputWidth
   private val totalOutputs = outChannels * outputPlaneSize
 
-  val io = IO(new Bundle {
-    val in = new TensorReadPort(parallelism, totalInputs, activationBitWidth)
-    val out = Decoupled(new TensorBeat(parallelism, accumulatorBitWidth))
-  })
+  val io = IO(new MemoryOperatorIO(parallelism, totalInputs, activationBitWidth, accumulatorBitWidth))
 
   val readOperands :: accumulate :: waitMacResult :: Nil = Enum(3)
   val state = RegInit(readOperands)
@@ -53,12 +49,12 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
   val finalOutputBeat = finalBeat(outputIndex, parallelism, totalOutputs)
   val firstAcc = (inChannel === 0.U) && (kernelY === 0.U) && (kernelX === 0.U)
   val lastAcc = (inChannel === (inChannels - 1).U) &&
-                (kernelY === (kernelSize - 1).U) &&
-                (kernelX === (kernelSize - 1).U)
+    (kernelY === (kernelSize - 1).U) &&
+    (kernelX === (kernelSize - 1).U)
 
   // Keep requesting the current kernel position until TensorMemory says that all enabled addresses have already been written.
   io.in.request := state === readOperands
-  val readFire = io.in.request && io.in.ready
+  val readFire = io.in.fire
   io.in.release := (state === waitMacResult) && io.out.fire && finalOutputBeat
 
   // Parameter memories.

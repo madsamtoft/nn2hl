@@ -1,7 +1,6 @@
 package testutil
 
 import chisel3._
-import chisel3.util.DecoupledIO
 import chiseltest._
 
 import org.scalatest.Assertions.fail
@@ -9,7 +8,7 @@ import org.scalatest.Assertions.fail
 import java.nio.file.{Path, Paths}
 
 import model._
-import stream.TensorBeat
+import interfaces.TensorStreamPort
 
 object TestUtils {
 
@@ -55,7 +54,7 @@ object TestUtils {
     (elements + lanes - 1) / lanes
   }
 
-  def pokeTensorTransfer(port: DecoupledIO[TensorBeat], values: Seq[BigInt], beat: Int): Unit = {
+  def pokeTensorTransfer(port: TensorStreamPort, values: Seq[BigInt], beat: Int): Unit = {
     val lanes = port.bits.data.length
     val beats = tensorTransferCount(values.length, lanes)
     require(beat >= 0 && beat < beats, s"TensorTransfer index $beat outside 0 until $beats")
@@ -70,7 +69,7 @@ object TestUtils {
     port.bits.last.poke((beat == beats - 1).B)
   }
 
-  def expectTensorTransfer(port: DecoupledIO[TensorBeat], expected: Seq[BigInt], beat: Int,
+  def expectTensorTransfer(port: TensorStreamPort, expected: Seq[BigInt], beat: Int,
                            clue: String = ""): Unit = {
     val lanes = port.bits.data.length
     val beats = tensorTransferCount(expected.length, lanes)
@@ -88,23 +87,22 @@ object TestUtils {
     port.bits.last.expect((beat == beats - 1).B, s"$clue last, beat $beat")
   }
 
-  def sendTensor(clock: Clock, port: DecoupledIO[TensorBeat], values: Seq[BigInt]): Unit = {
+  def sendTensor(clock: Clock, port: TensorStreamPort, values: Seq[BigInt]): Unit = {
     val beats = tensorTransferCount(values.length, port.bits.data.length)
     port.valid.poke(false.B)
 
     for (beat <- 0 until beats) {
+      pokeTensorTransfer(port, values, beat)
+      port.valid.poke(true.B)
       while (!port.ready.peek().litToBoolean) {
         clock.step()
       }
-
-      pokeTensorTransfer(port, values, beat)
-      port.valid.poke(true.B)
       clock.step()
       port.valid.poke(false.B)
     }
   }
 
-  def receiveTensor(clock: Clock, port: DecoupledIO[TensorBeat], expected: Seq[BigInt], maxCycles: Long,
+  def receiveTensor(clock: Clock, port: TensorStreamPort, expected: Seq[BigInt], maxCycles: Long,
                     clue: String = ""): Long = {
     require(maxCycles > 0, s"Maximum cycle count must be positive, got $maxCycles")
 
@@ -131,7 +129,7 @@ object TestUtils {
     cycles
   }
 
-  def transferTensor(clock: Clock, input: DecoupledIO[TensorBeat], output: DecoupledIO[TensorBeat],
+  def transferTensor(clock: Clock, input: TensorStreamPort, output: TensorStreamPort,
                      values: Seq[BigInt], expected: Seq[BigInt], clue: String = ""): Unit = {
     require(values.length == expected.length, s"Combinational transfer changes element count: ${values.length} != ${expected.length}")
     require(input.bits.data.length == output.bits.data.length, "Input and output TensorTransfer lane counts differ")
@@ -226,7 +224,7 @@ object TestUtils {
         val expCycles = numGroups * axisBatches * 2L
         val emitCycles = outputBatches * 3L
         maxCycles + expCycles + emitCycles
-      // Remaining operators are combinational
+        // Remaining operators are combinational
       case _ => 0L
     }
   }

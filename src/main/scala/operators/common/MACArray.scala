@@ -3,17 +3,14 @@ package operators.common
 import chisel3._
 import chisel3.util._
 
-import operators.common.MACTypes._
+import interfaces.MACArrayIO
 
 class MACArray(parallelism: Int, dataWidth: Int, accWidth: Int) extends Module {
   require(parallelism > 0)
   require(dataWidth > 0)
   require(accWidth >= 2 * dataWidth)
 
-  val io = IO(new Bundle {
-    val in = Flipped(Decoupled(new MACBeat(parallelism, dataWidth)))
-    val out = Decoupled(new MACResult(parallelism, accWidth))
-  })
+  val io = IO(new MACArrayIO(parallelism, dataWidth, accWidth))
 
   val idle :: accumulating :: outputValid :: Nil = Enum(3)
   val state = RegInit(idle)

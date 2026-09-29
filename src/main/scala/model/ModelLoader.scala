@@ -96,7 +96,7 @@ object ModelLoader {
             case _: ReLUNode => currentShape
             case _: RequantizeNode => currentShape
             case other => throw new IllegalArgumentException(s"Unsupported node type '${other.nodeType}'")
-            }
+          }
           tensorShapes(node.outputTensor) = currentShape
         }
         parsedNodes ++= nodes

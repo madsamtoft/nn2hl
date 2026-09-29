@@ -2,19 +2,15 @@ package fpga
 
 import chisel3._
 import chisel3.util._
-import stream.TensorBeat
-
-class TensorUartByte extends Bundle {
-  val data = UInt(8.W)
-  val last = Bool()
-}
+import stream.StreamQueue
+import interfaces._
 
 /** Packs row-major bytes into beats, including a partial final beat. */
 class BytesToTensor(inputElements: Int, parallelism: Int) extends Module {
   require(inputElements > 0 && parallelism > 0)
   val io = IO(new Bundle {
-    val in = Flipped(Decoupled(UInt(8.W)))
-    val out = Decoupled(new TensorBeat(parallelism, 8))
+    val in = Flipped(new StreamPort(UInt(8.W)))
+    val out = new TensorStreamPort(parallelism, 8)
   })
 
   private val values = RegInit(VecInit(Seq.fill(parallelism)(0.S(8.W))))
@@ -48,8 +44,8 @@ class BytesToTensor(inputElements: Int, parallelism: Int) extends Module {
 class TensorToBytes(parallelism: Int) extends Module {
   require(parallelism > 0)
   val io = IO(new Bundle {
-    val in = Flipped(Decoupled(new TensorBeat(parallelism, 8)))
-    val out = Decoupled(new TensorUartByte)
+    val in = Flipped(new TensorStreamPort(parallelism, 8))
+    val out = new StreamPort(new TensorUartByte)
   })
 
   private val saved = Reg(new TensorBeat(parallelism, 8))
@@ -75,9 +71,9 @@ class TensorToBytes(parallelism: Int) extends Module {
 }
 
 /** Fixed-length request/response transport. One complete tensor per transaction.
-  * Receive all input bytes, run the model while buffering all output bytes,
-  * then transmit the complete response. The host must wait before sending again.
-  */
+ * Receive all input bytes, run the model while buffering all output bytes,
+ * then transmit the complete response. The host must wait before sending again.
+ */
 class TensorUartBridge(inputElements: Int, outputElements: Int, parallelism: Int, clockFrequencyHz: Int, baudRate: Int) extends Module {
   require(inputElements > 0 && inputElements < Int.MaxValue)
   require(outputElements > 0 && outputElements < Int.MaxValue)
@@ -86,15 +82,15 @@ class TensorUartBridge(inputElements: Int, outputElements: Int, parallelism: Int
   val io = IO(new Bundle {
     val rx = Input(Bool())
     val tx = Output(Bool())
-    val modelIn = Decoupled(new TensorBeat(parallelism, 8))
-    val modelOut = Flipped(Decoupled(new TensorBeat(parallelism, 8)))
+    val modelIn = new TensorStreamPort(parallelism, 8)
+    val modelOut = Flipped(new TensorStreamPort(parallelism, 8))
     val fault = Output(Bool())
   })
 
   private val receiver = Module(new UartRx(clockFrequencyHz, baudRate))
   private val transmitter = Module(new UartTx(clockFrequencyHz, baudRate))
-  private val inputBuffer = Module(new Queue(UInt(8.W), inputElements))
-  private val outputBuffer = Module(new Queue(UInt(8.W), outputElements))
+  private val inputBuffer = Module(new StreamQueue(UInt(8.W), inputElements))
+  private val outputBuffer = Module(new StreamQueue(UInt(8.W), outputElements))
   private val packer = Module(new BytesToTensor(inputElements, parallelism))
   private val serializer = Module(new TensorToBytes(parallelism))
 

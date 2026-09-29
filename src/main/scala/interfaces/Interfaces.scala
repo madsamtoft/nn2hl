@@ -1,0 +1,131 @@
+package interfaces
+
+import chisel3._
+import chisel3.util.log2Ceil
+
+/** Producer-facing stream. Use Flipped(new StreamPort(...)) for a consumer.
+  * A transfer occurs at a rising clock edge when valid && ready.
+  * Once valid is asserted, the producer holds valid and all bits until transfer.
+  * The producer must not wait for ready before presenting valid; ready may vary.
+  * Reset cancels pending transfers. An explicit terminal abort requires reset
+  * before reuse (for example TensorUartBridge.fault).
+  * This Bundle declares wires, not buffering or enforcement logic.
+  */
+class StreamPort[T <: Data](gen: T) extends Bundle {
+  val valid = Output(Bool())
+  val ready = Input(Bool())
+  val bits = Output(gen.cloneType)
+
+  def fire: Bool = valid && ready
+  def stalled: Bool = valid && !ready
+}
+
+/** FIFO boundary with project-owned ports; directions are from the FIFO. */
+class StreamQueueIO[T <: Data](gen: T) extends Bundle {
+  val enq = Flipped(new StreamPort(gen))
+  val deq = new StreamPort(gen)
+}
+
+/** One row-major tensor beat. Active lanes form a nonempty prefix from lane 0.
+  * All non-final beats use every lane; only the last beat may be partial.
+  * last marks the tensor's final beat and is consumed only when the port fires.
+  */
+class TensorBeat(parallelism: Int, dataWidth: Int) extends Bundle {
+  require(parallelism > 0)
+  require(dataWidth > 0)
+
+  val data = Vec(parallelism, SInt(dataWidth.W))
+  val laneValid = Vec(parallelism, Bool())
+  val last = Bool()
+}
+
+class TensorStreamPort(parallelism: Int, dataWidth: Int) extends StreamPort[TensorBeat](new TensorBeat(parallelism, dataWidth))
+
+/** Element-wise operators, reshape/flatten and model boundaries. */
+class TensorStreamIO(parallelism: Int, inputWidth: Int, outputWidth: Int) extends Bundle {
+  val in = Flipped(new TensorStreamPort(parallelism, inputWidth))
+  val out = new TensorStreamPort(parallelism, outputWidth)
+}
+
+/** Reader-facing tensor memory interface. The memory uses Flipped(...).
+  * request && ready accepts all enabled addresses together at the clock edge.
+  * Hold request, address and enable until acceptance. ready describes request
+  * availability, NOT data validity: data arrives with fixed one-cycle latency.
+  * Consume/capture that response in the following cycle; it has no backpressure
+  * and is not required to remain available later. Disabled lanes return zero.
+  * Pulse release once all reads of the tensor are finished. The memory may
+  * recycle its storage only after both release and the final write transfer.
+  */
+class TensorReadPort(parallelism: Int, elements: Int, dataWidth: Int) extends Bundle {
+  require(parallelism > 0)
+  require(elements > 0)
+  require(dataWidth > 0)
+
+  private val addressWidth = math.max(1, log2Ceil(elements))
+  val request = Output(Bool())
+  val address = Output(Vec(parallelism, UInt(addressWidth.W)))
+  val enable = Output(Vec(parallelism, Bool()))
+  val ready = Input(Bool())
+  val data = Input(Vec(parallelism, SInt(dataWidth.W)))
+  val release = Output(Bool())
+
+  def fire: Bool = request && ready
+}
+
+class TensorMemoryIO(parallelism: Int, elements: Int, dataWidth: Int) extends Bundle {
+  val write = Flipped(new TensorStreamPort(parallelism, dataWidth))
+  val read = Flipped(new TensorReadPort(parallelism, elements, dataWidth))
+}
+
+/** Conv, Linear, MaxPool and Softmax read memory and produce a stream. */
+class MemoryOperatorIO(parallelism: Int, elements: Int, inputWidth: Int, outputWidth: Int) extends Bundle {
+  val in = new TensorReadPort(parallelism, elements, inputWidth)
+  val out = new TensorStreamPort(parallelism, outputWidth)
+}
+
+/** One accumulation step. first starts a dot product; last finishes it.
+  * These flags describe a MAC packet, not a complete model tensor.
+  */
+class MACBeat(parallelism: Int, dataWidth: Int) extends Bundle {
+  require(parallelism > 0)
+  require(dataWidth > 0)
+
+  val x = Vec(parallelism, SInt(dataWidth.W))
+  val y = Vec(parallelism, SInt(dataWidth.W))
+  val laneValid = Vec(parallelism, Bool())
+  val first = Bool()
+  val last = Bool()
+}
+
+class MACResult(parallelism: Int, accWidth: Int) extends Bundle {
+  require(parallelism > 0)
+  require(accWidth > 0)
+
+  val data = Vec(parallelism, SInt(accWidth.W))
+  val laneValid = Vec(parallelism, Bool())
+}
+
+class MACArrayIO(parallelism: Int, dataWidth: Int, accWidth: Int) extends Bundle {
+  val in = Flipped(new StreamPort(new MACBeat(parallelism, dataWidth)))
+  val out = new StreamPort(new MACResult(parallelism, accWidth))
+}
+
+/** Serialized tensor byte; last marks the final byte of the tensor. */
+class TensorUartByte extends Bundle {
+  val data = UInt(8.W)
+  val last = Bool()
+}
+
+/** Optional checks to instantiate inside a clocked module or test harness.
+  * Use abort only for an explicit transaction-abort signal, never ordinary stalls.
+  */
+object StreamChecks {
+  def assertStable[T <: Data](port: StreamPort[T], abort: Bool = false.B): Unit = {
+    val wasStalled = RegNext(port.stalled && !abort, false.B)
+    val previousBits = chisel3.util.RegEnable(port.bits.asUInt, port.stalled)
+    when(wasStalled && !abort) {
+      assert(port.valid, "Stream valid was withdrawn while stalled")
+      assert(port.bits.asUInt === previousBits, "Stream payload changed while stalled")
+    }
+  }
+}

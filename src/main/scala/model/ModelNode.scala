@@ -38,7 +38,7 @@ case class LinearNode(name: String, input: QuantizedTensorSpec, weight: Paramete
 }
 
 case class MaxPoolNode(name: String, input: QuantizedTensorSpec, output: QuantizedTensorSpec, outputShape: Seq[Int],
-                                attributes: MaxPoolAttributes) extends ModelNode {
+                       attributes: MaxPoolAttributes) extends ModelNode {
   override val nodeType: String = "MaxPool"
   override def inputTensor: String = input.tensor
   override def outputTensor: String = output.tensor

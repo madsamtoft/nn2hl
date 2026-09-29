@@ -42,7 +42,7 @@ object QuantizedMath {
   // ---------------------------------------------------------------------------
 
   def generateTanh(inputBitWidth: Int, outputBitWidth: Int, inputScale: Double, outputScale: Double,
-               inputZeroPoint: Int = 0, outputZeroPoint: Int = 0): Seq[Int] = {
+                   inputZeroPoint: Int = 0, outputZeroPoint: Int = 0): Seq[Int] = {
     val minInput = -(1 << (inputBitWidth - 1))
     val maxInput = (1 << (inputBitWidth - 1)) - 1
     val minOutput = -(1 << (outputBitWidth - 1))

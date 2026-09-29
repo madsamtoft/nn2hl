@@ -64,28 +64,28 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
     }
 
     test(new ModelTop(modelName, parallelism)).withAnnotations(Seq(
-        WriteVcdAnnotation,
-        VerilatorBackendAnnotation
-      )) { dut =>
+      WriteVcdAnnotation,
+      VerilatorBackendAnnotation
+    )) { dut =>
 
-        dut.clock.setTimeout(0)
-        dut.io.in.valid.poke(false.B)
-        dut.io.out.ready.poke(false.B)
-        dut.clock.step()
+      dut.clock.setTimeout(0)
+      dut.io.in.valid.poke(false.B)
+      dut.io.out.ready.poke(false.B)
+      dut.clock.step()
 
-        for ((inputPath, outputPath, input, expected) <- vectors) {
-          val maxCycles = timeoutModelCycles(model, parallelism)
-          val clue = s"Model $modelName, $inputPath -> $outputPath"
+      for ((inputPath, outputPath, input, expected) <- vectors) {
+        val maxCycles = timeoutModelCycles(model, parallelism)
+        val clue = s"Model $modelName, $inputPath -> $outputPath"
 
-          sendTensor(dut.clock, dut.io.in, input)
-          val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles, clue)
+        sendTensor(dut.clock, dut.io.in, input)
+        val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles, clue)
 
-          info(s"Model produced ${tensorTransferCount(expected.length, parallelism)} output Transfers in $cycles cycles")
+        info(s"Model produced ${tensorTransferCount(expected.length, parallelism)} output Transfers in $cycles cycles")
 
-          dut.io.out.valid.expect(false.B)
-          dut.io.in.ready.expect(true.B)
-        }
+        dut.io.out.valid.expect(false.B)
+        dut.io.in.ready.expect(true.B)
       }
+    }
     info(s"Checked ${vectors.size} reference vectors for $modelName")
   }
 }

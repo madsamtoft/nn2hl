@@ -3,9 +3,8 @@ package operators
 import chisel3._
 import chisel3.util._
 
-import memory.TensorReadPort
+import interfaces.MemoryOperatorIO
 import operators.common.QuantizedMath
-import stream.TensorBeat
 import stream.TensorStream.{counterWidth, finalBeat}
 
 class MaxPool(inputShape: Seq[Int], kernelShape: Seq[Int], strides: Seq[Int], pads: Seq[Int], parallelism: Int,
@@ -45,10 +44,7 @@ class MaxPool(inputShape: Seq[Int], kernelShape: Seq[Int], strides: Seq[Int], pa
 
   private val inputMinimum = QuantizedMath.signedMinimum(bitWidth)
 
-  val io = IO(new Bundle {
-    val in = new TensorReadPort(parallelism, numInputElements, bitWidth)
-    val out = Decoupled(new TensorBeat(parallelism, bitWidth))
-  })
+  val io = IO(new MemoryOperatorIO(parallelism, numInputElements, bitWidth, bitWidth))
 
   private val read :: process :: emit :: Nil = Enum(3)
   val state = RegInit(read)
@@ -91,7 +87,7 @@ class MaxPool(inputShape: Seq[Int], kernelShape: Seq[Int], strides: Seq[Int], pa
 
   // TensorMemory is only requested while reading a kernel position.
   io.in.request := state === read
-  val readFire = io.in.request && io.in.ready
+  val readFire = io.in.fire
 
   // The buffered input tensor may be released after the final output beat has been accepted.
   io.in.release := (state === emit) && io.out.fire && finalOutputBeat

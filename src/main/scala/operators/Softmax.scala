@@ -3,11 +3,10 @@ package operators
 import chisel3._
 import chisel3.util._
 
-import memory.TensorReadPort
+import interfaces.MemoryOperatorIO
 import stream.TensorStream._
 import operators.common.QuantizedMath._
 import operators.common.DivideRoundEven
-import stream.TensorBeat
 
 class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int, outputWidth: Int, inputScale: Double,
               outputScale: Double, outputZeroPoint: Int, fractionalBits: Int = 24) extends Module {
@@ -44,10 +43,7 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
   require(BigInt(outputZeroPoint) <= outputMaximum)
   require(probabilityLevels > 0)
 
-  val io = IO(new Bundle {
-    val in = new TensorReadPort(parallelism, numElements, inputWidth)
-    val out = Decoupled(new TensorBeat(parallelism, outputWidth))
-  })
+  val io = IO(new MemoryOperatorIO(parallelism, numElements, inputWidth, outputWidth))
 
   /*
    * SoftMax requires three passes:
@@ -68,7 +64,7 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
   val currentMaximum = RegInit(inputMinimum.S(inputWidth.W))
   val currentNormalizationSum = RegInit(0.U(sumWidth.W))
 
-  // Output register allows Decoupled backpressure during emitOutput.
+  // Output register allows stream backpressure during emitOutput.
   val outputDataReg = RegInit(VecInit(Seq.fill(parallelism)(0.S(outputWidth.W))))
   val outputLaneValidReg = RegInit(VecInit(Seq.fill(parallelism)(false.B)))
   val outputLastReg = RegInit(false.B)
@@ -76,7 +72,7 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
   // Request memory only during one of the read states.
   io.in.request := (state === maxRead) || (state === expRead) || (state === emitRead)
 
-  val readFire = io.in.request && io.in.ready
+  val readFire = io.in.fire
 
   // Generate logical tensor addresses.
   val groupIndex = RegInit(0.U(counterWidth(numGroups).W))

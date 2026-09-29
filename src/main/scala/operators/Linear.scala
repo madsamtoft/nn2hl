@@ -5,10 +5,9 @@ import chisel3.util._
 import chisel3.util.experimental.loadMemoryFromFileInline
 import firrtl.annotations.MemoryLoadFileType
 
-import memory.TensorReadPort
+import interfaces.MemoryOperatorIO
 import stream.TensorStream.{counterWidth, finalBeat, laneAddress}
 import operators.common.MACArray
-import stream.TensorBeat
 import config.HardwareConfig._
 /** Sequential fully connected layer using an external TensorMemory.
  *
@@ -23,10 +22,7 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
   require(parallelism > 0)
   require(activationBitWidth == weightBitWidth, "MAC currently requires equal activation and weight widths")
 
-  val io = IO(new Bundle {
-    val in = new TensorReadPort(parallelism, inFeatures, activationBitWidth)
-    val out = Decoupled(new TensorBeat(parallelism, accumulatorBitWidth))
-  })
+  val io = IO(new MemoryOperatorIO(parallelism, inFeatures, activationBitWidth, accumulatorBitWidth))
 
   val readOperands :: accumulate :: waitMacResult :: Nil = Enum(3)
   val state = RegInit(readOperands)
@@ -42,7 +38,7 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
   // Keep requesting the current input feature until TensorMemory says that it has already been written.
   io.in.request := state === readOperands
 
-  val readFire = io.in.request && io.in.ready
+  val readFire = io.in.fire
 
   // Release the input tensor after the final output beat has been consumed.
   io.in.release := (state === waitMacResult) && io.out.fire && finalOutputBeat

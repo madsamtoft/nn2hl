@@ -2,14 +2,7 @@ package stream
 
 import chisel3._
 import chisel3.util._
-
-class TensorStreamIO(parallelism: Int, inputWidth: Int, outputWidth: Int) extends Bundle {
-  require(parallelism > 0)
-  require(inputWidth > 0)
-  require(outputWidth > 0)
-  val in = Flipped(Decoupled(new TensorBeat(parallelism, inputWidth)))
-  val out = Decoupled(new TensorBeat(parallelism, outputWidth))
-}
+import interfaces.TensorStreamPort
 
 object TensorStream {
   case class LaneAddress(index: UInt, valid: Bool, safeIndex: UInt)
@@ -24,7 +17,7 @@ object TensorStream {
     LaneAddress(elementIndex, valid, Mux(valid, elementIndex, 0.U))
   }
 
-  def connectCombinational(input: DecoupledIO[TensorBeat], output: DecoupledIO[TensorBeat]): Unit = {
+  def connectCombinational(input: TensorStreamPort, output: TensorStreamPort): Unit = {
     input.ready := output.ready
     output.valid := input.valid
     output.bits.data := input.bits.data

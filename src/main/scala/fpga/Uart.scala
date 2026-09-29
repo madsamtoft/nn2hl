@@ -2,6 +2,7 @@ package fpga
 
 import chisel3._
 import chisel3.util._
+import interfaces.StreamPort
 
 private[fpga] object UartTiming {
   def cyclesPerBit(clockFrequencyHz: Int, baudRate: Int): Int = {
@@ -19,7 +20,7 @@ class UartRx(clockFrequencyHz: Int, baudRate: Int) extends Module {
   private val cycles = UartTiming.cyclesPerBit(clockFrequencyHz, baudRate)
   val io = IO(new Bundle {
     val rx = Input(Bool())
-    val out = Decoupled(UInt(8.W))
+    val out = new StreamPort(UInt(8.W))
     val framingError = Output(Bool())
     val overrun = Output(Bool())
   })
@@ -90,7 +91,7 @@ class UartRx(clockFrequencyHz: Int, baudRate: Int) extends Module {
 class UartTx(clockFrequencyHz: Int, baudRate: Int) extends Module {
   private val cycles = UartTiming.cyclesPerBit(clockFrequencyHz, baudRate)
   val io = IO(new Bundle {
-    val in = Flipped(Decoupled(UInt(8.W)))
+    val in = Flipped(new StreamPort(UInt(8.W)))
     val tx = Output(Bool())
     val busy = Output(Bool())
     val done = Output(Bool())

@@ -3,7 +3,8 @@ package operators
 import chisel3._
 
 import operators.common.QuantizedMath._
-import stream.{TensorStream, TensorStreamIO}
+import interfaces.TensorStreamIO
+import stream.TensorStream
 
 /** Applies quantized tanh independently to every valid stream lane. */
 class Tanh(parallelism: Int, inputWidth: Int, outputWidth: Int, inputScale: Double, outputScale: Double,

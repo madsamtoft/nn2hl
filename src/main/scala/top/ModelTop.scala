@@ -2,10 +2,9 @@ package top
 
 import chisel3._
 import chisel3.stage.ChiselStage
-import chisel3.util._
 import generator._
 import model._
-import stream.TensorBeat
+import interfaces.TensorStreamIO
 import config.HardwareConfig._
 
 object ModelTop extends App {
@@ -41,20 +40,15 @@ class ModelTop(modelName: String, parallelism: Int) extends Module {
 
   // Tensors cross the top-level boundary as row-major groups of parallelism.
   // laneValid marks padding in the final group and last marks the tensor boundary.
-  val io = IO(new Bundle {
-    val in = Flipped(Decoupled(new TensorBeat(parallelism, activationBitWidth)))
-    val out = Decoupled(new TensorBeat(parallelism, activationBitWidth))
-  })
+  val io = IO(new TensorStreamIO(parallelism, activationBitWidth, activationBitWidth))
 
   // Construct model graph
-  private val input = StreamTensor(io.in.bits, inputShape, activationBitWidth, parallelism, io.in.valid, io.in.ready)
+  private val input = StreamTensor(io.in, inputShape, activationBitWidth, parallelism)
   val output = ModelBuilder.build(model, input, parallelism)
 
   // Model output
   require(output.shape == outputShape, s"Generated output shape ${output.shape} " + s"does not match model output shape $outputShape")
   require(output.bitWidth == activationBitWidth, s"Generated output width ${output.bitWidth} " + s"does not match top-level output width $activationBitWidth")
 
-  io.out.bits := output.data
-  io.out.valid := output.valid
-  output.ready := io.out.ready
+  io.out <> output.port
 }

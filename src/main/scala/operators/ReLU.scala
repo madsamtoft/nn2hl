@@ -1,7 +1,8 @@
 package operators
 
 import chisel3._
-import stream.{TensorStream, TensorStreamIO}
+import interfaces.TensorStreamIO
+import stream.TensorStream
 
 /** Applies ReLU independently to every valid stream lane. */
 class ReLU(parallelism: Int, dataWidth: Int) extends Module {

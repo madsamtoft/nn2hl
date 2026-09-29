@@ -2,7 +2,7 @@ package memory
 
 import chisel3._
 import chisel3.util._
-import stream.TensorBeat
+import interfaces.TensorMemoryIO
 
 class TensorMemory(numElements: Int, parallelism: Int, dataWidth: Int) extends Module {
   require(numElements > 0)
@@ -13,10 +13,7 @@ class TensorMemory(numElements: Int, parallelism: Int, dataWidth: Int) extends M
   private val offsetWidth = math.max(1, log2Ceil(parallelism))
   private val countWidth = math.max(1, log2Ceil(numElements + 1))
 
-  val io = IO(new Bundle {
-    val write = Flipped(Decoupled(new TensorBeat(parallelism, dataWidth)))
-    val read = Flipped(new TensorReadPort(parallelism, numElements, dataWidth))
-  })
+  val io = IO(new TensorMemoryIO(parallelism, numElements, dataWidth))
 
   /* Each RAM contains a complete copy of the tensor.
    *    Port A: Broadcast write from TensorTransfer.
@@ -65,7 +62,7 @@ class TensorMemory(numElements: Int, parallelism: Int, dataWidth: Int) extends M
   }
 
   io.read.ready := laneAvailable.asUInt.andR && !consumerReleased
-  val readFire = io.read.request && io.read.ready
+  val readFire = io.read.fire
 
   /* Scalar tensor addresses are converted here into:
    *    physical RAM word address

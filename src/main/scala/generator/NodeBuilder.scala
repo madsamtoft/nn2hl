@@ -1,40 +1,24 @@
 package generator
 
 import chisel3._
-import chisel3.util.DecoupledIO
-import memory.{TensorMemory, TensorReadPort}
+import interfaces.{TensorReadPort, TensorStreamPort}
+import memory.TensorMemory
 import model._
 import operators._
-import stream.TensorBeat
 import config.HardwareConfig._
 
 object NodeBuilder {
 
-  private def connectOperator(input: StreamTensor, opIn: DecoupledIO[TensorBeat], opOut: DecoupledIO[TensorBeat],
+  private def connectOperator(input: StreamTensor, opIn: TensorStreamPort, opOut: TensorStreamPort,
                               shape: Seq[Int], bitWidth: Int): StreamTensor = {
-    opIn.bits := input.data
-    opIn.valid := input.valid
-    input.ready := opIn.ready
-
-    val outputReady = Wire(Bool())
-    opOut.ready := outputReady
-
-    StreamTensor(opOut.bits, shape, bitWidth, input.lanes, opOut.valid, outputReady)
+    opIn <> input.port
+    StreamTensor(opOut, shape, bitWidth, input.lanes)
   }
 
-  private def connectMemoryOperator(input: MemoryTensor, opIn: TensorReadPort, opOut: DecoupledIO[TensorBeat],
+  private def connectMemoryOperator(input: MemoryTensor, opIn: TensorReadPort, opOut: TensorStreamPort,
                                     shape: Seq[Int], bitWidth: Int): StreamTensor = {
-    input.read.request := opIn.request
-    input.read.address := opIn.address
-    input.read.enable := opIn.enable
-    opIn.ready := input.read.ready
-    opIn.data := input.read.data
-    input.read.release := opIn.release
-
-    val outputReady = Wire(Bool())
-    opOut.ready := outputReady
-
-    StreamTensor(opOut.bits, shape, bitWidth, input.lanes, opOut.valid, outputReady)
+    input.read <> opIn
+    StreamTensor(opOut, shape, bitWidth, input.lanes)
   }
 
   def buildMemory(name: String, input: StreamTensor): MemoryTensor = {
@@ -47,9 +31,7 @@ object NodeBuilder {
     val memory = Module(new TensorMemory(elements.toInt, input.lanes, input.bitWidth))
 
     memory.suggestName(name.replaceAll("[^A-Za-z0-9_]", "_"))
-    memory.io.write.bits := input.data
-    memory.io.write.valid := input.valid
-    input.ready := memory.io.write.ready
+    memory.io.write <> input.port
 
     MemoryTensor(memory.io.read, input.shape, input.bitWidth, input.lanes)
   }

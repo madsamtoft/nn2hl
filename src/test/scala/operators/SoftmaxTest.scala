@@ -70,10 +70,10 @@ class SoftmaxTest extends AnyFlatSpec with ChiselScalatestTester {
   for (((numElements, parallelism, inputScale, outputScale, outputZeroPoint), index) <- configurations.zipWithIndex) {
     it should s"match reference for $numElements numElements, parallelism=$parallelism - test $index" in {
       test(new SoftmaxMemoryHarness(Seq(numElements), 0, parallelism, inputWidth, outputWidth, inputScale, outputScale,
-          outputZeroPoint, fractionalBits)).withAnnotations(Seq(
-          WriteVcdAnnotation,
-          VerilatorBackendAnnotation
-        )
+        outputZeroPoint, fractionalBits)).withAnnotations(Seq(
+        WriteVcdAnnotation,
+        VerilatorBackendAnnotation
+      )
       ) { dut =>
         dut.clock.setTimeout(0)
 

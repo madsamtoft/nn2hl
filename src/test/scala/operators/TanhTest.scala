@@ -68,13 +68,13 @@ class TanhTest extends AnyFlatSpec with ChiselScalatestTester {
     test(new Tanh(parallelism, activationBitWidth, activationBitWidth, inputScale, outputScale)
     ).withAnnotations(Seq(VerilatorBackendAnnotation)
     ) { dut =>
-        dut.io.in.valid.poke(false.B)
-        dut.io.out.ready.poke(false.B)
-        dut.clock.step()
+      dut.io.in.valid.poke(false.B)
+      dut.io.out.ready.poke(false.B)
+      dut.clock.step()
 
-        val values = (minValue to maxValue).map(BigInt(_))
-        val expected = values.map(reference(_, inputScale, outputScale, 0, 0))
-        transferTensor(dut.clock, dut.io.in, dut.io.out, values, expected, "Complete Tanh input range")
-      }
+      val values = (minValue to maxValue).map(BigInt(_))
+      val expected = values.map(reference(_, inputScale, outputScale, 0, 0))
+      transferTensor(dut.clock, dut.io.in, dut.io.out, values, expected, "Complete Tanh input range")
+    }
   }
 }

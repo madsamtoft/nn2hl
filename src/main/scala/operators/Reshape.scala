@@ -1,7 +1,7 @@
 package operators
 
 import chisel3._
-import stream.TensorStreamIO
+import interfaces.TensorStreamIO
 
 /** Changes only the logical tensor shape; row-major stream order is unchanged. */
 class Reshape(parallelism: Int, dataWidth: Int) extends Module {

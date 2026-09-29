@@ -3,9 +3,10 @@ package operators
 import chisel3._
 
 import operators.common.RequantizeLane
-import stream.{TensorStream, TensorStreamIO}
+import interfaces.TensorStreamIO
+import stream.TensorStream
 
-/** Combinational lane-wise requantization with Decoupled backpressure. */
+/** Combinational lane-wise requantization with stream backpressure. */
 class Requantize(parallelism: Int, inputWidth: Int, outputWidth: Int, scale: Double, outputZeroPoint: Int) extends Module {
   require(parallelism > 0)
   require(inputWidth > 0)
