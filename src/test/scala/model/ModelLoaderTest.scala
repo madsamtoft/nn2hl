@@ -112,14 +112,14 @@ class ModelLoaderTest extends AnyFlatSpec with Matchers {
             println(s"Dilation:      ${node.attributes.dilations.mkString("[", ", ", "]")}")
             println(s"Groups:        ${node.attributes.group}")
 
-          // ReLU
+            // ReLU
           case node: ReLUNode =>
             println(s"\n--- Node $index: ${node.nodeType} ---")
             println(s"Name:   ${node.name}")
             println(s"Input:  ${node.input}")
             println(s"Output: ${node.output}")
 
-          // Requantize
+            // Requantize
           case node: RequantizeNode =>
             println(s"\n--- Node $index: ${node.nodeType} ---")
             println(s"Name:          ${node.name}")
@@ -132,7 +132,7 @@ class ModelLoaderTest extends AnyFlatSpec with Matchers {
             println(s"Output zero pt:${node.output.zeroPoint}")
             println(s"Requant scale: ${node.requantization.scale}")
 
-          // Flatten
+            // Flatten
           case node: FlattenNode =>
             println(s"\n--- Node $index: ${node.nodeType} ---")
             println(s"Name:   ${node.name}")
@@ -140,7 +140,7 @@ class ModelLoaderTest extends AnyFlatSpec with Matchers {
             println(s"Output: ${node.output}")
             println(s"Axis:   ${node.attributes.axis}")
 
-          // Reshape
+            // Reshape
           case node: ReshapeNode =>
             println(s"\n--- Node $index: ${node.nodeType} ---")
             println(s"Name:           ${node.name}")
@@ -150,7 +150,7 @@ class ModelLoaderTest extends AnyFlatSpec with Matchers {
             println(s"Inferred Shape: ${node.outputShape.mkString("[", ", ", "]")}")
             println(s"Allow zero:     ${node.allowZero}")
 
-          // Linear
+            // Linear
           case node: LinearNode =>
             println(s"\n--- Node $index: ${node.nodeType} ---")
             println(s"Name:          ${node.name}")
@@ -186,7 +186,7 @@ class ModelLoaderTest extends AnyFlatSpec with Matchers {
             println(s"Beta:          ${node.attributes.beta}")
             println(s"TransB:        ${node.attributes.transB}")
 
-          // SoftMax
+            // SoftMax
           case node: SoftmaxNode =>
             println(s"\n--- Node $index: ${node.nodeType} ---")
             println(s"Name:          ${node.name}")
@@ -208,7 +208,7 @@ class ModelLoaderTest extends AnyFlatSpec with Matchers {
             println(s"Output shape:  ${node.outputShape.mkString("[", ", ", "]")}")
             println(s"Axis:          ${node.attributes.axis}")
 
-          // Tanh
+            // Tanh
           case node: TanhNode =>
             println(s"\n--- Node $index: ${node.nodeType} ---")
             println(s"Name:          ${node.name}")
@@ -228,6 +228,12 @@ class ModelLoaderTest extends AnyFlatSpec with Matchers {
             println(s"Output zero pt:${node.output.zeroPoint}")
 
             println(s"Output shape:  ${node.outputShape.mkString("[", ", ", "]")}")
+
+          // TODO: Not implemented node operators
+          case node =>
+            println(s"\n--- Node $index: ${node.nodeType} ---")
+            println(s"Name: ${node.name}")
+            println("Node operator not implemented")
         }
     }
 
