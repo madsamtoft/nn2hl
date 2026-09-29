@@ -10,10 +10,10 @@ FPGA_TOP ?= FPGATop
 FPGA_PROJECT ?= nn_$(QUANT_MODEL)
 
 # Generated Chisel sources stay in their original location.
-FPGA_RTL_DIR ?= generated/$(QUANT_MODEL)
+FPGA_RTL_DIR ?= generated/fpga/$(QUANT_MODEL)/p$(PARALLELISM)/
 FPGA_PARAMETER_DIR ?= artifacts/$(QUANT_MODEL)
 FPGA_WRAPPER_DIR ?= $(VIVADO_DIR)/rtl
-FPGA_XDC_DIR ?= $(VIVADO_DIR)/constraints/artix7_200t_mini.xdc
+FPGA_XDC_DIR ?= $(VIVADO_DIR)/constraints/
 FPGA_BUILD_ROOT ?= $(VIVADO_DIR)/build/$(QUANT_MODEL)/p$(PARALLELISM)/$(FPGA_PART)/$(FPGA_TOP)
 
 # Used only for the core's out-of-context synthesis. Board builds use their XDC.

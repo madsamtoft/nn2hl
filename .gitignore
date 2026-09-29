@@ -88,3 +88,8 @@ test_run_dir/
 /verification/vectors/
 *.ses
 generated/
+
+### Vivado ###
+.Xil
+/clockInfo.txt
+/tight_setup_hold_pins.txt

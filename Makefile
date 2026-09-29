@@ -39,7 +39,7 @@ reference-only:
 reference: train extract reference-only
 
 compile-model:
-	$(SBT) "runMain top.ModelTop $(QUANT_MODEL) $(PARALLELISM)"
+	$(SBT) "runMain top.FPGATop $(QUANT_MODEL) $(PARALLELISM)"
 
 # ============================================================================
 # Testing
