@@ -4,6 +4,7 @@ import chisel3._
 import chiseltest._
 import org.scalatest.flatspec.AnyFlatSpec
 
+import interfaces.TensorStreamPort
 import testutil.RandomTestUtils._
 import testutil.TestUtils._
 
@@ -47,6 +48,80 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
     shifted.max(minValue).min(maxValue)
   }
 
+  private def transferTensorPipelined(
+                                       clock: Clock,
+                                       in: TensorStreamPort,
+                                       out: TensorStreamPort,
+                                       values: Seq[BigInt],
+                                       expected: Seq[BigInt],
+                                       context: String
+                                     ): Unit = {
+    require(values.length == expected.length)
+
+    val parallelism = in.bits.data.length
+    val inputBeats = values.grouped(parallelism).toSeq
+    val expectedBeats = expected.grouped(parallelism).toSeq
+
+    var inputIndex = 0
+    var outputIndex = 0
+    var cycles = 0
+
+    out.ready.poke(true.B)
+
+    while (outputIndex < expectedBeats.length) {
+      if (inputIndex < inputBeats.length) {
+        val beat = inputBeats(inputIndex)
+
+        in.valid.poke(true.B)
+        in.bits.last.poke((inputIndex == inputBeats.length - 1).B)
+
+        for (lane <- 0 until parallelism) {
+          val active = lane < beat.length
+
+          in.bits.data(lane).poke((if (active) beat(lane) else BigInt(0)).S)
+          in.bits.laneValid(lane).poke(active.B)
+        }
+      } else {
+        in.valid.poke(false.B)
+      }
+
+      val inputFire = in.valid.peek().litToBoolean && in.ready.peek().litToBoolean
+      val outputFire = out.valid.peek().litToBoolean && out.ready.peek().litToBoolean
+
+      if (outputFire) {
+        val beat = expectedBeats(outputIndex)
+
+        for (lane <- 0 until parallelism) {
+          val active = lane < beat.length
+
+          out.bits.laneValid(lane).expect(active.B, s"$context, laneValid[$lane]")
+
+          if (active) {
+            out.bits.data(lane).expect(beat(lane).S, s"$context, lane=$lane")
+          }
+        }
+
+        out.bits.last.expect((outputIndex == expectedBeats.length - 1).B, s"$context, last")
+      }
+
+      clock.step()
+
+      if (inputFire) {
+        inputIndex += 1
+      }
+
+      if (outputFire) {
+        outputIndex += 1
+      }
+
+      cycles += 1
+      assert(cycles < inputBeats.length + expectedBeats.length + 100, s"Timeout: $context")
+    }
+
+    in.valid.poke(false.B)
+    out.ready.poke(false.B)
+  }
+
   for (((shape, inputWidth, outputWidth, scale, outputZeroPoint, parallelism), testIndex)
          <- configurations.zipWithIndex) {
     it should s"requantize shape ${shape.mkString("[", ", ", "]")} - test $testIndex" in {
@@ -70,12 +145,13 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
         for (value <- edgeValues) {
           val values = Seq.fill(shape.product)(value)
           val expected = values.map(reference(_, outputWidth, scale, outputZeroPoint))
-          transferTensor(dut.clock, dut.io.in, dut.io.out, values, expected, s"input=$value, scale=$scale")
+          transferTensorPipelined(dut.clock, dut.io.in, dut.io.out, values, expected, s"input=$value, scale=$scale")
         }
+
         for (_ <- 0 until repetitions) {
           val values = Seq.fill(shape.product)(randomSigned(inputWidth))
           val expected = values.map(reference(_, outputWidth, scale, outputZeroPoint))
-          transferTensor(dut.clock, dut.io.in, dut.io.out, values, expected, s"scale=$scale, outputZeroPoint=$outputZeroPoint")
+          transferTensorPipelined(dut.clock, dut.io.in, dut.io.out, values, expected, s"scale=$scale, outputZeroPoint=$outputZeroPoint")
         }
       }
     }
@@ -101,7 +177,8 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
 
       (minInput to maxInput).toSeq.grouped(parallelism).foreach { values =>
         val expected = values.map(reference(_, outputWidth, scale, outputZeroPoint))
-        transferTensor(dut.clock, dut.io.in, dut.io.out, values, expected, s"exhaustive scale=$scale")
+
+        transferTensorPipelined(dut.clock, dut.io.in, dut.io.out, values, expected, s"exhaustive scale=$scale")
       }
     }
   }

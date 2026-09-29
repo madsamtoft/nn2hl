@@ -132,27 +132,47 @@ object TestUtils {
 
   def transferTensor(clock: Clock, input: TensorStreamPort, output: TensorStreamPort,
                      values: Seq[BigInt], expected: Seq[BigInt], clue: String = ""): Unit = {
-    require(values.length == expected.length, s"Combinational transfer changes element count: ${values.length} != ${expected.length}")
+    require(values.length == expected.length, s"Streaming transfer changes element count: ${values.length} != ${expected.length}")
     require(input.bits.data.length == output.bits.data.length, "Input and output TensorTransfer lane counts differ")
 
     val beats = tensorTransferCount(values.length, input.bits.data.length)
+    val maxCycles = beats * 4L + 100L
+
+    var inputBeat = 0
+    var outputBeat = 0
+    var cycles = 0L
+
+    input.valid.poke(false.B)
+    output.ready.poke(true.B)
+
+    while (outputBeat < beats && cycles < maxCycles) {
+      if (inputBeat < beats) {
+        pokeTensorTransfer(input, values, inputBeat)
+        input.valid.poke(true.B)
+      } else {
+        input.valid.poke(false.B)
+      }
+
+      val inputFire = input.valid.peek().litToBoolean && input.ready.peek().litToBoolean
+      val outputFire = output.valid.peek().litToBoolean && output.ready.peek().litToBoolean
+
+      if (outputFire) {
+        expectTensorTransfer(output, expected, outputBeat, clue)
+      }
+
+      clock.step()
+      cycles += 1
+
+      if (inputFire) inputBeat += 1
+      if (outputFire) outputBeat += 1
+    }
+
+    if (outputBeat != beats) {
+      fail(s"$clue output produced $outputBeat of $beats beats within $maxCycles cycles")
+    }
+
     input.valid.poke(false.B)
     output.ready.poke(false.B)
-    for (beat <- 0 until beats) {
-      pokeTensorTransfer(input, values, beat)
-      input.valid.poke(true.B)
-      input.ready.expect(false.B)
-      output.valid.expect(true.B)
-      expectTensorTransfer(output, expected, beat, clue)
-      clock.step()
-      output.valid.expect(true.B)
-      expectTensorTransfer(output, expected, beat, clue)
-      output.ready.poke(true.B)
-      input.ready.expect(true.B)
-      clock.step()
-      input.valid.poke(false.B)
-      output.ready.poke(false.B)
-    }
   }
 
   def inputFormat(model: QuantizedModel): QuantizedFormat = {
@@ -165,6 +185,12 @@ object TestUtils {
     val info = tensorInfo(model, outputTensor)
     QuantizedFormat(info.bits, info.signed)
   }
+
+  def isStreamingNode(node: ModelNode): Boolean =
+    node match {
+      case _: ReLUNode | _: RequantizeNode | _: TanhNode | _: FlattenNode | _: ReshapeNode => true
+      case _ => false
+    }
 
   def nodeInputInfo (model: QuantizedModel, node: ModelNode): TensorInfo =
     tensorInfo(model, node.inputTensor)
@@ -227,6 +253,7 @@ object TestUtils {
         val numeratorWidth = 25 + probabilityWidth // Softmax's default 24 fractional bits
         val emitCycles = outputBatches * (numeratorWidth + 4L)
         maxCycles + expCycles + emitCycles
+      case _: RequantizeNode => 1L
         // Remaining operators are combinational
       case _ => 0L
     }

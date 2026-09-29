@@ -52,12 +52,12 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
             val expectedNodeCycles = expectedCycles(model, node, parallelism)
             val maxCycles = timeoutCycles(model, node, parallelism)
 
-            if (expectedNodeCycles == 0) {
+            if (isStreamingNode(node)) {
               transferTensor(dut.clock, dut.io.in, dut.io.out, input, expected, s"${node.name}: $inputPath -> $outputPath")
             } else {
               sendTensor(dut.clock, dut.io.in, input)
               val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles, s"${node.name}: $inputPath -> $outputPath")
-              info(s"${node.name} produced output in $cycles cycles " + s"(expected $expectedNodeCycles)")
+              info(s"${node.name} produced output in $cycles cycles (expected $expectedNodeCycles)")
               dut.io.out.valid.expect(false.B)
               dut.io.in.ready.expect(true.B)
             }
