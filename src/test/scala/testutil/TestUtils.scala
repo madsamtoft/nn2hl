@@ -276,7 +276,7 @@ object TestUtils {
     val work = model.nodes.map(node => expectedCycles(model, node, parallelism)).sum
     val boundaries = plan.stages.map { stage =>
       val prefixRead = if (stage.hasMemoryOperator) 0L else 3L * beats(stage.input.elements)
-      prefixRead + 2L * (stage.nodes.size + 1) + 3L * beats(stage.output.elements) + 2L
+      prefixRead + 2L * (stage.nodes.size + 1) + 3L * beats(stage.output.elements) + 3L
     }.sum
     work + boundaries + beats(plan.input.elements) + 3L * beats(plan.output.elements)
   }

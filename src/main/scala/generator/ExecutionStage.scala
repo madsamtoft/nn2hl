@@ -6,7 +6,7 @@ import memory.TensorReader
 import model.QuantizedModel
 import stream.StreamQueue
 
-/** One memory operator (or a sequential reader), followed by registered stream operators. */
+/** Exactly one operation: reads the complete source tensor and writes the other memory. */
 class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int) extends Module {
   val io = IO(new ExecutionStageIO(parallelism, plan.input.elements, plan.input.bitWidth, plan.output.bitWidth))
   private val active = RegInit(false.B)
@@ -51,13 +51,12 @@ class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int) e
       StreamTensor(reader.io.out, plan.input.shape, plan.input.bitWidth, parallelism)
     }
     when(active && core.port.fire && core.port.bits.last) { coreFinished := true.B }
-    var stream = registered(core)
-    val lightweight = if (plan.hasMemoryOperator) plan.nodes.tail else plan.nodes
-    lightweight.foreach { entry =>
-      stream = registered(NodeBuilder.buildStreamNode(entry.node, stream, parallelism))
-      require(stream.shape == entry.output.shape && stream.bitWidth == entry.output.bitWidth, s"${entry.node.name}: generated stream differs from execution plan")
+    val stream = if (plan.hasMemoryOperator) core else {
+      NodeBuilder.buildStreamNode(plan.nodes.head.node, registered(core), parallelism)
     }
-    stream
+    require(stream.shape == plan.output.shape && stream.bitWidth == plan.output.bitWidth,
+      s"${plan.nodes.head.node.name}: generated output differs from execution plan")
+    registered(stream)
   }
 
   io.out.bits := result.port.bits

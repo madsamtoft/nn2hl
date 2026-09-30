@@ -11,7 +11,7 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int) extends Module {
   require(parallelism > 0)
   val plan: ExecutionPlan = ExecutionPlan.build(model)
   val io = IO(new ModelExecutionIO(parallelism, plan.input.bitWidth, plan.output.bitWidth, plan.stages.size))
-  private val load :: launch :: execute :: drain :: Nil = Enum(4)
+  private val load :: launch :: execute :: commit :: drain :: Nil = Enum(5)
   private val state = RegInit(load)
   private val stageIndex = RegInit(0.U(math.max(1, log2Ceil(plan.stages.size max 1)).W))
   private val sourceIsB = RegInit(false.B)
@@ -23,13 +23,17 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int) extends Module {
   val memoryB = Module(new TensorMemory(plan.capacity, parallelism, plan.storageWidth))
   memoryA.io.length := lengthA
   memoryB.io.length := lengthB
+  private val sourceFull = Mux(sourceIsB, memoryB.io.full, memoryA.io.full)
+  private val destinationFull = Mux(sourceIsB, memoryA.io.full, memoryB.io.full)
+  private val destinationWritten = Mux(sourceIsB, memoryA.io.written, memoryB.io.written)
+  private val destinationLength = Mux(sourceIsB, lengthA, lengthB)
   private val source = Wire(new TensorReadPort(parallelism, plan.capacity, plan.storageWidth))
   private val destination = Wire(new TensorStreamPort(parallelism, plan.storageWidth))
   source.request := false.B
   source.address := 0.U.asTypeOf(source.address)
   source.enable := 0.U.asTypeOf(source.enable)
   source.release := false.B
-  source.ready := Mux(sourceIsB, memoryB.io.read.ready, memoryA.io.read.ready)
+  source.ready := Mux(sourceIsB, memoryB.io.read.ready, memoryA.io.read.ready) && sourceFull
   source.data := Mux(sourceIsB, memoryB.io.read.data, memoryA.io.read.data)
   source.dataValid := Mux(sourceIsB, memoryB.io.read.dataValid, memoryA.io.read.dataValid)
   destination.valid := false.B
@@ -39,7 +43,7 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int) extends Module {
   for ((memory, index) <- Seq(memoryA, memoryB).zipWithIndex) {
     val selected = sourceIsB === (index == 1).B
     memory.io.clear := false.B
-    memory.io.read.request := source.request && selected
+    memory.io.read.request := source.request && selected && sourceFull
     memory.io.read.address := source.address
     memory.io.read.enable := source.enable
     // Scheduler owns tensor lifetimes; operator release never recycles shared storage early.
@@ -96,12 +100,19 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int) extends Module {
   }
 
   when(state === launch) {
+    assert(sourceFull, "A stage may only start after its complete input tensor is stored")
     memoryA.io.clear := sourceIsB
     memoryB.io.clear := !sourceIsB
     state := execute
   }
   when(state === execute && stageDone) {
     assert(destination.fire && destination.bits.last, "Stage completion must commit the final destination beat")
+    state := commit
+  }
+  // Observe the RAM completion register after the final write edge before swapping.
+  // No stage runs or issues reads while the destination tensor is being committed.
+  when(state === commit && destinationFull) {
+    assert(destinationWritten === destinationLength, "Committed stage tensor must match its planned length")
     sourceIsB := !sourceIsB
     if (plan.stages.nonEmpty) {
       when(stageIndex === (plan.stages.size - 1).U) { state := drain }.otherwise {
