@@ -2,13 +2,10 @@ package operators
 
 import chisel3._
 import chiseltest._
-
 import org.scalatest.flatspec.AnyFlatSpec
 
 import java.nio.file.Files
-
 import topHelper.DataTypes._
-import helper.TestUtils._
 import helper.RandomTestUtils._
 
 class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
