@@ -3,7 +3,7 @@ package operators
 import chisel3._
 import chisel3.util._
 
-import interfaces.MemoryOperatorIO
+import interfaces.{TraversalOperatorIO, StreamChecks}
 import stream.TensorStream._
 import operators.common.QuantizedMath._
 import operators.common.DivideRoundEven
@@ -43,7 +43,7 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
   require(BigInt(outputZeroPoint) <= outputMaximum)
   require(probabilityLevels > 0)
 
-  val io = IO(new MemoryOperatorIO(parallelism, numElements, inputWidth, outputWidth))
+  val io = IO(new TraversalOperatorIO(parallelism, inputWidth, outputWidth))
 
   /*
    * SoftMax requires three passes:
@@ -53,7 +53,7 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
    *   emitRead -> emitCompute -> emitOutput
    *
    * emitCompute stores the result before emitOutput so downstream
-   * backpressure does not depend on TensorMemory holding its read data.
+   * backpressure does not depend on the input stream retaining consumed data.
    */
   private val maxRead :: maxProcess :: expRead :: expProcess :: emitRead :: emitCompute :: emitDivideWait :: emitOutput :: Nil = Enum(8)
 
@@ -69,46 +69,28 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
   val outputLaneValidReg = RegInit(VecInit(Seq.fill(parallelism)(false.B)))
   val outputLastReg = RegInit(false.B)
 
-  // Request memory only during one of the read states.
-  io.in.request := (state === maxRead) || (state === expRead) || (state === emitRead)
-
-  val readFire = io.in.fire
-
-  // Generate logical tensor addresses.
+  // Arithmetic group/output indices address only reduction state, never TensorMemory.
   val groupIndex = RegInit(0.U(counterWidth(numGroups).W))
   val axisIndex = RegInit(0.U(counterWidth(axisSize).W))
 
-  val outerIndex = groupIndex / innerSize.U
-  val innerIndex = groupIndex % innerSize.U
 
-  for (lane <- 0 until parallelism) {
-    val currentAxisIndex = axisIndex +& lane.U
-    val groupValid = currentAxisIndex < axisSize.U
-
-    val groupAddress =
-      ((outerIndex * axisSize.U + currentAxisIndex) * innerSize.U) +
-        innerIndex
-
-    val currentOutputIndex = outputIndex +& lane.U
-    val outputValid = currentOutputIndex < numElements.U
-
-    when(state === emitRead) {
-      io.in.address(lane) := Mux(outputValid, currentOutputIndex, 0.U)
-      io.in.enable(lane) := outputValid
-    }.otherwise {
-      io.in.address(lane) := Mux(groupValid, groupAddress, 0.U)
-      io.in.enable(lane) := groupValid
+  private val operands = Reg(chiselTypeOf(io.in.bits))
+  io.in.ready := (state === maxRead) || (state === expRead) || (state === emitRead)
+  private val readFire = io.in.fire
+  when(readFire) {
+    operands := io.in.bits
+    when(state === maxRead || state === expRead) {
+      assert(io.in.bits.first === (axisIndex === 0.U), "Reduction group starts out of order")
+      assert(io.in.bits.endGroup === finalBeat(axisIndex, parallelism, axisSize), "Reduction group ends out of order")
+      assert(!io.in.bits.last, "Only the final probability pass may complete the traversal")
     }
   }
 
-  // Keep TensorMemory until the final output transfer has actually been accepted.
-  io.in.release := state === emitOutput && io.out.fire && outputLastReg
 
   // Maximum
-  val finalAxisBeat = finalBeat(axisIndex, parallelism, axisSize)
+  val finalAxisBeat = operands.endGroup
   val beatMaximum = (0 until parallelism).map { lane =>
-    val address = laneAddress(axisIndex, lane, axisSize)
-    Mux(address.valid, io.in.data(lane).asSInt, inputMinimum.S(inputWidth.W))
+    Mux(operands.laneValid(lane), operands.data(lane).asSInt, inputMinimum.S(inputWidth.W))
   }.reduce { (left, right) =>
     Mux(left > right, left, right)
   }
@@ -117,13 +99,12 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
   val groupMaximum = maxima(groupIndex)
   val laneExponentials = Wire(Vec(parallelism, UInt(exponentialWidth.W)))
   for (lane <- 0 until parallelism) {
-    val address = laneAddress(axisIndex, lane, axisSize)
-    val inputValue = Mux(address.valid, io.in.data(lane).asSInt, groupMaximum)
+    val inputValue = Mux(operands.laneValid(lane), operands.data(lane).asSInt, groupMaximum)
 
     // Expanded subtraction is needed because an INT8 difference can range from 0 to 255.
     val difference = (groupMaximum -& inputValue).asUInt
     val tableIndex = difference(inputWidth - 1, 0)
-    laneExponentials(lane) := Mux(address.valid, exponentialTable(tableIndex), 0.U)
+    laneExponentials(lane) := Mux(operands.laneValid(lane), exponentialTable(tableIndex), 0.U)
   }
 
   val beatSum = laneExponentials.foldLeft(0.U(sumWidth.W)) {
@@ -131,7 +112,7 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
   }
 
   // Probability calculation
-  val finalOutputBeat = finalBeat(outputIndex, parallelism, numElements)
+  val finalOutputBeat = operands.last
 
   // Registered output
   io.out.valid := state === emitOutput
@@ -159,14 +140,14 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
     val normalizationSum = normalizationSums(group)
     val safeNormalizationSum = Mux(normalizationSum === 0.U, 1.U, normalizationSum)
 
-    val inputValue = Mux(address.valid, io.in.data(lane).asSInt, maximum)
+    val inputValue = Mux(operands.laneValid(lane), operands.data(lane).asSInt, maximum)
     val difference = (maximum -& inputValue).asUInt
     val tableIndex = difference(inputWidth - 1, 0)
-    val exponential = Mux(address.valid, exponentialTable(tableIndex), 0.U)
+    val exponential = Mux(operands.laneValid(lane), exponentialTable(tableIndex), 0.U)
 
     dividerNumerators(lane) := exponential * probabilityLevels.U(probabilityWidth.W)
     dividerDenominators(lane) := safeNormalizationSum
-    emitLaneValid(lane) := address.valid
+    emitLaneValid(lane) := operands.laneValid(lane)
 
     dividers(lane).io.numerator := dividerNumerators(lane)
     dividers(lane).io.denominator := dividerDenominators(lane)
@@ -184,7 +165,7 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
       }
     }
 
-    // Input data from maxRead is available now.
+    // Process the registered input beat.
     is(maxProcess) {
       val nextMaximum = Mux(beatMaximum > currentMaximum, beatMaximum, currentMaximum)
       when(finalAxisBeat) {
@@ -235,7 +216,7 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
       }
     }
 
-    // Third read of the input tensor.
+    // Consume the final row-major traversal pass.
     is(emitRead) {
       when(readFire) {
         state := emitCompute
@@ -280,4 +261,5 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
       }
     }
   }
+  StreamChecks.assertStable(io.out)
 }

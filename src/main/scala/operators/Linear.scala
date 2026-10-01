@@ -5,43 +5,33 @@ import chisel3.util._
 import chisel3.util.experimental.loadMemoryFromFileInline
 import firrtl.annotations.MemoryLoadFileType
 
-import interfaces.MemoryOperatorIO
-import stream.TensorStream.{counterWidth, finalBeat, laneAddress}
+import interfaces.{TraversalOperatorIO, StreamChecks}
+import stream.TensorStream.{counterWidth, laneAddress}
 import operators.common.MACArray
 import config.HardwareConfig._
-/** Sequential fully connected layer using an external TensorMemory.
- *
- * Each output lane computes one output feature. All lanes read the same input
- * feature while using independent weights.
- *
- * TensorMemory has a fixed one-cycle read latency.
- */
+/** Stream-fed arithmetic. Counters below index parameter memories only.
+  * Activation traversal and padding are supplied by PipelineControl.
+  */
 class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: String, biasFile: String) extends Module {
   require(inFeatures > 0)
   require(outFeatures > 0)
   require(parallelism > 0)
   require(activationBitWidth == weightBitWidth, "MAC currently requires equal activation and weight widths")
 
-  val io = IO(new MemoryOperatorIO(parallelism, inFeatures, activationBitWidth, accumulatorBitWidth))
+  val io = IO(new TraversalOperatorIO(parallelism, activationBitWidth, accumulatorBitWidth))
 
   val readOperands :: accumulate :: waitMacResult :: Nil = Enum(3)
   val state = RegInit(readOperands)
 
   val outputIndex = RegInit(0.U(counterWidth(outFeatures).W))
   val inFeature = RegInit(0.U(counterWidth(inFeatures).W))
-  val finalOutputBeat = finalBeat(outputIndex, parallelism, outFeatures)
-
-  val firstAcc = inFeature === 0.U
-
-  val lastAcc = inFeature === (inFeatures - 1).U
-
-  // Keep requesting the current input feature until TensorMemory says that it has already been written.
-  io.in.request := state === readOperands
-
-  val readFire = io.in.fire
-
-  // Release the input tensor after the final output beat has been consumed.
-  io.in.release := (state === waitMacResult) && io.out.fire && finalOutputBeat
+  private val operands = Reg(chiselTypeOf(io.in.bits))
+  io.in.ready := state === readOperands
+  private val readFire = io.in.fire
+  when(readFire) { operands := io.in.bits }
+  private val firstAcc = operands.first
+  private val lastAcc = operands.endGroup
+  private val finalOutputBeat = operands.last
 
   // Parameter memories.
   val weightMem = SyncReadMem(outFeatures * inFeatures, UInt(weightBitWidth.W))
@@ -56,22 +46,11 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
   val biasRead = Wire(Vec(parallelism, SInt(biasBitWidth.W)))
 
   val biasReg = RegInit(VecInit(Seq.fill(parallelism)(0.S(biasBitWidth.W))))
-  val laneValid = Wire(Vec(parallelism, Bool()))
-
-  // All output lanes use the same input feature, but each lane corresponds to a different output feature and therefore has a different weight.
   for (lane <- 0 until parallelism) {
-    val address = laneAddress(outputIndex, lane, outFeatures)
-    laneValid(lane) := address.valid
-
-    /* Every active lane requests the same scalar input feature.
-     * TensorMemory handles conversion from this logical element address to
-     * the physical RAM word and element offset.
-     */
-    io.in.address(lane) := inFeature
-    io.in.enable(lane) := address.valid
-    val weightAddress = address.safeIndex * inFeatures.U + inFeature
-    weightRead(lane) := weightMem.read(weightAddress, readFire && address.valid).asSInt
-    biasRead(lane) := biasMem.read(address.safeIndex, readFire && firstAcc && address.valid).asSInt
+    val output = laneAddress(outputIndex, lane, outFeatures)
+    val weightAddress = output.safeIndex * inFeatures.U + inFeature
+    weightRead(lane) := weightMem.read(weightAddress, readFire && io.in.bits.laneValid(lane)).asSInt
+    biasRead(lane) := biasMem.read(output.safeIndex, readFire && io.in.bits.first && io.in.bits.laneValid(lane)).asSInt
   }
 
   // Bias arrives one cycle after the first read request.
@@ -84,16 +63,16 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
   // MAC array
   val macArray = Module(new MACArray(parallelism, activationBitWidth, accumulatorBitWidth))
 
-  // TensorMemory, weightMem and biasMem all have one-cycle read latency.
+  // Accepted stream values are registered alongside the synchronous parameter reads.
   macArray.io.in.valid := state === accumulate
   macArray.io.out.ready := (state === waitMacResult) && io.out.ready
   macArray.io.in.bits.first := firstAcc
   macArray.io.in.bits.last := lastAcc
 
   for (lane <- 0 until parallelism) {
-    macArray.io.in.bits.laneValid(lane) := laneValid(lane)
-    macArray.io.in.bits.x(lane) := io.in.data(lane)
-    macArray.io.in.bits.y(lane) := Mux(laneValid(lane), weightRead(lane), 0.S)
+    macArray.io.in.bits.laneValid(lane) := operands.laneValid(lane)
+    macArray.io.in.bits.x(lane) := operands.data(lane)
+    macArray.io.in.bits.y(lane) := Mux(operands.laneValid(lane), weightRead(lane), 0.S)
     io.out.bits.data(lane) := macArray.io.out.bits.data(lane) + biasReg(lane).pad(accumulatorBitWidth)
     io.out.bits.laneValid(lane) := macArray.io.out.bits.laneValid(lane)
   }
@@ -103,7 +82,7 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
 
   // Controller
   switch(state) {
-    // Hold inFeature until the corresponding tensor element exists
+    // Accept the next traversal beat and launch its parameter reads.
     is(readOperands) {
       when(readFire) {
         state := accumulate
@@ -113,6 +92,8 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
     // Consume the input feature and corresponding weights
     is(accumulate) {
       when(macArray.io.in.fire) {
+        assert(firstAcc === (inFeature === 0.U), "Parameter sequence must start with its input group")
+        assert(lastAcc === (inFeature === (inFeatures - 1).U), "Parameter sequence must end with its input group")
         when(lastAcc) {
           inFeature := 0.U
           state := waitMacResult
@@ -138,4 +119,5 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
       }
     }
   }
+  StreamChecks.assertStable(io.out)
 }

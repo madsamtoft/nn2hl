@@ -5,7 +5,7 @@ import chiseltest._
 
 import org.scalatest.Assertions.fail
 
-import java.nio.file.{Path, Paths}
+import java.nio.file.{Files, Path, Paths}
 
 import model._
 import generator.ExecutionPlan
@@ -212,14 +212,19 @@ object TestUtils {
     }
   }
 
+  def vectorDirectory(modelName: String): Path = {
+    val generated = Paths.get("verification", "vectors", modelName)
+    if (Files.isDirectory(generated)) generated else Paths.get("reference", "vectors", modelName)
+  }
+
   def nodeVectorDirectory(modelName: String, node: ModelNode): Path = {
     val directoryName = node.name.replaceAll("[^A-Za-z0-9._-]+", "_").stripPrefix("_").stripSuffix("_")
-    Paths.get("verification", "vectors", modelName, "nodes", directoryName)
+    vectorDirectory(modelName).resolve("nodes").resolve(directoryName)
   }
 
   def expectedCycles(model: QuantizedModel, node: ModelNode, parallelism: Int): Long = {
     // Conservative watchdog estimate, not a cycle-exact expectation. Memory
-    // operators include one request-capture cycle per accepted read.
+    // operators include request capture, response buffering and operand registration per read.
     val inputInfo = nodeInputInfo(model, node)
     val outputInfo = nodeOutputInfo(model, node)
     node match {
@@ -231,29 +236,29 @@ object TestUtils {
         val kernelWidth = conv.attributes.kernelShape(1).toLong
         val macCycles = inChannels * kernelHeight * kernelWidth
         val outputBatches = (totalOutputs + parallelism - 1L) / parallelism
-        outputBatches * ((parallelism + 2L) * macCycles + 2L)
+        outputBatches * ((parallelism + 5L) * macCycles + 2L)
       case linear: LinearNode =>
         require(parallelism > 0, s"MAC count must be positive, got $parallelism")
         val inFeatures = linear.weight.shape(1).toLong
         val outFeatures = linear.weight.shape(0).toLong
         val outputBatches = (outFeatures + parallelism - 1L) / parallelism
-        outputBatches * (3L * inFeatures + 2L)
+        outputBatches * (6L * inFeatures + 4L)
       case maxPool: MaxPoolNode =>
         val totalOutputs = outputInfo.shape.product.toLong
         val kernelElements = maxPool.attributes.kernelShape.product.toLong
         val outputBatches = (totalOutputs + parallelism - 1L) / parallelism
-        outputBatches * ((parallelism + 2L) * kernelElements + 1L)
+        outputBatches * ((parallelism + 5L) * kernelElements + 1L)
       case softmax: SoftmaxNode =>
         val elements = inputInfo.shape.product.toLong
         val axisSize = inputInfo.shape(softmax.attributes.axis).toLong
         val numGroups = elements / axisSize
         val axisBatches = (axisSize + parallelism - 1L) / parallelism
         val outputBatches = (elements + parallelism - 1L) / parallelism
-        val maxCycles = numGroups * axisBatches * (parallelism + 2L)
-        val expCycles = numGroups * axisBatches * (parallelism + 2L)
+        val maxCycles = numGroups * axisBatches * (parallelism + 5L)
+        val expCycles = numGroups * axisBatches * (parallelism + 5L)
         val probabilityWidth = math.max(1, BigInt(math.round(1.0 / softmax.output.scale)).bitLength)
         val numeratorWidth = 25 + probabilityWidth // Softmax's default 24 fractional bits
-        val emitCycles = outputBatches * (numeratorWidth + 5L)
+        val emitCycles = outputBatches * (numeratorWidth + 8L)
         maxCycles + expCycles + emitCycles
       case _: RequantizeNode => 1L
         // Remaining operators are combinational
@@ -277,10 +282,10 @@ object TestUtils {
     def beats(elements: Int): Long = (elements.toLong + parallelism - 1) / parallelism
     val work = model.nodes.map(node => expectedCycles(model, node, parallelism)).sum
     val boundaries = plan.stages.map { stage =>
-      val prefixRead = if (stage.hasMemoryOperator) 0L else 4L * beats(stage.input.elements)
+      val prefixRead = if (stage.hasMemoryOperator) 0L else 5L * beats(stage.input.elements)
       prefixRead + 2L * (stage.nodes.size + 1) + 3L * beats(stage.output.elements) + 2L
     }.sum
-    work + boundaries + beats(plan.input.elements) + 4L * beats(plan.output.elements)
+    work + boundaries + beats(plan.input.elements) + 5L * beats(plan.output.elements)
   }
 
   def timeoutModelCycles(model: QuantizedModel, parallelism: Int): Long = {

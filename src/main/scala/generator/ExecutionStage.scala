@@ -2,11 +2,10 @@ package generator
 
 import chisel3._
 import interfaces._
-import memory.TensorReader
 import model.QuantizedModel
 import stream.StreamQueue
 
-/** One memory operator (or a sequential reader), followed by registered stream operators. */
+/** One traversal-fed operator (or a sequential stream), followed by registered stream operators. */
 class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int) extends Module {
   val io = IO(new ExecutionStageIO(parallelism, plan.input.elements, plan.input.bitWidth, plan.output.bitWidth))
   private val active = RegInit(false.B)
@@ -22,15 +21,11 @@ class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int) e
 
   // Existing operator FSMs remain independently usable. Inactive stages are reset.
   private val result = withReset(reset.asBool || !active) {
-    val memoryPort = Wire(Flipped(new TensorReadPort(parallelism, plan.input.elements, plan.input.bitWidth)))
-    memoryPort.ready := io.in.ready && active && !coreFinished
-    memoryPort.data := io.in.data
-    memoryPort.dataValid := io.in.dataValid && active
-    io.in.request := memoryPort.request && active && !coreFinished
-    io.in.address := memoryPort.address
-    io.in.enable := memoryPort.enable
-    io.in.release := memoryPort.release && active
-    val input = MemoryTensor(memoryPort, plan.input.shape, plan.input.bitWidth, parallelism)
+    val traversalPort = Wire(new TraversalStreamPort(parallelism, plan.input.bitWidth))
+    traversalPort.valid := io.in.valid && active && !coreFinished
+    traversalPort.bits := io.in.bits
+    io.in.ready := traversalPort.ready && active && !coreFinished
+    val input = TraversalTensor(traversalPort, plan.input.shape, plan.input.bitWidth, parallelism)
 
     def registered(input: StreamTensor): StreamTensor = {
       // Two entries, no flow/pipe bypass: both data and reverse-ready paths stop here.
@@ -44,11 +39,15 @@ class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int) e
     }
 
     val core = if (plan.hasMemoryOperator) {
-      NodeBuilder.buildMemoryNode(model, plan.nodes.head.node, input, parallelism)
+      NodeBuilder.buildTraversalNode(model, plan.nodes.head.node, input, parallelism)
     } else {
-      val reader = Module(new TensorReader(plan.input.elements, parallelism, plan.input.bitWidth))
-      reader.io.in <> memoryPort
-      StreamTensor(reader.io.out, plan.input.shape, plan.input.bitWidth, parallelism)
+      val port = Wire(new TensorStreamPort(parallelism, plan.input.bitWidth))
+      port.valid := traversalPort.valid
+      traversalPort.ready := port.ready
+      port.bits.data := traversalPort.bits.data
+      port.bits.laneValid := traversalPort.bits.laneValid
+      port.bits.last := traversalPort.bits.last
+      StreamTensor(port, plan.input.shape, plan.input.bitWidth, parallelism)
     }
     when(active && core.port.fire && core.port.bits.last) { coreFinished := true.B }
     var stream = registered(core)

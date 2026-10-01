@@ -91,15 +91,15 @@ class SoftmaxTest extends AnyFlatSpec with ChiselScalatestTester {
           /*
            * Softmax performs:
            *
-           * max pass:     3 cycles / conflict-free transfer (including request capture)
-           * exp pass:     3 cycles / conflict-free transfer (including request capture)
+           * max pass:     5 cycles / conflict-free transfer (including request and response registers)
+           * exp pass:     5 cycles / conflict-free transfer (including request and response registers)
            * emit pass:    read/compute/output overhead + numeratorWidth cycles for DivideRoundEven
            *
            * Add additional margin for memory availability and backpressure.
            */
           val probabilityWidth = math.max(1, BigInt(math.round(1.0 / outputScale)).bitLength)
           val numeratorWidth = fractionalBits + 1 + probabilityWidth
-          val maxCycles = transfers.toLong * (numeratorWidth + 11L) + 100L
+          val maxCycles = transfers.toLong * (numeratorWidth + 20L) + 100L
           val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles, s"Softmax with $numElements numElements and parallelism $parallelism")
           info(s"Softmax produced $transfers output transfers in $cycles cycles")
           dut.io.out.valid.expect(false.B)

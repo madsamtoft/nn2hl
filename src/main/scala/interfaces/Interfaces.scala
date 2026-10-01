@@ -94,7 +94,7 @@ class ExecutionControl extends Bundle {
 
 class ExecutionStageIO(parallelism: Int, elements: Int, inputWidth: Int, outputWidth: Int) extends Bundle {
   val control = new ExecutionControl
-  val in = new TensorReadPort(parallelism, elements, inputWidth)
+  val in = Flipped(new TraversalStreamPort(parallelism, inputWidth))
   val out = new TensorStreamPort(parallelism, outputWidth)
 }
 
@@ -113,7 +113,24 @@ class ModelExecutionIO(parallelism: Int, inputWidth: Int, outputWidth: Int, stag
   val status = Output(new ExecutionStatus(stages))
 }
 
-/** Conv, Linear, MaxPool and Softmax read memory and produce a stream. */
+/** Arithmetic input: laneValid identifies result lanes, including padding lanes.
+  * first/endGroup delimit a reduction group (window or dot product); last marks
+  * the final beat of the complete traversal, including all repeated passes.
+  * Partial beats may occur at every group boundary, unlike a TensorStreamPort.
+  */
+class TraversalBeat(parallelism: Int, dataWidth: Int) extends TensorBeat(parallelism, dataWidth) {
+  val first = Bool()
+  val endGroup = Bool()
+}
+
+class TraversalStreamPort(parallelism: Int, dataWidth: Int) extends StreamPort[TraversalBeat](new TraversalBeat(parallelism, dataWidth))
+
+class TraversalOperatorIO(parallelism: Int, inputWidth: Int, outputWidth: Int) extends Bundle {
+  val in = Flipped(new TraversalStreamPort(parallelism, inputWidth))
+  val out = new TensorStreamPort(parallelism, outputWidth)
+}
+
+/** Legacy raw-memory adapter IO, retained for independently usable TensorReader. */
 class MemoryOperatorIO(parallelism: Int, elements: Int, inputWidth: Int, outputWidth: Int) extends Bundle {
   val in = new TensorReadPort(parallelism, elements, inputWidth)
   val out = new TensorStreamPort(parallelism, outputWidth)

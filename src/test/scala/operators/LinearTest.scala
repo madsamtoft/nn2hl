@@ -67,7 +67,7 @@ class LinearTest extends AnyFlatSpec with ChiselScalatestTester {
           sendTensor(dut.clock, dut.io.in, values)
 
           val outputBeats = tensorTransferCount(outputs, parallelism)
-          val maxCycles = outputBeats.toLong * (2L * inputs + 4L) + 100L
+          val maxCycles = outputBeats.toLong * (6L * inputs + 6L) + 100L
           val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles, s"Linear with $inputs inputs, $outputs outputs and parallelism $parallelism")
           info(s"Linear produced $outputBeats output beats in $cycles cycles")
           dut.io.out.valid.expect(false.B)

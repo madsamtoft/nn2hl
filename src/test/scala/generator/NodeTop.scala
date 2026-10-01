@@ -2,7 +2,8 @@ package generator
 
 import chisel3._
 import model._
-import memory.{TensorMemory, TensorReadRequestRegister}
+import memory.TensorMemory
+import control.PipelineControl
 import interfaces.TensorStreamIO
 
 class NodeTop(model: QuantizedModel, node: ModelNode, inputShape: Seq[Int], inputWidth: Int,
@@ -15,9 +16,20 @@ class NodeTop(model: QuantizedModel, node: ModelNode, inputShape: Seq[Int], inpu
     memory.io.clear := false.B
     memory.io.length := inputShape.product.U
     memory.io.write <> io.in
-    val request = Module(new TensorReadRequestRegister(parallelism, inputShape.product, inputWidth))
-    memory.io.read <> request.io.out
-    NodeBuilder.buildMemoryNode(model, node, MemoryTensor(request.io.in, inputShape, inputWidth, parallelism), parallelism)
+    val pipeline = Module(new PipelineControl(Seq(NodeBuilder.accessPattern(node, TensorLayout(inputShape, inputWidth))), parallelism, inputShape.product, inputWidth))
+    val running = RegInit(false.B)
+    pipeline.io.start := !running && io.in.fire
+    pipeline.io.selection := 0.U
+    pipeline.io.sourceIsB := false.B
+    when(pipeline.io.start) { running := true.B }
+    memory.io.read <> pipeline.io.memory
+    val result = NodeBuilder.buildTraversalNode(model, node, TraversalTensor(pipeline.io.out, inputShape, inputWidth, parallelism), parallelism)
+    memory.io.read.release := result.port.fire && result.port.bits.last
+    when(result.port.fire && result.port.bits.last) {
+      assert(!pipeline.io.busy, "Node cannot release storage with a pending traversal")
+      running := false.B
+    }
+    result
   } else {
     NodeBuilder.buildStreamNode(node, input, parallelism)
   }

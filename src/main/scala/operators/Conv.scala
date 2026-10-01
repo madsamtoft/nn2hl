@@ -6,17 +6,12 @@ import chisel3.util.experimental.loadMemoryFromFileInline
 import firrtl.annotations.MemoryLoadFileType
 
 import operators.common.MACArray
-import interfaces.MemoryOperatorIO
-import stream.TensorStream.{counterWidth, finalBeat, laneAddress}
+import interfaces.{TraversalOperatorIO, StreamChecks}
+import stream.TensorStream.{counterWidth, laneAddress}
 import config.HardwareConfig._
-/** Sequential 2D cross-correlation using a configurable MAC array.
- *
- * Input activations are read from an external TensorMemory. Conv generates
- * logical tensor addresses for the current kernel position and waits until
- * the requested elements are available.
- *
- * TensorMemory has a fixed one-cycle read latency.
- */
+/** Stream-fed arithmetic. Counters below index parameter memories only.
+  * Activation traversal and padding are supplied by PipelineControl.
+  */
 class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSize: Int, stride: Int,
            padding: Int, parallelism: Int, weightFile: String, biasFile: String) extends Module {
   require(inChannels > 0 && outChannels > 0)
@@ -32,11 +27,10 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
   val outputHeight = (height + 2 * padding - kernelSize) / stride + 1
   val outputWidth = (width + 2 * padding - kernelSize) / stride + 1
 
-  private val totalInputs = inChannels * height * width
   private val outputPlaneSize = outputHeight * outputWidth
   private val totalOutputs = outChannels * outputPlaneSize
 
-  val io = IO(new MemoryOperatorIO(parallelism, totalInputs, activationBitWidth, accumulatorBitWidth))
+  val io = IO(new TraversalOperatorIO(parallelism, activationBitWidth, accumulatorBitWidth))
 
   val readOperands :: accumulate :: waitMacResult :: Nil = Enum(3)
   val state = RegInit(readOperands)
@@ -46,16 +40,13 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
   val kernelY = RegInit(0.U(counterWidth(kernelSize).W))
   val kernelX = RegInit(0.U(counterWidth(kernelSize).W))
 
-  val finalOutputBeat = finalBeat(outputIndex, parallelism, totalOutputs)
-  val firstAcc = (inChannel === 0.U) && (kernelY === 0.U) && (kernelX === 0.U)
-  val lastAcc = (inChannel === (inChannels - 1).U) &&
-    (kernelY === (kernelSize - 1).U) &&
-    (kernelX === (kernelSize - 1).U)
-
-  // Keep requesting the current kernel position until TensorMemory says that all enabled addresses have already been written.
-  io.in.request := state === readOperands
-  val readFire = io.in.fire
-  io.in.release := (state === waitMacResult) && io.out.fire && finalOutputBeat
+  private val operands = Reg(chiselTypeOf(io.in.bits))
+  io.in.ready := state === readOperands
+  private val readFire = io.in.fire
+  when(readFire) { operands := io.in.bits }
+  private val firstAcc = operands.first
+  private val lastAcc = operands.endGroup
+  private val finalOutputBeat = operands.last
 
   // Parameter memories.
   val weightMem = SyncReadMem(outChannels * inChannels * kernelSize * kernelSize, UInt(weightBitWidth.W))
@@ -67,41 +58,12 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
   val weightRead = Wire(Vec(parallelism, SInt(weightBitWidth.W)))
   val biasRead = Wire(Vec(parallelism, SInt(biasBitWidth.W)))
   val biasReg = RegInit(VecInit(Seq.fill(parallelism)(0.S(biasBitWidth.W))))
-  val laneValid = Wire(Vec(parallelism, Bool()))
-
-  /* Generate logical tensor addresses. TensorMemory itself handles:
-   *     logical address -> RAM word address
-   *     logical address -> element offset
-   *     RAM selection
-   *     availability checking
-   */
   for (lane <- 0 until parallelism) {
-    val address = laneAddress(outputIndex, lane, totalOutputs)
-    val outChannel = address.safeIndex / outputPlaneSize.U
-    val remainder = address.safeIndex % outputPlaneSize.U
-    val outY = remainder / outputWidth.U
-    val outX = remainder % outputWidth.U
-    val paddedY = outY * stride.U +& kernelY
-    val paddedX = outX * stride.U +& kernelX
-    val inside = address.valid &&
-      (paddedY >= padding.U) && (paddedY < (height + padding).U) &&
-      (paddedX >= padding.U) && (paddedX < (width + padding).U)
-    val inputY = paddedY - padding.U
-    val inputX = paddedX - padding.U
-    val safeY = Mux(inside, inputY, 0.U)
-    val safeX = Mux(inside, inputX, 0.U)
-    val inputAddress = (inChannel * height.U + safeY) * width.U + safeX
-    laneValid(lane) := address.valid
-
-    io.in.address(lane) := inputAddress
-
-    // Padding locations are disabled. TensorMemory returns zero for disabled lanes.
-    io.in.enable(lane) := address.valid && inside
-
-    // Parameter reads are performed only when TensorMemory accepts the corresponding activation request.
+    val output = laneAddress(outputIndex, lane, totalOutputs)
+    val outChannel = output.safeIndex / outputPlaneSize.U
     val weightAddress = ((outChannel * inChannels.U + inChannel) * kernelSize.U + kernelY) * kernelSize.U + kernelX
-    weightRead(lane) := weightMem.read(weightAddress, readFire && address.valid).asSInt
-    biasRead(lane) := biasMem.read(outChannel, readFire && firstAcc && address.valid).asSInt
+    weightRead(lane) := weightMem.read(weightAddress, readFire && io.in.bits.laneValid(lane)).asSInt
+    biasRead(lane) := biasMem.read(outChannel, readFire && io.in.bits.first && io.in.bits.laneValid(lane)).asSInt
   }
 
   when(state === accumulate && firstAcc) {
@@ -118,9 +80,9 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
   macArray.io.in.bits.last := lastAcc
 
   for (lane <- 0 until parallelism) {
-    macArray.io.in.bits.laneValid(lane) := laneValid(lane)
-    macArray.io.in.bits.x(lane) := io.in.data(lane)
-    macArray.io.in.bits.y(lane) := Mux(laneValid(lane), weightRead(lane), 0.S)
+    macArray.io.in.bits.laneValid(lane) := operands.laneValid(lane)
+    macArray.io.in.bits.x(lane) := operands.data(lane)
+    macArray.io.in.bits.y(lane) := Mux(operands.laneValid(lane), weightRead(lane), 0.S)
     io.out.bits.data(lane) := macArray.io.out.bits.data(lane) + biasReg(lane).pad(accumulatorBitWidth)
     io.out.bits.laneValid(lane) := macArray.io.out.bits.laneValid(lane)
   }
@@ -130,7 +92,7 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
 
   // Controller
   switch(state) {
-    // Hold the same addresses until TensorMemory has received all of the required elements.
+    // Accept the next traversal beat and launch its parameter reads.
     is(readOperands) {
       when(readFire) {
         state := accumulate
@@ -139,23 +101,21 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
 
     is(accumulate) {
       when(macArray.io.in.fire) {
-        when(kernelX === (kernelSize - 1).U) {
+        assert(firstAcc === (inChannel === 0.U && kernelY === 0.U && kernelX === 0.U), "Parameter sequence must start with its input group")
+        assert(lastAcc === (inChannel === (inChannels - 1).U && kernelY === (kernelSize - 1).U && kernelX === (kernelSize - 1).U), "Parameter sequence must end with its input group")
+        when(lastAcc) {
+          inChannel := 0.U
+          kernelY := 0.U
           kernelX := 0.U
-          when(kernelY === (kernelSize - 1).U) {
-            kernelY := 0.U
-            when(inChannel === (inChannels - 1).U) {
-              inChannel := 0.U
-              state := waitMacResult
-            }.otherwise {
-              inChannel := inChannel + 1.U
-              state := readOperands
-            }
-          }.otherwise {
-            kernelY := kernelY + 1.U
-            state := readOperands
-          }
+          state := waitMacResult
         }.otherwise {
-          kernelX := kernelX + 1.U
+          when(kernelX === (kernelSize - 1).U) {
+            kernelX := 0.U
+            when(kernelY === (kernelSize - 1).U) {
+              kernelY := 0.U
+              inChannel := inChannel + 1.U
+            }.otherwise { kernelY := kernelY + 1.U }
+          }.otherwise { kernelX := kernelX + 1.U }
           state := readOperands
         }
       }
@@ -182,4 +142,5 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
       }
     }
   }
+  StreamChecks.assertStable(io.out)
 }

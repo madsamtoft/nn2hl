@@ -1,8 +1,9 @@
 package generator
 
 import chisel3._
-import interfaces.{TensorReadPort, TensorStreamPort}
+import interfaces.{TraversalStreamPort, TensorStreamPort}
 import model._
+import control.{AccessPattern, Sequential, Window}
 import operators._
 import config.HardwareConfig._
 
@@ -14,9 +15,9 @@ object NodeBuilder {
     StreamTensor(opOut, shape, bitWidth, input.lanes)
   }
 
-  private def connectMemoryOperator(input: MemoryTensor, opIn: TensorReadPort, opOut: TensorStreamPort,
+  private def connectTraversalOperator(input: TraversalTensor, opIn: TraversalStreamPort, opOut: TensorStreamPort,
                                     shape: Seq[Int], bitWidth: Int): StreamTensor = {
-    input.read <> opIn
+    opIn <> input.port
     StreamTensor(opOut, shape, bitWidth, input.lanes)
   }
 
@@ -42,7 +43,16 @@ object NodeBuilder {
     }
   }
 
-  def buildMemoryNode(model: QuantizedModel, node: ModelNode, input: MemoryTensor, parallelism: Int): StreamTensor = {
+  /** Model semantics are translated once; PipelineControl knows only access patterns. */
+  def accessPattern(node: ModelNode, input: TensorLayout): AccessPattern = node match {
+    case n: ConvNode => Window(input.shape, n.weight.shape.head, n.attributes.kernelShape, n.attributes.strides, n.attributes.pads, n.attributes.dilations)
+    case n: LinearNode => Sequential(input.shape, broadcastOutputs = Some(n.weight.shape.head))
+    case n: MaxPoolNode => Window(input.shape, input.shape.head, n.attributes.kernelShape, n.attributes.strides, n.attributes.pads, reduceChannels = false, paddingValue = -(BigInt(1) << (input.bitWidth - 1)))
+    case n: SoftmaxNode => Sequential(input.shape, axis = Some(n.attributes.axis), passes = 3, finalFlatPass = true)
+    case _ => Sequential(input.shape)
+  }
+
+  def buildTraversalNode(model: QuantizedModel, node: ModelNode, input: TraversalTensor, parallelism: Int): StreamTensor = {
     require(input.lanes == parallelism)
     node match {
       case n: ConvNode => buildConv(model, n, input, parallelism)
@@ -65,7 +75,7 @@ object NodeBuilder {
     }
   }
 
-  private def buildConv(model: QuantizedModel, node: ConvNode, input: MemoryTensor, parallelism: Int): StreamTensor = {
+  private def buildConv(model: QuantizedModel, node: ConvNode, input: TraversalTensor, parallelism: Int): StreamTensor = {
     require(input.bitWidth == node.input.bits, s"Conv '${node.name}' expects ${node.input.bits}-bit input, got ${input.bitWidth}-bit")
     require(input.shape.length == 3, s"Conv expects input shape [C, H, W], got ${input.shape.mkString("[", ", ", "]")}")
     val inChannels = input.shape(0)
@@ -107,7 +117,7 @@ object NodeBuilder {
     val conv = Module(new Conv(inChannels, outChannels, inputHeight, inputWidth, kernelSize, stride, padding,
       parallelism, weightData, biasData))
 
-    connectMemoryOperator(input, conv.io.in, conv.io.out, outputShape, node.accumulator.bits)
+    connectTraversalOperator(input, conv.io.in, conv.io.out, outputShape, node.accumulator.bits)
   }
 
   private def buildFlatten(node: FlattenNode, input: StreamTensor, parallelism: Int): StreamTensor = {
@@ -118,7 +128,7 @@ object NodeBuilder {
     connectOperator(input, flatten.io.in, flatten.io.out, outputShape, input.bitWidth)
   }
 
-  private def buildLinear(model: QuantizedModel, node: LinearNode, input: MemoryTensor, parallelism: Int): StreamTensor = {
+  private def buildLinear(model: QuantizedModel, node: LinearNode, input: TraversalTensor, parallelism: Int): StreamTensor = {
     require(input.shape.length == 1, s"Linear expects input shape [features], got ${input.shape.mkString("[", ", ", "]")}")
     val inFeatures = input.shape.head
 
@@ -139,10 +149,10 @@ object NodeBuilder {
     val biasData = model.parameter(node.bias.name).file.toString
     val linear = Module(new Linear(inFeatures, outFeatures, parallelism, weightData, biasData))
 
-    connectMemoryOperator(input, linear.io.in, linear.io.out, Seq(outFeatures), node.accumulator.bits)
+    connectTraversalOperator(input, linear.io.in, linear.io.out, Seq(outFeatures), node.accumulator.bits)
   }
 
-  private def buildMaxPool(node: MaxPoolNode, input: MemoryTensor, parallelism: Int): StreamTensor = {
+  private def buildMaxPool(node: MaxPoolNode, input: TraversalTensor, parallelism: Int): StreamTensor = {
     require(input.bitWidth == node.input.bits,
       s"MaxPool '${node.name}' expects ${node.input.bits}-bit input, got ${input.bitWidth}-bit"
     )
@@ -156,7 +166,7 @@ object NodeBuilder {
       input.bitWidth
     ))
 
-    connectMemoryOperator(
+    connectTraversalOperator(
       input,
       maxPool.io.in,
       maxPool.io.out,
@@ -182,10 +192,10 @@ object NodeBuilder {
     connectOperator(input, reshape.io.in, reshape.io.out, node.outputShape, input.bitWidth)
   }
 
-  private def buildSoftMax(node: SoftmaxNode, input: MemoryTensor, parallelism: Int): StreamTensor = {
+  private def buildSoftMax(node: SoftmaxNode, input: TraversalTensor, parallelism: Int): StreamTensor = {
     val softmax = Module(new Softmax(input.shape, node.attributes.axis, parallelism, input.bitWidth,
       node.output.bits, node.input.scale, node.output.scale, node.output.zeroPoint))
-    connectMemoryOperator(input, softmax.io.in, softmax.io.out, input.shape, node.output.bits)
+    connectTraversalOperator(input, softmax.io.in, softmax.io.out, input.shape, node.output.bits)
   }
 
   private def buildTanh(node: TanhNode, input: StreamTensor, parallelism: Int): StreamTensor = {

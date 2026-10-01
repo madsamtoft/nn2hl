@@ -38,7 +38,7 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
     val inputRepresentation = inputFormat(model)
     val outputRepresentation = outputFormat(model)
 
-    val vectorDirectory = Paths.get("verification", "vectors", modelName)
+    val vectorDirectory = testutil.TestUtils.vectorDirectory(modelName)
 
     require(Files.exists(vectorDirectory), s"Reference vector directory not found: $vectorDirectory\n" + "Generate the vectors before running this test.")
 

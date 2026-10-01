@@ -17,6 +17,7 @@ case class StagePlan(index: Int, nodes: Vector[PlannedNode]) {
   require(nodes.nonEmpty)
   val input: TensorLayout = nodes.head.input
   val output: TensorLayout = nodes.last.output
+  val accessPattern: control.AccessPattern = NodeBuilder.accessPattern(nodes.head.node, input)
   val hasMemoryOperator: Boolean = NodeBuilder.requiresMemory(nodes.head.node)
   require(nodes.drop(1).forall(n => !NodeBuilder.requiresMemory(n.node)))
 }

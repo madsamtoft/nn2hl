@@ -173,4 +173,8 @@ class MaxPoolTest extends AnyFlatSpec with ChiselScalatestTester {
       input = input
     )
   }
+  it should "exclude padded zeros when all input values are negative" in {
+    runTest(Seq(1, 2, 2), Seq(2, 2), Seq(1, 1), Seq(1, 1, 1, 1), 4, 8, Seq(-9, -3, -7, -5))
+  }
+
 }
