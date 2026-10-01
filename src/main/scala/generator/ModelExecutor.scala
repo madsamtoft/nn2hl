@@ -3,7 +3,7 @@ package generator
 import chisel3._
 import chisel3.util._
 import interfaces._
-import memory.{TensorMemory, TensorReader}
+import memory.{TensorMemory, TensorReader, TensorReadRequestRegister}
 import model.QuantizedModel
 
 /** Sequential stage scheduler sharing exactly two banked activation tensor memories. */
@@ -24,14 +24,20 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int) extends Module {
   memoryA.io.length := lengthA
   memoryB.io.length := lengthB
   private val source = Wire(new TensorReadPort(parallelism, plan.capacity, plan.storageWidth))
+  // One request register shared by all stages and the final reader. It sits
+  // AFTER consumer selection and BEFORE either memory's bank arbitration.
+  // Capture is not acceptance: source.fire and the memory's read.fire coincide.
+  private val readRequest = Module(new TensorReadRequestRegister(parallelism, plan.capacity, plan.storageWidth))
+  readRequest.io.in <> source
+  private val memorySource = readRequest.io.out
   private val destination = Wire(new TensorStreamPort(parallelism, plan.storageWidth))
   source.request := false.B
   source.address := 0.U.asTypeOf(source.address)
   source.enable := 0.U.asTypeOf(source.enable)
   source.release := false.B
-  source.ready := Mux(sourceIsB, memoryB.io.read.ready, memoryA.io.read.ready)
-  source.data := Mux(sourceIsB, memoryB.io.read.data, memoryA.io.read.data)
-  source.dataValid := Mux(sourceIsB, memoryB.io.read.dataValid, memoryA.io.read.dataValid)
+  memorySource.ready := Mux(sourceIsB, memoryB.io.read.ready, memoryA.io.read.ready)
+  memorySource.data := Mux(sourceIsB, memoryB.io.read.data, memoryA.io.read.data)
+  memorySource.dataValid := Mux(sourceIsB, memoryB.io.read.dataValid, memoryA.io.read.dataValid)
   destination.valid := false.B
   destination.bits := 0.U.asTypeOf(destination.bits)
   destination.ready := Mux(sourceIsB, memoryA.io.write.ready, memoryB.io.write.ready)
@@ -39,9 +45,9 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int) extends Module {
   for ((memory, index) <- Seq(memoryA, memoryB).zipWithIndex) {
     val selected = sourceIsB === (index == 1).B
     memory.io.clear := false.B
-    memory.io.read.request := source.request && selected
-    memory.io.read.address := source.address
-    memory.io.read.enable := source.enable
+    memory.io.read.request := memorySource.request && selected
+    memory.io.read.address := memorySource.address
+    memory.io.read.enable := memorySource.enable
     // Scheduler owns tensor lifetimes; operator release never recycles shared storage early.
     memory.io.read.release := false.B
     memory.io.write.valid := destination.valid && !selected
@@ -76,6 +82,8 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int) extends Module {
     (stage, running)
   }
   if (stages.nonEmpty) {
+    assert(PopCount(VecInit(stages.map { case (stage, _) => stage.io.control.busy })) <= 1.U,
+      "Only one execution stage may be active")
     // One-hot selection avoids a priority mux chain through every generated stage.
     source.request := Mux1H(stages.map { case (stage, selected) => selected -> stage.io.in.request })
     source.address := Mux1H(stages.map { case (stage, selected) =>
@@ -96,12 +104,14 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int) extends Module {
   }
 
   when(state === launch) {
+    assert(!readRequest.io.busy, "Cannot launch a stage with an outstanding tensor read")
     memoryA.io.clear := sourceIsB
     memoryB.io.clear := !sourceIsB
     state := execute
   }
   when(state === execute && stageDone) {
     assert(destination.fire && destination.bits.last, "Stage completion must commit the final destination beat")
+    assert(!readRequest.io.busy && !source.request, "Cannot switch tensor ownership before reads complete")
     sourceIsB := !sourceIsB
     if (plan.stages.nonEmpty) {
       when(stageIndex === (plan.stages.size - 1).U) { state := drain }.otherwise {
@@ -127,6 +137,7 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int) extends Module {
   }
   private val finished = io.out.fire && io.out.bits.last
   when(finished) {
+    assert(!readRequest.io.busy && !source.request, "Cannot clear tensor memories before reads complete")
     memoryA.io.clear := true.B
     memoryB.io.clear := true.B
     lengthA := plan.input.elements.U

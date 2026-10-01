@@ -218,6 +218,8 @@ object TestUtils {
   }
 
   def expectedCycles(model: QuantizedModel, node: ModelNode, parallelism: Int): Long = {
+    // Conservative watchdog estimate, not a cycle-exact expectation. Memory
+    // operators include one request-capture cycle per accepted read.
     val inputInfo = nodeInputInfo(model, node)
     val outputInfo = nodeOutputInfo(model, node)
     node match {
@@ -229,29 +231,29 @@ object TestUtils {
         val kernelWidth = conv.attributes.kernelShape(1).toLong
         val macCycles = inChannels * kernelHeight * kernelWidth
         val outputBatches = (totalOutputs + parallelism - 1L) / parallelism
-        outputBatches * ((parallelism + 1L) * macCycles + 2L)
+        outputBatches * ((parallelism + 2L) * macCycles + 2L)
       case linear: LinearNode =>
         require(parallelism > 0, s"MAC count must be positive, got $parallelism")
         val inFeatures = linear.weight.shape(1).toLong
         val outFeatures = linear.weight.shape(0).toLong
         val outputBatches = (outFeatures + parallelism - 1L) / parallelism
-        outputBatches * (2L * inFeatures + 2L)
+        outputBatches * (3L * inFeatures + 2L)
       case maxPool: MaxPoolNode =>
         val totalOutputs = outputInfo.shape.product.toLong
         val kernelElements = maxPool.attributes.kernelShape.product.toLong
         val outputBatches = (totalOutputs + parallelism - 1L) / parallelism
-        outputBatches * ((parallelism + 1L) * kernelElements + 1L)
+        outputBatches * ((parallelism + 2L) * kernelElements + 1L)
       case softmax: SoftmaxNode =>
         val elements = inputInfo.shape.product.toLong
         val axisSize = inputInfo.shape(softmax.attributes.axis).toLong
         val numGroups = elements / axisSize
         val axisBatches = (axisSize + parallelism - 1L) / parallelism
         val outputBatches = (elements + parallelism - 1L) / parallelism
-        val maxCycles = numGroups * axisBatches * (parallelism + 1L)
-        val expCycles = numGroups * axisBatches * (parallelism + 1L)
+        val maxCycles = numGroups * axisBatches * (parallelism + 2L)
+        val expCycles = numGroups * axisBatches * (parallelism + 2L)
         val probabilityWidth = math.max(1, BigInt(math.round(1.0 / softmax.output.scale)).bitLength)
         val numeratorWidth = 25 + probabilityWidth // Softmax's default 24 fractional bits
-        val emitCycles = outputBatches * (numeratorWidth + 4L)
+        val emitCycles = outputBatches * (numeratorWidth + 5L)
         maxCycles + expCycles + emitCycles
       case _: RequantizeNode => 1L
         // Remaining operators are combinational
@@ -275,10 +277,10 @@ object TestUtils {
     def beats(elements: Int): Long = (elements.toLong + parallelism - 1) / parallelism
     val work = model.nodes.map(node => expectedCycles(model, node, parallelism)).sum
     val boundaries = plan.stages.map { stage =>
-      val prefixRead = if (stage.hasMemoryOperator) 0L else 3L * beats(stage.input.elements)
+      val prefixRead = if (stage.hasMemoryOperator) 0L else 4L * beats(stage.input.elements)
       prefixRead + 2L * (stage.nodes.size + 1) + 3L * beats(stage.output.elements) + 2L
     }.sum
-    work + boundaries + beats(plan.input.elements) + 3L * beats(plan.output.elements)
+    work + boundaries + beats(plan.input.elements) + 4L * beats(plan.output.elements)
   }
 
   def timeoutModelCycles(model: QuantizedModel, parallelism: Int): Long = {

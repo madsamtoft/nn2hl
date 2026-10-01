@@ -2,7 +2,7 @@ package generator
 
 import chisel3._
 import model._
-import memory.TensorMemory
+import memory.{TensorMemory, TensorReadRequestRegister}
 import interfaces.TensorStreamIO
 
 class NodeTop(model: QuantizedModel, node: ModelNode, inputShape: Seq[Int], inputWidth: Int,
@@ -15,7 +15,9 @@ class NodeTop(model: QuantizedModel, node: ModelNode, inputShape: Seq[Int], inpu
     memory.io.clear := false.B
     memory.io.length := inputShape.product.U
     memory.io.write <> io.in
-    NodeBuilder.buildMemoryNode(model, node, MemoryTensor(memory.io.read, inputShape, inputWidth, parallelism), parallelism)
+    val request = Module(new TensorReadRequestRegister(parallelism, inputShape.product, inputWidth))
+    memory.io.read <> request.io.out
+    NodeBuilder.buildMemoryNode(model, node, MemoryTensor(request.io.in, inputShape, inputWidth, parallelism), parallelism)
   } else {
     NodeBuilder.buildStreamNode(node, input, parallelism)
   }

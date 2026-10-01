@@ -95,6 +95,7 @@ class TensorMemoryTest extends AnyFlatSpec with ChiselScalatestTester {
 
       def expectRead(expected: Seq[Int]): Unit = {
         require(expected.length == parallelism)
+        dut.io.read.dataValid.expect(true.B)
 
         for (lane <- 0 until parallelism) {
           dut.io.read.data(lane).expect(expected(lane).S)

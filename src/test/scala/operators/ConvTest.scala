@@ -115,7 +115,7 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
           val totalOutputs = expectedOutput.length
           val outputBeats = (totalOutputs + parallelism - 1) / parallelism
           val macCycles = channels.toLong * kernel.toLong * kernel.toLong
-          val maxCycles = outputBeats.toLong * ((parallelism + 1L) * macCycles + 4L) + 100L
+          val maxCycles = outputBeats.toLong * ((parallelism + 2L) * macCycles + 4L) + 100L
           var cycles = 0L
 
           def expectOutputBeat(beat: Int): Unit = {
