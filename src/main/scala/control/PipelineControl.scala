@@ -32,10 +32,17 @@ class PipelineControl(patterns: Seq[AccessPattern], parallelism: Int, capacity: 
   io.memory <> readRequest.io.out
   private val traversals = patterns.zipWithIndex.map { case (pattern, index) =>
     val traversal = Module(new TensorTraversal(pattern, parallelism, capacity, dataWidth))
+    // Stable source-level names distinguish per-stage engines from access-pattern kinds.
+    val kind = pattern match { case _: Sequential => "sequential"; case _: Window => "window" }
+    traversal.suggestName(s"traversal_${index}_$kind")
     traversal.io.start := io.start && io.selection === index.U
-    traversal.io.advance := io.out.fire && selection === index.U
+    traversal.io.advance := readRequest.io.in.fire && selection === index.U
     traversal
   }
+  // Memory acceptance advances coordinates. Retain exactly the metadata needed
+  // to interpret that request's one-cycle response, independently of the next coordinates.
+  private val responseEnable = Reg(Vec(parallelism, Bool()))
+  private val responsePadding = Reg(SInt(dataWidth.W))
   private val descriptor = Mux1H(traversals.zipWithIndex.map { case (traversal, index) => (selection === index.U) -> traversal.io.request })
   readRequest.io.in.request := state === request
   readRequest.io.in.address := descriptor.address
@@ -55,15 +62,19 @@ class PipelineControl(patterns: Seq[AccessPattern], parallelism: Int, capacity: 
     sourceIsB := io.sourceIsB
     state := request
   }
-  when(state === request && readRequest.io.in.fire) { state := response }
-  when(state === response) {
-    assert(readRequest.io.in.dataValid, "Traversal requires the one-cycle TensorMemory response")
+  when(state === request && readRequest.io.in.fire) {
+    responseEnable := descriptor.enable
+    responsePadding := descriptor.paddingValue
     saved.laneValid := descriptor.laneValid
     saved.first := descriptor.first
     saved.endGroup := descriptor.endGroup
     saved.last := descriptor.last
+    state := response
+  }
+  when(state === response) {
+    assert(readRequest.io.in.dataValid, "Traversal requires the one-cycle TensorMemory response")
     for (lane <- 0 until parallelism) {
-      saved.data(lane) := Mux(descriptor.laneValid(lane), Mux(descriptor.enable(lane), readRequest.io.in.data(lane), descriptor.paddingValue), 0.S)
+      saved.data(lane) := Mux(saved.laneValid(lane), Mux(responseEnable(lane), readRequest.io.in.data(lane), responsePadding), 0.S)
     }
     state := emit
   }

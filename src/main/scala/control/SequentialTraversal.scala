@@ -1,0 +1,128 @@
+package control
+
+import chisel3._
+import stream.TensorStream.counterWidth
+import control.TraversalMath.{addConstant, beats}
+
+/** Registered activation addresses; runtime updates use only constant additions. */
+class SequentialTraversal(p: Sequential, parallelism: Int, capacity: Int, dataWidth: Int) extends Module {
+  require(parallelism > 0 && capacity >= p.elements && dataWidth > 0)
+  val io = IO(new TraversalIO(parallelism, capacity, dataWidth))
+  private val addressWidth = counterWidth(capacity)
+  io.request := 0.U.asTypeOf(io.request)
+
+  p.broadcastOutputs match {
+    case Some(outputs) =>
+      // All active result lanes share one activation feature address.
+      val addressReg = RegInit(0.U(addressWidth.W))
+      val outputBeats = beats(outputs, parallelism)
+      val outputBeatReg = RegInit(0.U(counterWidth(outputBeats).W))
+      val laneValidReg = RegInit(VecInit((0 until parallelism).map(l => (l < outputs).B)))
+      val end = addressReg === (p.elements - 1).U
+      val lastOutput = outputBeatReg === (outputBeats - 1).U
+      io.request.first := addressReg === 0.U
+      io.request.endGroup := end
+      io.request.last := end && lastOutput
+      for (lane <- 0 until parallelism) {
+        io.request.address(lane) := Mux(laneValidReg(lane), addressReg, 0.U)
+        io.request.enable(lane) := laneValidReg(lane)
+        io.request.laneValid(lane) := laneValidReg(lane)
+      }
+      when(io.advance) {
+        when(end) {
+          addressReg := 0.U
+          outputBeatReg := Mux(lastOutput, 0.U, addConstant(outputBeatReg, 1))
+          for (lane <- 0 until parallelism) {
+            val finalLane = lane < outputs - (outputBeats - 1) * parallelism
+            val nextValid = if (outputBeats == 1) (lane < outputs).B else (lastOutput || outputBeatReg =/= (outputBeats - 2).U || finalLane.B)
+            laneValidReg(lane) := nextValid
+          }
+        }.otherwise { addressReg := addConstant(addressReg, 1) }
+      }
+      when(io.start) {
+        addressReg := 0.U
+        outputBeatReg := 0.U
+        for (lane <- 0 until parallelism) { laneValidReg(lane) := (lane < outputs).B }
+      }
+
+    case None =>
+      val axisBeats = beats(p.axisSize, parallelism)
+      val flatBeats = beats(p.elements, parallelism)
+      val outerSize = p.elements / (p.axisSize * p.innerSize)
+      val beatReg = RegInit(0.U(counterWidth(if (p.finalFlatPass) flatBeats else axisBeats).W))
+      val innerReg = RegInit(0.U(counterWidth(p.innerSize).W))
+      val outerReg = RegInit(0.U(counterWidth(outerSize).W))
+      val passReg = RegInit(0.U(counterWidth(p.passes).W))
+      val flatReg = RegInit(false.B)
+      val groupBaseReg = RegInit(0.U(addressWidth.W))
+      // Invalid lanes use a safe reset value and are always masked at the port.
+      val addressReg = RegInit(VecInit((0 until parallelism).map(l => (if (l < p.axisSize) l * p.innerSize else 0).U(addressWidth.W))))
+      val laneValidReg = RegInit(VecInit((0 until parallelism).map(l => (l < p.axisSize).B)))
+      val end = Mux(flatReg, beatReg === (flatBeats - 1).U, beatReg === (axisBeats - 1).U)
+      val innerLast = innerReg === (p.innerSize - 1).U
+      val lastGroup = flatReg || (innerLast && outerReg === (outerSize - 1).U)
+      val lastPass = passReg === (p.passes - 1).U
+      // Move from (..., last-inner) to (next-outer, 0), skipping the axis span.
+      val outerCorrection = BigInt(p.axisSize - 1) * p.innerSize + 1
+      io.request.first := beatReg === 0.U
+      io.request.endGroup := end
+      io.request.last := end && lastGroup && lastPass
+      for (lane <- 0 until parallelism) {
+        io.request.address(lane) := Mux(laneValidReg(lane), addressReg(lane), 0.U)
+        io.request.enable(lane) := laneValidReg(lane)
+        io.request.laneValid(lane) := laneValidReg(lane)
+      }
+
+      // Mask for the *next* beat, without forming a live element index.
+      def nextLaneValid(elements: Int, count: Int, lane: Int): Bool = {
+        if (count == 1) (lane < elements).B
+        else if (lane < elements - (count - 1) * parallelism) true.B
+        else beatReg =/= (count - 2).U
+      }
+
+      when(io.advance) {
+        when(end) {
+          beatReg := 0.U
+          when(lastGroup) {
+            innerReg := 0.U
+            outerReg := 0.U
+            groupBaseReg := 0.U
+            passReg := Mux(lastPass, 0.U, addConstant(passReg, 1))
+            val enterFlat = if (p.finalFlatPass) !lastPass && passReg === (p.passes - 2).U else false.B
+            flatReg := enterFlat
+            for (lane <- 0 until parallelism) {
+              addressReg(lane) := Mux(enterFlat, (if (lane < p.elements) lane else 0).U, (if (lane < p.axisSize) lane * p.innerSize else 0).U)
+              laneValidReg(lane) := Mux(enterFlat, (lane < p.elements).B, (lane < p.axisSize).B)
+            }
+          }.otherwise {
+            innerReg := Mux(innerLast, 0.U, addConstant(innerReg, 1))
+            when(innerLast) { outerReg := addConstant(outerReg, 1) }
+            groupBaseReg := Mux(innerLast, addConstant(groupBaseReg, outerCorrection), addConstant(groupBaseReg, 1))
+            for (lane <- 0 until parallelism) {
+              // Fold the lane offset into each constant: no base-update-plus-offset chain.
+              addressReg(lane) := Mux(innerLast, addConstant(groupBaseReg, outerCorrection + BigInt(lane) * p.innerSize), addConstant(groupBaseReg, 1 + BigInt(lane) * p.innerSize))
+              laneValidReg(lane) := (lane < p.axisSize).B
+            }
+          }
+        }.otherwise {
+          beatReg := addConstant(beatReg, 1)
+          for (lane <- 0 until parallelism) {
+            addressReg(lane) := Mux(flatReg, addConstant(addressReg(lane), parallelism), addConstant(addressReg(lane), BigInt(parallelism) * p.innerSize))
+            laneValidReg(lane) := Mux(flatReg, nextLaneValid(p.elements, flatBeats, lane), nextLaneValid(p.axisSize, axisBeats, lane))
+          }
+        }
+      }
+      when(io.start) {
+        beatReg := 0.U
+        innerReg := 0.U
+        outerReg := 0.U
+        passReg := 0.U
+        flatReg := false.B
+        groupBaseReg := 0.U
+        for (lane <- 0 until parallelism) {
+          addressReg(lane) := (if (lane < p.axisSize) lane * p.innerSize else 0).U
+          laneValidReg(lane) := (lane < p.axisSize).B
+        }
+      }
+  }
+}
