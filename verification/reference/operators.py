@@ -174,7 +174,7 @@ def softmax_reference(values, node, parameters, config):
         np.int8 if output_bits == 8 else np.int64
     )
 
-def tanh_node_reference(values, node, parameters):
+def tanh_node_reference(values, node, parameters, config):
     source = node["source"]
     return tanh_reference(values, source["input"], source["output"])
 
