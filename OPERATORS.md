@@ -4,6 +4,14 @@
 - Linear
 - ReLu
 
+### MNIST
+- Conv
+- Flatten
+- Linear
+- MaxPool
+- Relu
+- Softmax
+
 ### MLP
 - Flatten
 - Linear

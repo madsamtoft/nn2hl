@@ -8,8 +8,11 @@ import interfaces.TensorMemoryIO
   * One distinct address per bank can be read each cycle; equal addresses broadcast.
   * Conflicts are collected while request is held. The complete response still
   * appears exactly one cycle after request && ready, preserving operator timing.
+  * readAfterFull is an elaboration-time policy for whole-tensor execution. It
+  * removes per-lane write-frontier comparisons; standalone streaming users keep
+  * progressive reads with the default policy.
   */
-class TensorMemory(capacity: Int, parallelism: Int, dataWidth: Int) extends Module {
+class TensorMemory(capacity: Int, parallelism: Int, dataWidth: Int, readAfterFull: Boolean = false) extends Module {
   require(capacity > 0 && capacity < Int.MaxValue && parallelism > 0 && dataWidth > 0)
   private val depth = ((capacity.toLong + parallelism - 1) / parallelism).toInt
   private val rowWidth = math.max(1, log2Ceil(depth))
@@ -36,7 +39,7 @@ class TensorMemory(capacity: Int, parallelism: Int, dataWidth: Int) extends Modu
   }
 
   private val served = RegInit(0.U(parallelism.W))
-  private val available = (0 until parallelism).map(lane => !io.read.enable(lane) || io.read.address(lane) < written).reduce(_ && _)
+  private val available = if (readAfterFull) complete else (0 until parallelism).map(lane => !io.read.enable(lane) || io.read.address(lane) < written).reduce(_ && _)
   private val canIssue = io.read.request && available && !released && !io.clear
   private val issuedByBank = Wire(Vec(parallelism, UInt(parallelism.W)))
   private val returnedByBank = RegNext(issuedByBank, VecInit(Seq.fill(parallelism)(0.U(parallelism.W))))

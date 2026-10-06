@@ -23,10 +23,6 @@ class WindowTraversal(p: Window, parallelism: Int, capacity: Int, dataWidth: Int
   private val dc = parallelism / (p.outputWidth * p.outputHeight)
   private val kernelRowCorrection = BigInt(p.dilations(0)) * inputWidth - BigInt(p.kernel(1) - 1) * p.dilations(1)
   private val channelCorrection = planeStride - BigInt(p.kernel(0) - 1) * p.dilations(0) * inputWidth - BigInt(p.kernel(1) - 1) * p.dilations(1)
-  private val baseXWidth = counterWidth((p.outputWidth - 1) * p.strides(1) + 1)
-  private val baseYWidth = counterWidth((p.outputHeight - 1) * p.strides(0) + 1)
-  private val xWidth = counterWidth((p.outputWidth - 1) * p.strides(1) + (p.kernel(1) - 1) * p.dilations(1) + 1)
-  private val yWidth = counterWidth((p.outputHeight - 1) * p.strides(0) + (p.kernel(0) - 1) * p.dilations(0) + 1)
 
   private val kernelXReg = RegInit(0.U(counterWidth(p.kernel(1)).W))
   private val kernelYReg = RegInit(0.U(counterWidth(p.kernel(0)).W))
@@ -71,19 +67,9 @@ class WindowTraversal(p: Window, parallelism: Int, capacity: Int, dataWidth: Int
     val initialAddressBits = ((initialAddress % addressModulus) + addressModulus) % addressModulus
     val outputXReg = RegInit(initialX.U(counterWidth(p.outputWidth).W))
     val outputYReg = RegInit(initialY.U(counterWidth(p.outputHeight).W))
-    val baseXReg = RegInit(initialBaseX.U(baseXWidth.W))
-    val baseYReg = RegInit(initialBaseY.U(baseYWidth.W))
-    val xReg = RegInit(initialBaseX.U(xWidth.W))
-    val yReg = RegInit(initialBaseY.U(yWidth.W))
     val baseAddressReg = RegInit(initialAddressBits.U(addressWidth.W))
     val addressReg = RegInit(initialAddressBits.U(addressWidth.W))
     val laneValidReg = RegInit((lane < p.outputs).B)
-
-    // Padding uses registered padded coordinates. Wrapped invalid addresses never issue.
-    val inside = laneValidReg && xReg >= p.pads(1).U && xReg < (inputWidth + p.pads(1)).U && yReg >= p.pads(0).U && yReg < (inputHeight + p.pads(0)).U
-    io.request.address(lane) := Mux(inside, addressReg, 0.U)
-    io.request.enable(lane) := inside
-    io.request.laneValid(lane) := laneValidReg
 
     // Decide carries using current coordinates, without adding P on the decision path.
     val wrapX = if (dx == 0) false.B else outputXReg >= (p.outputWidth - dx).U
@@ -102,29 +88,41 @@ class WindowTraversal(p: Window, parallelism: Int, capacity: Int, dataWidth: Int
     def nextValue(value: UInt, step: (Boolean, Boolean) => BigInt): UInt = {
       Mux(wrapX, Mux(wrapY, addConstant(value, step(true, true)), addConstant(value, step(true, false))), Mux(wrapY, addConstant(value, step(false, true)), addConstant(value, step(false, false))))
     }
-    val nextBaseX = Mux(wrapX, addConstant(baseXReg, xStep(true) * p.strides(1)), addConstant(baseXReg, xStep(false) * p.strides(1)))
-    val nextBaseY = nextValue(baseYReg, (x: Boolean, y: Boolean) => yStep(x, y) * p.strides(0))
     val nextBaseAddress = nextValue(baseAddressReg, addressStep)
+
+    // Valid, unpadded windows cannot leave the tensor. Select this at elaboration:
+    // no padded-coordinate registers, coordinate updates or bounds comparators.
+    val inside = if (p.pads.forall(_ == 0)) laneValidReg else {
+      val baseXReg = RegInit(initialBaseX.U(counterWidth((p.outputWidth - 1) * p.strides(1) + 1).W))
+      val baseYReg = RegInit(initialBaseY.U(counterWidth((p.outputHeight - 1) * p.strides(0) + 1).W))
+      val xReg = RegInit(initialBaseX.U(counterWidth((p.outputWidth - 1) * p.strides(1) + (p.kernel(1) - 1) * p.dilations(1) + 1).W))
+      val yReg = RegInit(initialBaseY.U(counterWidth((p.outputHeight - 1) * p.strides(0) + (p.kernel(0) - 1) * p.dilations(0) + 1).W))
+      val nextBaseX = Mux(wrapX, addConstant(baseXReg, xStep(true) * p.strides(1)), addConstant(baseXReg, xStep(false) * p.strides(1)))
+      val nextBaseY = nextValue(baseYReg, (x: Boolean, y: Boolean) => yStep(x, y) * p.strides(0))
+      when(io.advance) {
+        when(!kernelXLast) { xReg := addConstant(xReg, p.dilations(1)) }
+          .elsewhen(!kernelYLast) { xReg := baseXReg; yReg := addConstant(yReg, p.dilations(0)) }
+          .elsewhen(!channelLast) { xReg := baseXReg; yReg := baseYReg }
+          .otherwise { baseXReg := nextBaseX; baseYReg := nextBaseY; xReg := nextBaseX; yReg := nextBaseY }
+      }
+      when(restart) { baseXReg := initialBaseX.U; baseYReg := initialBaseY.U; xReg := initialBaseX.U; yReg := initialBaseY.U }
+      // Wrapped padding addresses are never enabled.
+      laneValidReg && xReg >= p.pads(1).U && xReg < (inputWidth + p.pads(1)).U && yReg >= p.pads(0).U && yReg < (inputHeight + p.pads(0)).U
+    }
+    io.request.address(lane) := Mux(inside, addressReg, 0.U)
+    io.request.enable(lane) := inside
+    io.request.laneValid(lane) := laneValidReg
 
     when(io.advance) {
       when(!kernelXLast) {
-        xReg := addConstant(xReg, p.dilations(1))
         addressReg := addConstant(addressReg, p.dilations(1))
       }.elsewhen(!kernelYLast) {
-        xReg := baseXReg
-        yReg := addConstant(yReg, p.dilations(0))
         addressReg := addConstant(addressReg, kernelRowCorrection)
       }.elsewhen(!channelLast) {
-        xReg := baseXReg
-        yReg := baseYReg
         addressReg := addConstant(addressReg, channelCorrection)
       }.otherwise {
         outputXReg := Mux(wrapX, addConstant(outputXReg, xStep(true)), addConstant(outputXReg, xStep(false)))
         outputYReg := nextValue(outputYReg, yStep)
-        baseXReg := nextBaseX
-        baseYReg := nextBaseY
-        xReg := nextBaseX
-        yReg := nextBaseY
         baseAddressReg := nextBaseAddress
         addressReg := nextBaseAddress
         val finalLane = lane < p.outputs - (outputBeats - 1) * parallelism
@@ -134,10 +132,6 @@ class WindowTraversal(p: Window, parallelism: Int, capacity: Int, dataWidth: Int
     when(restart) {
       outputXReg := initialX.U
       outputYReg := initialY.U
-      baseXReg := initialBaseX.U
-      baseYReg := initialBaseY.U
-      xReg := initialBaseX.U
-      yReg := initialBaseY.U
       baseAddressReg := initialAddressBits.U
       addressReg := initialAddressBits.U
       laneValidReg := (lane < p.outputs).B

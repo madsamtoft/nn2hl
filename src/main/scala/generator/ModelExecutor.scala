@@ -20,8 +20,8 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int) extends Module {
   private val lengthA = RegInit(plan.input.elements.U(countWidth.W))
   private val lengthB = RegInit(plan.capacity.U(countWidth.W))
 
-  val memoryA = Module(new TensorMemory(plan.capacity, parallelism, plan.storageWidth))
-  val memoryB = Module(new TensorMemory(plan.capacity, parallelism, plan.storageWidth))
+  val memoryA = Module(new TensorMemory(plan.capacity, parallelism, plan.storageWidth, readAfterFull = true))
+  val memoryB = Module(new TensorMemory(plan.capacity, parallelism, plan.storageWidth, readAfterFull = true))
   memoryA.io.length := lengthA
   memoryB.io.length := lengthB
   private val pipeline = Module(new PipelineControl(plan.stages.map(_.accessPattern) :+ Sequential(plan.output.shape), parallelism, plan.capacity, plan.storageWidth))

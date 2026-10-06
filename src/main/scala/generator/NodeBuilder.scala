@@ -9,6 +9,11 @@ import config.HardwareConfig._
 
 object NodeBuilder {
 
+  def changesOnlyShape(node: ModelNode): Boolean = node match {
+    case _: FlattenNode | _: ReshapeNode => true
+    case _ => false
+  }
+
   private def connectOperator(input: StreamTensor, opIn: TensorStreamPort, opOut: TensorStreamPort,
                               shape: Seq[Int], bitWidth: Int): StreamTensor = {
     opIn <> input.port
@@ -124,8 +129,7 @@ object NodeBuilder {
     val outputShape = node.outputShape
     require(outputShape.product == input.shape.product, "Flatten changes element count")
 
-    val flatten = Module(new Flatten(parallelism, input.bitWidth))
-    connectOperator(input, flatten.io.in, flatten.io.out, outputShape, input.bitWidth)
+    StreamTensor(input.port, outputShape, input.bitWidth, input.lanes)
   }
 
   private def buildLinear(model: QuantizedModel, node: LinearNode, input: TraversalTensor, parallelism: Int): StreamTensor = {
@@ -188,8 +192,7 @@ object NodeBuilder {
 
   private def buildReshape(node: ReshapeNode, input: StreamTensor, parallelism: Int): StreamTensor = {
     require(input.shape.product == node.outputShape.product, s"Reshape '${node.name}' element count mismatch")
-    val reshape = Module(new Reshape(parallelism, input.bitWidth))
-    connectOperator(input, reshape.io.in, reshape.io.out, node.outputShape, input.bitWidth)
+    StreamTensor(input.port, node.outputShape, input.bitWidth, input.lanes)
   }
 
   private def buildSoftMax(node: SoftmaxNode, input: TraversalTensor, parallelism: Int): StreamTensor = {

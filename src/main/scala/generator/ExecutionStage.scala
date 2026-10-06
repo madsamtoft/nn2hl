@@ -53,7 +53,8 @@ class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int) e
     var stream = registered(core)
     val lightweight = if (plan.hasMemoryOperator) plan.nodes.tail else plan.nodes
     lightweight.foreach { entry =>
-      stream = registered(NodeBuilder.buildStreamNode(entry.node, stream, parallelism))
+      val output = NodeBuilder.buildStreamNode(entry.node, stream, parallelism)
+      stream = if (NodeBuilder.changesOnlyShape(entry.node)) output else registered(output)
       require(stream.shape == entry.output.shape && stream.bitWidth == entry.output.bitWidth, s"${entry.node.name}: generated stream differs from execution plan")
     }
     stream
