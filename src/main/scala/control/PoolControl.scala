@@ -4,10 +4,11 @@ import chisel3._
 import chisel3.util.log2Ceil
 
 /** One address at a time, pooling each channel independently. */
-class PoolControl(p: PoolWindow, capacity: Int) extends Module {
+class PoolControl(p: PoolWindow, capacity: Int, physicalLayout: Boolean = false) extends Module {
   require(capacity >= p.elements)
   private def counterWidth(elements: Int): Int = math.max(1, log2Ceil(elements))
   val io = IO(new Bundle {
+    val inputLayout = if (physicalLayout) Some(Input(new ReadLayout(capacity))) else None
     val start = Input(Bool())
     val advance = Input(Bool())
     val address = Output(UInt(counterWidth(capacity).W))
@@ -28,7 +29,8 @@ class PoolControl(p: PoolWindow, capacity: Int) extends Module {
   private val x = ((outputX * p.strides(1).U).zext +& kernelX.zext) -& BigInt(p.pads(1)).S
   private val y = ((outputY * p.strides(0).U).zext +& kernelY.zext) -& BigInt(p.pads(0)).S
   private val inside = x >= 0.S && x < BigInt(p.shape(2)).S && y >= 0.S && y < BigInt(p.shape(1)).S
-  private val address = (channel.zext * (BigInt(p.shape(1)) * p.shape(2)).S +& y * BigInt(p.shape(2)).S) +& x
+  private val readStride = io.inputLayout.map(l => Mux(l.spaced, l.channelStride, (p.shape(1) * p.shape(2)).U)).getOrElse((p.shape(1) * p.shape(2)).U)
+  private val address = (channel.zext * readStride.zext +& y * BigInt(p.shape(2)).S) +& x
   private val end = kernelY === (p.kernel(0) - 1).U && kernelX === (p.kernel(1) - 1).U
 
   io.address := Mux(busy && inside, address.asUInt, 0.U)
