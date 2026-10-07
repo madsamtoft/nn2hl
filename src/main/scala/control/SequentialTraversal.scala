@@ -15,7 +15,8 @@ class TraversalRequest(parallelism: Int, capacity: Int, dataWidth: Int) extends 
   val paddingValue = SInt(dataWidth.W)
 }
 
-class TraversalIO(parallelism: Int, capacity: Int, dataWidth: Int) extends Bundle {
+class TraversalIO(parallelism: Int, capacity: Int, dataWidth: Int, physicalLayout: Boolean = false) extends Bundle {
+  val inputLayout = if (physicalLayout) Some(Input(new ReadLayout(capacity))) else None
   val start = Input(Bool())
   // the layer pulses this once when memory accepts the current address.
   // Accepted-request metadata is captured separately before these counters advance.
@@ -42,10 +43,11 @@ private[control] object TraversalMath {
 
 
 /** Registered activation addresses; runtime updates use only constant additions. */
-class SequentialTraversal(p: Sequential, parallelism: Int, capacity: Int, dataWidth: Int) extends Module {
+class SequentialTraversal(p: Sequential, parallelism: Int, capacity: Int, dataWidth: Int, physicalLayout: Boolean = false) extends Module {
   require(parallelism > 0 && capacity >= p.elements && dataWidth > 0)
-  val io = IO(new TraversalIO(parallelism, capacity, dataWidth))
+  val io = IO(new TraversalIO(parallelism, capacity, dataWidth, physicalLayout))
   private val addressWidth = counterWidth(capacity)
+  private def physical(address: UInt): UInt = io.inputLayout.map(ReadLayout.physical(address, _)).getOrElse(address)
   io.request := 0.U.asTypeOf(io.request)
 
   p.broadcastOutputs match {
@@ -61,7 +63,7 @@ class SequentialTraversal(p: Sequential, parallelism: Int, capacity: Int, dataWi
       io.request.endGroup := end
       io.request.last := end && lastOutput
       for (lane <- 0 until parallelism) {
-        io.request.address(lane) := Mux(laneValidReg(lane), addressReg, 0.U)
+        io.request.address(lane) := Mux(laneValidReg(lane), physical(addressReg), 0.U)
         io.request.enable(lane) := laneValidReg(lane)
         io.request.laneValid(lane) := laneValidReg(lane)
       }
@@ -105,7 +107,7 @@ class SequentialTraversal(p: Sequential, parallelism: Int, capacity: Int, dataWi
       io.request.endGroup := end
       io.request.last := end && lastGroup && lastPass
       for (lane <- 0 until parallelism) {
-        io.request.address(lane) := Mux(laneValidReg(lane), addressReg(lane), 0.U)
+        io.request.address(lane) := Mux(laneValidReg(lane), physical(addressReg(lane)), 0.U)
         io.request.enable(lane) := laneValidReg(lane)
         io.request.laneValid(lane) := laneValidReg(lane)
       }
