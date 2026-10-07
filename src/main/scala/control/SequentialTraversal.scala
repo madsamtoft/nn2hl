@@ -1,8 +1,45 @@
 package control
 
 import chisel3._
-import stream.TensorStream.counterWidth
-import control.TraversalMath.{addConstant, beats}
+import chisel3.util.log2Ceil
+import control.TraversalMath.{counterWidth, addConstant, beats}
+
+/** Internal descriptor: activation addresses never leave the layer for an operator. */
+class TraversalRequest(parallelism: Int, capacity: Int, dataWidth: Int) extends Bundle {
+  val address = Vec(parallelism, UInt(counterWidth(capacity).W))
+  val enable = Vec(parallelism, Bool())
+  val laneValid = Vec(parallelism, Bool())
+  val first = Bool()
+  val endGroup = Bool()
+  val last = Bool()
+  val paddingValue = SInt(dataWidth.W)
+}
+
+class TraversalIO(parallelism: Int, capacity: Int, dataWidth: Int) extends Bundle {
+  val start = Input(Bool())
+  // the layer pulses this once when memory accepts the current address.
+  // Accepted-request metadata is captured separately before these counters advance.
+  val advance = Input(Bool())
+  val request = Output(new TraversalRequest(parallelism, capacity, dataWidth))
+}
+
+private[control] object TraversalMath {
+  def counterWidth(elements: Int): Int = math.max(1, log2Ceil(elements))
+
+  /** Constant addition in the register's width, including negative corrections.
+    * Padding addresses may wrap internally; only valid coordinates are enabled.
+    * Scala BigInt arithmetic here is elaboration-time arithmetic, not wide RTL.
+    */
+  def addConstant(value: UInt, delta: BigInt): UInt = {
+    val width = value.getWidth
+    val modulus = BigInt(1) << width
+    val increment = ((delta % modulus) + modulus) % modulus
+    if (increment == 0) value else value + increment.U(width.W)
+  }
+
+  def beats(elements: Int, lanes: Int): Int = ((elements.toLong + lanes - 1) / lanes).toInt
+}
+
 
 /** Registered activation addresses; runtime updates use only constant additions. */
 class SequentialTraversal(p: Sequential, parallelism: Int, capacity: Int, dataWidth: Int) extends Module {
@@ -100,7 +137,7 @@ class SequentialTraversal(p: Sequential, parallelism: Int, capacity: Int, dataWi
             groupBaseReg := Mux(innerLast, addConstant(groupBaseReg, outerCorrection), addConstant(groupBaseReg, 1))
             for (lane <- 0 until parallelism) {
               // Fold the lane offset into each constant: no base-update-plus-offset chain.
-              addressReg(lane) := Mux(innerLast, addConstant(groupBaseReg, outerCorrection + BigInt(lane) * p.innerSize), addConstant(groupBaseReg, 1 + BigInt(lane) * p.innerSize))
+              addressReg(lane) := Mux(innerLast, addConstant(groupBaseReg, outerCorrection + BigInt(lane) * p.innerSize), addConstant(groupBaseReg, BigInt(1) + BigInt(lane) * p.innerSize))
               laneValidReg(lane) := (lane < p.axisSize).B
             }
           }

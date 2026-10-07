@@ -63,10 +63,10 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
       }
     }
 
-    test(new ModelTop(modelName, parallelism)).withAnnotations(Seq(
+    test(new ModelTop(modelName, parallelism)).withAnnotations(testutil.SimulationBackend.select(Seq(
       WriteVcdAnnotation,
       VerilatorBackendAnnotation
-    )) { dut =>
+    ))) { dut =>
 
       dut.clock.setTimeout(0)
       dut.io.in.valid.poke(false.B)

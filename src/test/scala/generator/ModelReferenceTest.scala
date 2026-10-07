@@ -30,11 +30,11 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
 
       try {
         test(new NodeTop(model, node, inputInfo.shape, inputInfo.bits, outputInfo.shape,
-          outputInfo.bits, parallelism)).withAnnotations(Seq(
+          outputInfo.bits, parallelism)).withAnnotations(testutil.SimulationBackend.select(Seq(
           WriteVcdAnnotation,
           VerilatorBackendAnnotation,
           VerilatorFlags(Seq("--output-split", "20000", "--output-split-cfuncs", "20000")
-          ))) { dut =>
+          )))) { dut =>
           dut.clock.setTimeout(0)
 
           // Initial handshake state

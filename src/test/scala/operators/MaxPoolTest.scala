@@ -111,7 +111,7 @@ class MaxPoolTest extends AnyFlatSpec with ChiselScalatestTester {
       kernelShape = Seq(2, 2),
       strides = Seq(2, 2),
       pads = Seq(0, 0, 0, 0),
-      parallelism = 2,
+      parallelism = 1,
       bitWidth = 8,
       input = input
     )
@@ -133,7 +133,7 @@ class MaxPoolTest extends AnyFlatSpec with ChiselScalatestTester {
       kernelShape = Seq(2, 2),
       strides = Seq(1, 1),
       pads = Seq(0, 0, 0, 0),
-      parallelism = 3,
+      parallelism = 1,
       bitWidth = 8,
       input = input
     )
@@ -150,13 +150,13 @@ class MaxPoolTest extends AnyFlatSpec with ChiselScalatestTester {
       kernelShape = Seq(2, 2),
       strides = Seq(1, 1),
       pads = Seq(1, 1, 1, 1),
-      parallelism = 2,
+      parallelism = 1,
       bitWidth = 8,
       input = input
     )
   }
 
-  it should "handle a partial final output beat" in {
+  it should "handle an output count that is not a multiple of four" in {
     val input = Seq(
       1, 4, 2,
       3, 8, 5,
@@ -168,13 +168,13 @@ class MaxPoolTest extends AnyFlatSpec with ChiselScalatestTester {
       kernelShape = Seq(2, 2),
       strides = Seq(1, 1),
       pads = Seq(0, 0, 0, 0),
-      parallelism = 3,
+      parallelism = 1,
       bitWidth = 8,
       input = input
     )
   }
   it should "exclude padded zeros when all input values are negative" in {
-    runTest(Seq(1, 2, 2), Seq(2, 2), Seq(1, 1), Seq(1, 1, 1, 1), 4, 8, Seq(-9, -3, -7, -5))
+    runTest(Seq(1, 2, 2), Seq(2, 2), Seq(1, 1), Seq(1, 1, 1, 1), 1, 8, Seq(-9, -3, -7, -5))
   }
 
 }

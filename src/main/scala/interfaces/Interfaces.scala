@@ -21,12 +21,6 @@ class StreamPort[T <: Data](gen: T) extends Bundle {
   def stalled: Bool = valid && !ready
 }
 
-/** FIFO boundary with project-owned ports; directions are from the FIFO. */
-class StreamQueueIO[T <: Data](gen: T) extends Bundle {
-  val enq = Flipped(new StreamPort(gen))
-  val deq = new StreamPort(gen)
-}
-
 /** One row-major tensor beat. Active lanes form a nonempty prefix from lane 0.
   * All non-final beats use every lane; only the last beat may be partial.
   * last marks the tensor's final beat and is consumed only when the port fires.
@@ -75,11 +69,17 @@ class TensorReadPort(parallelism: Int, elements: Int, dataWidth: Int) extends Bu
   def fire: Bool = request && ready
 }
 
-class TensorMemoryIO(parallelism: Int, elements: Int, dataWidth: Int) extends Bundle {
-  // Length is verification metadata, not memory control. It exists only in
-  // checked elaborations; keep it stable between clear and consumer release.
+class TensorMemoryIO(parallelism: Int, elements: Int, dataWidth: Int, addressedWrites: Boolean = false) extends Bundle {
   val clear = Input(Bool())
+  // Verification-only metadata describing the logical tensor size.
+  // Keep stable between clear and the consumer's release.
   val length = if (Verification.enabled) Some(Input(UInt(math.max(1, log2Ceil(elements + 1)).W))) else None
+  // Optional physical write address supplied by the window controller.
+  private val layoutAddressBits = math.max(1, log2Ceil(elements))
+  val writeLayout = if (addressedWrites) Some(Input(new Bundle {
+    val enabled = Bool()
+    val address = UInt(layoutAddressBits.W)
+  })) else None
   val written = Output(UInt(math.max(1, log2Ceil(elements + 1)).W))
   val full = Output(Bool())
   val write = Flipped(new TensorStreamPort(parallelism, dataWidth))
@@ -91,12 +91,6 @@ class ExecutionControl extends Bundle {
   val start = Input(Bool())
   val busy = Output(Bool())
   val done = Output(Bool())
-}
-
-class ExecutionStageIO(parallelism: Int, elements: Int, inputWidth: Int, outputWidth: Int) extends Bundle {
-  val control = new ExecutionControl
-  val in = Flipped(new TraversalStreamPort(parallelism, inputWidth))
-  val out = new TensorStreamPort(parallelism, outputWidth)
 }
 
 class ExecutionStatus(stages: Int) extends Bundle {

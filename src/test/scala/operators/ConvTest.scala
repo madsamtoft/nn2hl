@@ -21,9 +21,9 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
   // kernel, stride, padding, parallelism
   val fixedConfigurations = Seq(
     (1, 1, 3, 4, 2, 1, 0, 1),
-    (2, 2, 3, 4, 3, 1, 1, 2),
-    (1, 2, 4, 5, 2, 2, 0, 4),
-    (1, 1, 1, 1, 1, 1, 0, 8)
+    (2, 2, 3, 4, 3, 1, 1, 1),
+    (1, 2, 4, 5, 2, 2, 0, 1),
+    (1, 1, 1, 1, 1, 1, 0, 1)
   )
 
   val configurations = fixedConfigurations ++ Seq.tabulate(randomConfigurations) { _ =>
@@ -34,7 +34,7 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
     val kernel = randomInt(1, math.min(height, width))
     val stride = randomInt(1, kernel)
     val padding = randomInt(0, kernel / 2)
-    val parallelism = randomInt(1, 16)
+    val parallelism = 1 // Scalar window controller; parallelism is reserved.
 
     ( channels, outputs, height, width, kernel, stride, padding, parallelism)
   }
@@ -47,10 +47,10 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
       val weightFile = writeHex(weights.flatten.flatten.flatten, weightBitWidth)
       val biasFile = writeHex(biases, biasBitWidth)
 
-      test(new ConvMemoryHarness(channels, outputs, height, width, kernel, stride, padding, parallelism, weightFile.toString, biasFile.toString)).withAnnotations(Seq(
+      test(new ConvMemoryHarness(channels, outputs, height, width, kernel, stride, padding, parallelism, weightFile.toString, biasFile.toString)).withAnnotations(testutil.SimulationBackend.select(Seq(
         WriteVcdAnnotation,
         VerilatorBackendAnnotation
-      )) { dut =>
+      ))) { dut =>
         val outH = (height + 2 * padding - kernel) / stride + 1
         val outW = (width + 2 * padding - kernel) / stride + 1
 

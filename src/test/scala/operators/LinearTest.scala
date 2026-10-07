@@ -21,12 +21,12 @@ class LinearTest extends AnyFlatSpec with ChiselScalatestTester {
 
   val fixedConfigurations = Seq(
     (1, 1, 1),
-    (3, 2, 2),
-    (4, 3, 4)
+    (3, 2, 1),
+    (4, 3, 1)
   )
 
   val configurations = fixedConfigurations ++ Seq.tabulate(randomConfigurations) {
-    _ => (randomInt(1, 16), randomInt(1, 16), randomInt(1, 16))
+    _ => (randomInt(1, 16), randomInt(1, 16), 1)
   }
 
   for (((inputs, outputs, parallelism), index) <- configurations.zipWithIndex) {
@@ -46,10 +46,10 @@ class LinearTest extends AnyFlatSpec with ChiselScalatestTester {
       val weightFile = writeHex(weights.flatten, weightBitWidth)
       val biasFile = writeHex(biases, biasBitWidth)
 
-      test(new LinearMemoryHarness(inputs, outputs, parallelism, weightFile.toString, biasFile.toString)).withAnnotations(Seq(
+      test(new LinearMemoryHarness(inputs, outputs, parallelism, weightFile.toString, biasFile.toString)).withAnnotations(testutil.SimulationBackend.select(Seq(
         WriteVcdAnnotation,
         VerilatorBackendAnnotation
-      )) { dut =>
+      ))) { dut =>
         dut.clock.setTimeout(0)
 
         // Initial handshake state

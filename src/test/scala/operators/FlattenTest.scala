@@ -28,10 +28,10 @@ class FlattenTest extends AnyFlatSpec with ChiselScalatestTester {
 
   for (((channels, height, width, parallelism), testIndex) <- configurations.zipWithIndex) {
     it should s"preserve ${channels}x${height}x$width row-major order with parallelism $parallelism - test $testIndex" in {
-      test(new Flatten(parallelism, activationBitWidth)).withAnnotations(Seq(
+      test(new Flatten(parallelism, activationBitWidth)).withAnnotations(testutil.SimulationBackend.select(Seq(
         WriteVcdAnnotation,
         VerilatorBackendAnnotation
-      )) { dut =>
+      ))) { dut =>
         dut.io.in.valid.poke(false.B)
         dut.io.out.ready.poke(false.B)
         dut.clock.step()

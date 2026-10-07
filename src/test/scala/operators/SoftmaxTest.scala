@@ -23,9 +23,9 @@ class SoftmaxTest extends AnyFlatSpec with ChiselScalatestTester {
   // numElements, parallelism, inputScale, outputScale, outputZeroPoint
   val fixedConfigurations = Seq(
     (1, 1, 0.1, 1.0 / 127.0, 0),
-    (4, 2, 0.1, 1.0 / 127.0, 0),
-    (10, 4, 0.05, 1.0 / 127.0, 0),
-    (13, 8, 0.02, 1.0 / 127.0, 0)
+    (4, 1, 0.1, 1.0 / 127.0, 0),
+    (10, 1, 0.05, 1.0 / 127.0, 0),
+    (13, 1, 0.02, 1.0 / 127.0, 0)
   )
 
   val scales = Seq(0.01, 0.02, 0.05, 0.1)
@@ -35,7 +35,7 @@ class SoftmaxTest extends AnyFlatSpec with ChiselScalatestTester {
       Seq.tabulate(randomConfigurations) { _ =>
         (
           randomInt(1, 32),
-          randomInt(1, 8),
+          1, // Sequential tensor memory uses one value per cycle.
           scales(randomInt(0, scales.length - 1)),
           1.0 / 127.0,
           0
@@ -70,11 +70,11 @@ class SoftmaxTest extends AnyFlatSpec with ChiselScalatestTester {
   for (((numElements, parallelism, inputScale, outputScale, outputZeroPoint), index) <- configurations.zipWithIndex) {
     it should s"match reference for $numElements numElements, parallelism=$parallelism - test $index" in {
       test(new SoftmaxMemoryHarness(Seq(numElements), 0, parallelism, inputWidth, outputWidth, inputScale, outputScale,
-        outputZeroPoint, fractionalBits)).withAnnotations(Seq(
+        outputZeroPoint, fractionalBits)).withAnnotations(testutil.SimulationBackend.select(Seq(
         WriteVcdAnnotation,
         VerilatorBackendAnnotation
       )
-      ) { dut =>
+      )) { dut =>
         dut.clock.setTimeout(0)
 
         dut.io.in.valid.poke(false.B)
