@@ -1,49 +1,31 @@
 # Project instructions
 
-## Project
+Generate reusable Chisel hardware from quantized PyTorch/ONNX models using supported operators. Keep model-specific behavior in model data rather than hardcoding workloads.
 
-This project generates Chisel hardware for neural networks from trained PyTorch models exported to ONNX. The main focus is a reusable hardware generator that supports arbitrary models composed of the implemented operators.
+## Source map
 
-## Structure
+- `src/main/scala/`: hardware and generator; see `docs/architecture.md` for boundaries.
+- `src/main/resources/`: BlackBox resources.
+- `src/test/scala/`: Scala/Chisel tests; see `docs/testing.md` for test selection.
+- `training/`: training, ONNX export, quantization, and extraction.
+- `verification/`: software references and comparison data.
+- `Makefile`, `config.mk`: commands, defaults, and model naming.
 
-- `src/main/scala/...`: Chisel/Scala hardware implementation
-- `src/main/resources/...`: BlackBox resources
-- `src/test/scala/...`: Chisel/Scala tests
-- `training/...`: model training and ONNX export
-- `verification/...`: reference generation and verification
-- `docs/architecture.md`: architecture and module boundaries
-- `docs/testing.md`: test strategy and commands
+## Working rules
 
-## Commands
+- Make the smallest complete change; follow existing patterns and avoid unrelated refactors.
+- Read only relevant context: architecture for module boundaries, testing for test selection/infrastructure, README for environment setup.
+- Search source directories first. Inspect generated artifacts only when diagnosing generation or verification; fix their source rather than editing outputs.
+- Run the narrowest relevant tests. Broaden validation when shared behavior changes; avoid retraining models for standalone tests.
+- Current model execution requires `PARALLELISM=1`, batch size 1, and a single tensor chain. See architecture before extending these constraints.
 
-Train NN:  
-`make train-onnx MODEL=<model_name>`
+## Common commands
 
-Build:  
-`make compile-model MODEL=<model_name>`
+- Train/export/extract: `make train-onnx MODEL=<name>`
+- Generate FPGA RTL from existing artifacts: `make compile-model MODEL=<name> PARALLELISM=1`
+- Standalone suite: `sbt "testOnly <package.Suite>"`
+- Operator suites: `make test-operators`
+- Existing model verification: `make test-model MODEL=<name> PARALLELISM=1`
+- Retrain and verify one model: `make test-single MODEL=<name> PARALLELISM=1`
 
-Module-level tests:  
-`make test-operators`
-
-Simple model test:  
-`make test-model MODEL=<model_name>`
-
-Full model test:  
-`make test-single MODEL=<model_name>`
-
-Full test suite:  
-`make test MODEL=all`
-
-## Rules
-
-- Make the smallest change that fully solves the requested task.
-- Do not refactor unrelated code.
-- Follow existing patterns before introducing new abstractions.
-- Run the narrowest relevant tests after changes.
-- Run the full suite only when the change warrants it.
-- Treat generated artifacts as outputs, not source of truth.
-
-## Context
-
-- Read `docs/architecture.md` when changing architecture or module boundaries.
-- Read `docs/testing.md` when adding or changing test infrastructure.
+Command side effects, broader checks, and configuration are documented in `docs/testing.md`.

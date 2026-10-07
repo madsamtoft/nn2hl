@@ -25,6 +25,15 @@ The current FPGA target uses the Xilinx Artix-7 family.
 
 FPGA synthesis and implementation are performed using Vivado.
 
+## Development guidance
+
+- [AGENTS.md](AGENTS.md): concise instructions for coding agents.
+- [Architecture](docs/architecture.md): source boundaries and current execution constraints.
+- [Testing](docs/testing.md): targeted tests, prerequisites, and command side effects.
+- `Makefile` and `config.mk`: command definitions and defaults.
+
+Current model execution supports batch size 1, a single tensor chain, and `PARALLELISM=1`. The Make default is 4, so override it for model generation and verification.
+
 ## Environment
 
 ### Python
@@ -78,14 +87,10 @@ Generated model artifacts are stored under `artifacts/`.
 Generate the Chisel/RTL implementation for a model with:
 
 ```bash
-make compile-model MODEL=simple_mnist
+make compile-model MODEL=simple_mnist PARALLELISM=1
 ```
 
-The hardware parallelism can be configured when generating a model:
-
-```bash
-make compile-model MODEL=simple_mnist PARALLELISM=4
-```
+Operator modules expose parallelism parameters, but the current model executor requires `PARALLELISM=1`. See the architecture guide before extending model parallelism.
 
 The generator constructs the model from reusable implementations of the supported neural-network operators.
 
@@ -108,7 +113,7 @@ make test-operators
 Run the generated top-level model test:
 
 ```bash
-make test-model MODEL=simple_mnist
+make test-model MODEL=simple_mnist PARALLELISM=1
 ```
 
 ### Node-level verification
@@ -116,26 +121,26 @@ make test-model MODEL=simple_mnist
 Verify the generated operators of a model individually:
 
 ```bash
-make test-nodes MODEL=simple_mnist
+make test-nodes MODEL=simple_mnist PARALLELISM=1
 ```
 
 ### Full test for one model
 
-Run reference generation, model-level verification, and node-level verification:
+Retrain and extract the model, then run reference generation, model-level verification, and node-level verification:
 
 ```bash
-make test-single MODEL=simple_mnist
+make test-single MODEL=simple_mnist PARALLELISM=1
 ```
 
 ### Full test suite
 
-Run operator tests and all supported models:
+Run operator tests and all models configured in `config.mk` (including retraining). Current graph/operator constraints may limit which models execute successfully:
 
 ```bash
-make test MODEL=all
+make test MODEL=all PARALLELISM=1
 ```
 
-Use the narrowest relevant test during development and the full suite when changes affect shared generator infrastructure or multiple operators.
+This target does not select every Scala suite. For controller, memory, and standalone generator tests, use the targeted commands in [docs/testing.md](docs/testing.md). Choose validation based on the affected behavior.
 
 ## Quantization
 
@@ -163,7 +168,7 @@ Quantization information exported through ONNX is used during extraction and har
 
 ## Additional Commands
 
-Generate reference vectors without retraining:
+Generate reference vectors from existing extracted artifacts without retraining:
 
 ```bash
 make reference-only MODEL=simple_mnist
