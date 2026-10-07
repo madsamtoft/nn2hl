@@ -39,7 +39,7 @@ class ConvChannelAddressHarness(weightFile: String, biasFile: String) extends Mo
 
   val inputMemory = Module(new TensorMemory(16, 1, 8))
   inputMemory.io.clear := false.B
-  inputMemory.io.length := 16.U
+  inputMemory.io.length.foreach(_ := 16.U)
   inputMemory.io.write <> io.in
 
   val pattern = Window(1, 2, 4, 4, 2, 1, 0)

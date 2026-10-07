@@ -9,7 +9,7 @@ class TensorMemoryTest extends AnyFlatSpec with ChiselScalatestTester {
 
   private def initialize(dut: TensorMemory, length: Int): Unit = {
     dut.io.clear.poke(false.B)
-    dut.io.length.poke(length.U)
+    dut.io.length.foreach(_.poke(length.U))
     dut.io.write.valid.poke(false.B)
     dut.io.write.bits.data(0).poke(0.S)
     dut.io.write.bits.laneValid(0).poke(true.B)

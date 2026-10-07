@@ -19,7 +19,7 @@ class DirectMemoryReadHarness extends Module {
   })
   val memory = Module(new TensorMemory(8, 1, 8))
   memory.io.clear := io.clear
-  memory.io.length := 8.U
+  memory.io.length.foreach{_ := 8.U}
   memory.io.write <> io.in
   val (out, busy) = MemoryConnections.read(Sequential(Seq(8)), io.start,
     memory.io.read, 1, 8, 8)

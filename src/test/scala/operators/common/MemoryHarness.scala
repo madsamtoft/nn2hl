@@ -83,13 +83,9 @@ object MemoryHarness {
 
     val memory = Module(new TensorMemory(inputElements, parallelism, inputWidth))
     memory.io.clear := false.B
-    memory.io.length := inputElements.U
+    memory.io.length.foreach(_ := inputElements.U)
     val softmax = Module(new Softmax(inputShape, axis, parallelism, inputWidth, outputWidth, inputScale, outputScale, outputZeroPoint, fractionalBits))
     memory.io.write <> io.in
-    connectRead(memory, softmax.io.in, softmax.io.out, Sequential(inputShape, axis = Some(axis), passes = 3, finalFlatPass = true), parallelism, inputElements, inputWidth)
-    private val inputElements = inputShape.product
-    val memory = Module(new TensorMemory(inputElements, parallelism, inputWidth))
-    memory.io.length.foreach(_ := inputElements.U)
     connectRead(memory, softmax.io.in, softmax.io.out, Sequential(inputShape, axis = Some(axis), passes = 3, finalFlatPass = true), parallelism, inputElements, inputWidth)
     io.out <> softmax.io.out
   }
