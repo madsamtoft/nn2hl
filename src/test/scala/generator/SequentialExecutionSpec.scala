@@ -1,5 +1,4 @@
 package model
-
 import chisel3._
 import chiseltest._
 import generator.ModelExecutor

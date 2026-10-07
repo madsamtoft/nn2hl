@@ -7,7 +7,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 import testutil.TestUtils._
 import testutil.RandomTestUtils._
-import operators.common.MemoryHarness.SoftmaxMemoryHarness
+import operators.MemoryHarness.SoftmaxMemoryHarness
 
 class SoftmaxTest extends AnyFlatSpec with ChiselScalatestTester {
 

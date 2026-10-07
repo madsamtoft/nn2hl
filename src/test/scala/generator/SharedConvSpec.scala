@@ -20,6 +20,12 @@ class SharedConvSpec extends AnyFlatSpec with ChiselScalatestTester {
         fields(3).matches("WindowControl(?:_[0-9]+)?")
     }
     assert(instances == 1, s"Expected one WindowControl instance, found $instances")
+    def count(module: String): Int = circuit.linesIterator.map(_.trim.split("\\s+")).count { fields =>
+      fields.length >= 4 && fields(0) == "inst" && fields(2) == "of" &&
+        fields(3).matches(module + "(?:_[0-9]+)?")
+    }
+    assert(count("MemoryHandler") == 1, "All operations must share one memory handler")
+    assert(count("TensorMemory") == 2, "Handler must own exactly two tensor memories")
   }
 
   it should "load two different layer configurations and finish each stored result before switching" in {
@@ -50,4 +56,27 @@ class SharedConvSpec extends AnyFlatSpec with ChiselScalatestTester {
       }
     }
   }
+
+  it should "store the 4x4 one-to-two-channel result with spacing 16 and drain both channels" in {
+    val fixture = ModelLoader.loadFrom(Paths.get("src/test/resources/models/channel_address_int8/model.json"))
+    assert(ExecutionPlan.build(fixture).capacity == 32)
+    test(new ModelExecutor(fixture, 1)).withAnnotations(Seq(WriteVcdAnnotation)) { dut =>
+      dut.clock.setTimeout(0)
+      dut.io.in.valid.poke(false.B)
+      dut.io.out.ready.poke(false.B)
+      dut.clock.step()
+      for (run <- 0 until 2) {
+        val input = (0 until 16).map(i => BigInt(i + run))
+        val first = for (y <- 0 until 3; x <- 0 until 3) yield {
+          (for (ky <- 0 until 2; kx <- 0 until 2) yield input((y + ky) * 4 + x + kx)).sum
+        }
+        sendTensor(dut.clock, dut.io.in, input)
+        receiveTensor(dut.clock, dut.io.out, first ++ first.map(_ * 2), 10000L,
+          "Window-controlled channel writes")
+        dut.io.in.ready.expect(true.B)
+        dut.clock.step()
+      }
+    }
+  }
+
 }

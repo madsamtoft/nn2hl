@@ -2,8 +2,9 @@ package generator
 
 import chisel3._
 import model._
-import memory.TensorMemory
+import operators._
 import interfaces.TensorStreamIO
+import testutil.OperatorStorage
 
 class NodeTop(model: QuantizedModel, node: ModelNode, inputShape: Seq[Int], inputWidth: Int,
               outputShape: Seq[Int], outputWidth: Int, parallelism: Int) extends Module {
@@ -11,24 +12,14 @@ class NodeTop(model: QuantizedModel, node: ModelNode, inputShape: Seq[Int], inpu
 
   val input = StreamTensor(io.in, inputShape, inputWidth, parallelism)
   val output = if (NodeSemantics.requiresMemory(node)) {
-    val memory = Module(new TensorMemory(inputShape.product, parallelism, inputWidth))
-    memory.io.clear := false.B
-    memory.io.length.foreach(_ := inputShape.product.U)
-    memory.io.write <> io.in
-    val running = RegInit(false.B)
-    val start = !running && io.in.fire && io.in.bits.last
-    val (read, busy) = MemoryConnections.read(NodeSemantics.accessPattern(node,
-      TensorLayout(inputShape, inputWidth)), start, memory.io.read,
-      parallelism, inputShape.product, inputWidth)
-    when(start) { running := true.B }
+    require(parallelism == 1)
+    val storage = Module(new OperatorStorage(NodeSemantics.accessPattern(node,
+      TensorLayout(inputShape, inputWidth)), outputShape.product, inputWidth, outputWidth))
+    storage.io.in <> io.in
     val result = NodeBuilder.buildTraversalNode(model, node,
-      TraversalTensor(read, inputShape, inputWidth, parallelism), parallelism)
-    memory.io.read.release := result.port.fire && result.port.bits.last
-    when(result.port.fire && result.port.bits.last) {
-      assert(!busy || (read.fire && read.bits.last), "Input must finish before releasing storage")
-      running := false.B
-    }
-    result
+      TraversalTensor(storage.io.taps, inputShape, inputWidth, parallelism), parallelism)
+    storage.io.results <> result.port
+    StreamTensor(storage.io.out, outputShape, outputWidth, parallelism)
   } else {
     NodeBuilder.buildStreamNode(node, input, parallelism)
   }

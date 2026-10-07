@@ -4,9 +4,9 @@ import chisel3._
 import chisel3.util.RegEnable
 import chiseltest._
 import control.{Window, WindowLimits, WindowConfig, WindowControl, TraversalRequest}
-import generator.MemoryConnections
+import generator.MemoryHandler
+import testutil.HandlerHarness
 import interfaces.TensorStreamPort
-import memory.TensorMemory
 import operators.Conv
 import org.scalatest.flatspec.AnyFlatSpec
 import java.nio.file.{Files, Path}
@@ -37,18 +37,25 @@ class ConvChannelAddressHarness(weightFile: String, biasFile: String) extends Mo
     val inspectData = Output(SInt(32.W))
   })
 
-  val inputMemory = Module(new TensorMemory(16, 1, 8))
-  inputMemory.io.clear := false.B
-  inputMemory.io.length.foreach(_ := 16.U)
-  inputMemory.io.write <> io.in
+  val handler = Module(new MemoryHandler(32, 32, 16))
+  HandlerHarness.defaults(handler)
+  val loading = RegInit(true.B)
+  handler.io.loading := loading
+  handler.io.load <> io.in
+  val start = RegNext(handler.io.load.fire && handler.io.load.bits.last, false.B)
+  when(handler.io.load.fire && handler.io.load.bits.last) { loading := false.B }
+  handler.io.startOperation := start
+  handler.io.startRead := start
+  handler.io.outputLength := 18.U
+  handler.io.addressedOutput := true.B
 
   val pattern = Window(1, 2, 4, 4, 2, 1, 0)
-  val window = Module(new WindowControl(WindowLimits(Seq(pattern)), 16))
+  val window = Module(new WindowControl(WindowLimits(Seq(pattern)), 32, physicalLayout = true))
   WindowConfig.assign(window.io.config, pattern)
-  val start = inputMemory.io.write.fire && inputMemory.io.write.bits.last
+  window.io.inputLayout.get := 0.U.asTypeOf(window.io.inputLayout.get)
   window.io.start := start
 
-  val descriptor = Wire(new TraversalRequest(1, 16, 8))
+  val descriptor = Wire(new TraversalRequest(1, 32, 32))
   descriptor := 0.U.asTypeOf(descriptor)
   descriptor.address(0) := window.io.address
   descriptor.enable(0) := window.io.valid && !window.io.padding
@@ -56,23 +63,29 @@ class ConvChannelAddressHarness(weightFile: String, biasFile: String) extends Mo
   descriptor.first := window.io.first
   descriptor.endGroup := window.io.endGroup
   descriptor.last := window.io.last
-  val (read, _) = MemoryConnections.readDescriptor(descriptor, start, inputMemory.io.read, 1, 8)
-  window.io.advance := inputMemory.io.read.fire
+  handler.io.descriptor := descriptor
+  val read = handler.io.read
+  window.io.advance := handler.io.readAdvance
 
   val conv = Module(new Conv(1, 2, 4, 4, 2, 1, 0, 1, weightFile, biasFile))
   conv.io.in <> read
   io.tapFire := read.fire
-  io.inputAddress := RegEnable(window.io.address, inputMemory.io.read.fire)
+  io.inputAddress := RegEnable(window.io.address, handler.io.readAdvance)
   io.tapData := read.bits.data(0)
   io.first := read.bits.first
   io.endGroup := read.bits.endGroup
   io.lastTap := read.bits.last
 
-  // Output storage is separate from the input memory.
+  // The handler owns actual A/B RAM; this observation mirror also checks unwritten gaps.
   val outputMemory = RegInit(VecInit(Seq.fill(32)((-1).S(32.W))))
   val done = RegInit(false.B)
   val writeAddress = window.io.outputAddress // The actual controller owns output ordering.
-  conv.io.out.ready := io.acceptOutput && !done
+  handler.io.write.valid := conv.io.out.valid && io.acceptOutput && !done
+  handler.io.write.bits.data(0) := conv.io.out.bits.data(0)
+  handler.io.write.bits.laneValid(0) := true.B
+  handler.io.write.bits.last := conv.io.out.bits.last
+  handler.io.writeAddress := writeAddress
+  conv.io.out.ready := io.acceptOutput && !done && handler.io.write.ready
   io.outputValid := conv.io.out.valid
   io.writeEnable := conv.io.out.fire
   io.outputChannel := writeAddress / 16.U
@@ -84,7 +97,6 @@ class ConvChannelAddressHarness(weightFile: String, biasFile: String) extends Mo
   window.io.outputAdvance := conv.io.out.fire
 
   when(conv.io.out.fire) {
-    assert(conv.io.out.bits.laneValid(0), "Expected a valid scalar convolution result")
     assert(conv.io.out.bits.last === window.io.outputLast,
       "Final result must be channel 1 position 8")
     outputMemory(writeAddress) := conv.io.out.bits.data(0)

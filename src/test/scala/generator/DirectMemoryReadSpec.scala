@@ -4,7 +4,7 @@ import chisel3._
 import chiseltest._
 import control.Sequential
 import interfaces.{TensorStreamPort, TraversalStreamPort}
-import memory.TensorMemory
+import testutil.HandlerHarness
 import org.scalatest.flatspec.AnyFlatSpec
 
 class DirectMemoryReadHarness extends Module {
@@ -17,16 +17,18 @@ class DirectMemoryReadHarness extends Module {
     val requestAddress = Output(UInt(3.W))
     val busy = Output(Bool())
   })
-  val memory = Module(new TensorMemory(8, 1, 8))
-  memory.io.clear := io.clear
-  memory.io.length.foreach{_ := 8.U}
-  memory.io.write <> io.in
-  val (out, busy) = MemoryConnections.read(Sequential(Seq(8)), io.start,
-    memory.io.read, 1, 8, 8)
-  io.out <> out
-  io.busy := busy
-  io.requestAccepted := memory.io.read.fire
-  io.requestAddress := memory.io.read.address(0)
+  val handler = Module(new MemoryHandler(8, 8, 8))
+  HandlerHarness.defaults(handler)
+  handler.io.loading := true.B
+  handler.io.load <> io.in
+  handler.io.startRead := io.start
+  handler.io.resetTensor := io.clear
+  handler.io.descriptor := HandlerHarness.descriptor(Sequential(Seq(8)), io.start,
+    handler.io.readAdvance, 8, 8)
+  io.out <> handler.io.read
+  io.busy := handler.io.readBusy
+  io.requestAccepted := handler.io.readAdvance
+  io.requestAddress := handler.io.descriptor.address(0)
 }
 
 class DirectMemoryReadSpec extends AnyFlatSpec with ChiselScalatestTester {

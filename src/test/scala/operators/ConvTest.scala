@@ -9,7 +9,7 @@ import java.nio.file.Files
 import config.HardwareConfig._
 import testutil.TestUtils._
 import testutil.RandomTestUtils._
-import operators.common.MemoryHarness.ConvMemoryHarness
+import operators.MemoryHarness._
 
 class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "Conv"

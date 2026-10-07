@@ -4,8 +4,7 @@ import chisel3._
 import chiseltest._
 import org.scalatest.flatspec.AnyFlatSpec
 
-import operators.common.MemoryHarness._
-
+import operators.MemoryHarness._
 class MaxPoolTest extends AnyFlatSpec with ChiselScalatestTester {
 
   behavior of "MaxPool"

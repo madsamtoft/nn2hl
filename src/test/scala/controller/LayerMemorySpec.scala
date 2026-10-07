@@ -1,33 +1,45 @@
 package controller
 
 import chisel3._
-import chiseltest._
-import interfaces.{TraversalStreamPort, TensorReadPort}
-import generator.MemoryConnections
-import org.scalatest.flatspec.AnyFlatSpec
 import control._
+import chiseltest._
+import interfaces.TraversalStreamPort
+import generator.MemoryHandler
+import org.scalatest.flatspec.AnyFlatSpec
+import testutil.HandlerHarness
 
-
-/** Mock a one-cycle memory response while exercising the direct layer wiring. */
+/** Load real RAM and check the shared handler with convolution and pooling descriptors. */
 class LayerReadHarness(pattern: AccessPattern, values: Seq[Int], width: Int) extends Module {
   val io = IO(new Bundle {
     val start = Input(Bool())
     val busy = Output(Bool())
     val out = new TraversalStreamPort(1, width)
   })
-  val port = Wire(new TensorReadPort(1, values.length, width))
-  val (read, busy) = MemoryConnections.read(pattern, io.start, port, 1, values.length, width)
+  val handler = Module(new MemoryHandler(values.length, width, values.length))
+  HandlerHarness.defaults(handler)
+  val loading = RegInit(true.B)
+  val index = RegInit(0.U(math.max(1, chisel3.util.log2Ceil(values.length)).W))
   val memory = VecInit(values.map(_.S(width.W)))
-  port.ready := true.B
-  port.dataValid := RegNext(port.fire, false.B)
-  port.data(0) := RegNext(
-    Mux(port.enable(0), memory(port.address(0)), 0.S(width.W)), 0.S(width.W))
-  io.busy := busy
-  io.out <> read
+  handler.io.loading := loading
+  handler.io.load.valid := loading
+  handler.io.load.bits.data(0) := memory(index)
+  handler.io.load.bits.laneValid(0) := true.B
+  handler.io.load.bits.last := index === (values.length - 1).U
+  when(handler.io.load.fire) {
+    when(handler.io.load.bits.last) { loading := false.B }.otherwise { index := index + 1.U }
+  }
+  val requested = RegInit(false.B)
+  when(io.start) { requested := true.B }
+  val start = requested && !loading
+  when(start) { requested := false.B }
+  handler.io.startRead := start
+  handler.io.descriptor := HandlerHarness.descriptor(pattern, start, handler.io.readAdvance, values.length, width)
+  io.busy := requested || loading || handler.io.readBusy
+  io.out <> handler.io.read
 }
 
 class LayerMemorySpec extends AnyFlatSpec with ChiselScalatestTester {
-  behavior of "direct layer memory connections"
+  behavior of "shared handler padding and metadata"
 
   private def check(pattern: AccessPattern, values: Seq[Int], width: Int,
                     expected: Seq[Int], taps: Int): Unit = {

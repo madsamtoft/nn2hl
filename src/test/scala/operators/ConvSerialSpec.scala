@@ -3,9 +3,9 @@ package operators
 import chisel3._
 import chiseltest._
 import java.nio.file.Files
-import operators.common.MemoryHarness.ConvMemoryHarness
 import org.scalatest.flatspec.AnyFlatSpec
 import testutil.RandomTestUtils.writeHex
+import operators.MemoryHarness.ConvMemoryHarness
 
 class ConvSerialSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "Serial convolution integration"

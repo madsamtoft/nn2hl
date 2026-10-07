@@ -10,7 +10,7 @@ import java.nio.file.Files
 import config.HardwareConfig._
 import testutil.TestUtils._
 import testutil.RandomTestUtils._
-import operators.common.MemoryHarness._
+import operators.MemoryHarness._
 
 class LinearTest extends AnyFlatSpec with ChiselScalatestTester {
 

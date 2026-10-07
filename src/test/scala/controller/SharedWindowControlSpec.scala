@@ -2,8 +2,9 @@ package controller
 
 import chisel3._
 import chiseltest._
-import org.scalatest.flatspec.AnyFlatSpec
 import control._
+import org.scalatest.flatspec.AnyFlatSpec
+
 class SharedWindowControlSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "one configurable WindowControl"
 

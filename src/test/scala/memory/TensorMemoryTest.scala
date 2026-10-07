@@ -25,7 +25,7 @@ class TensorMemoryTest extends AnyFlatSpec with ChiselScalatestTester {
     dut.clock.step()
   }
 
-  private def read(dut: TensorMemory, address: Int, expected: Int, enabled: Boolean = true): Unit = {
+  private def read(dut: TensorMemory, address: Int, value: Int, enabled: Boolean = true): Unit = {
     dut.io.read.request.poke(true.B)
     dut.io.read.address(0).poke(address.U)
     dut.io.read.enable(0).poke(enabled.B)
@@ -33,7 +33,7 @@ class TensorMemoryTest extends AnyFlatSpec with ChiselScalatestTester {
     dut.clock.step()
     dut.io.read.request.poke(false.B)
     dut.io.read.dataValid.expect(true.B)
-    dut.io.read.data(0).expect((if (enabled) expected else 0).S)
+    dut.io.read.data(0).expect((if (enabled) value else 0).S)
     dut.clock.step()
     dut.io.read.dataValid.expect(false.B)
   }
@@ -130,4 +130,5 @@ class TensorMemoryTest extends AnyFlatSpec with ChiselScalatestTester {
       dut.io.full.expect(false.B)
     }
   }
+
 }
