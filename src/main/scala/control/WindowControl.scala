@@ -56,11 +56,12 @@ object WindowConfig {
   * Changing config alone has no effect on an active traversal.
   * Order: output channel, output Y, output X, input channel, kernel Y, kernel X.
   */
-class WindowControl(limits: WindowLimits, capacity: Int) extends Module {
+class WindowControl(limits: WindowLimits, capacity: Int, physicalLayout: Boolean = false) extends Module {
   require(capacity > 0)
   private def bits(maximum: Int): Int = math.max(1, log2Ceil(BigInt(maximum) + 1))
   val io = IO(new Bundle {
     val config = Input(new WindowConfig(limits))
+    val inputLayout = if (physicalLayout) Some(Input(new ReadLayout(capacity))) else None
     val start = Input(Bool())
     val advance = Input(Bool())
     // Advance only when the result has actually been accepted by output memory.
@@ -110,7 +111,8 @@ class WindowControl(limits: WindowLimits, capacity: Int) extends Module {
 
   private val inputX = ((outputX * config.stride).zext +& kernelX.zext) -& config.padding.zext
   private val inputY = ((outputY * config.stride).zext +& kernelY.zext) -& config.padding.zext
-  private val address = (inputChannel.zext * (config.height * config.inputWidth).zext +&
+  private val readStride = io.inputLayout.map(l => Mux(l.spaced, l.channelStride, inputElements)).getOrElse(inputElements)
+  private val address = (inputChannel.zext * readStride.zext +&
     inputY * config.inputWidth.zext) +& inputX
   private val inside = inputX >= 0.S && inputX < config.inputWidth.zext &&
     inputY >= 0.S && inputY < config.height.zext
