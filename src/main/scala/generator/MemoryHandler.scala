@@ -75,7 +75,7 @@ class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int) extends Mod
 
   for ((memory, index) <- Seq(memoryA, memoryB).zipWithIndex) {
     val source = sourceIsB === (index == 1).B
-    memory.io.length := lengths(index)
+    memory.io.length.foreach(_ := lengths(index))
     memory.io.clear := io.resetTensor || (io.startOperation && !source)
     memory.io.writeLayout.get.enabled := addressed(index)
     memory.io.writeLayout.get.address := io.writeAddress
