@@ -2,6 +2,7 @@ package interfaces
 
 import chisel3._
 import chisel3.util.log2Ceil
+import config.Verification
 
 /** Producer-facing stream. Use Flipped(new StreamPort(...)) for a consumer.
   * A transfer occurs at a rising clock edge when valid && ready.
@@ -75,10 +76,10 @@ class TensorReadPort(parallelism: Int, elements: Int, dataWidth: Int) extends Bu
 }
 
 class TensorMemoryIO(parallelism: Int, elements: Int, dataWidth: Int) extends Bundle {
-  // elements is the allocated capacity; length is the current tensor's size.
-  // Keep length stable between clear and the consumer's release.
+  // Length is verification metadata, not memory control. It exists only in
+  // checked elaborations; keep it stable between clear and consumer release.
   val clear = Input(Bool())
-  val length = Input(UInt(math.max(1, log2Ceil(elements + 1)).W))
+  val length = if (Verification.enabled) Some(Input(UInt(math.max(1, log2Ceil(elements + 1)).W))) else None
   val written = Output(UInt(math.max(1, log2Ceil(elements + 1)).W))
   val full = Output(Bool())
   val write = Flipped(new TensorStreamPort(parallelism, dataWidth))
@@ -173,7 +174,7 @@ class TensorUartByte extends Bundle {
   * Use abort only for an explicit transaction-abort signal, never ordinary stalls.
   */
 object StreamChecks {
-  def assertStable[T <: Data](port: StreamPort[T], abort: Bool = false.B): Unit = {
+  def assertStable[T <: Data](port: StreamPort[T], abort: Bool = false.B): Unit = Verification {
     val wasStalled = RegNext(port.stalled && !abort, false.B)
     val previousBits = chisel3.util.RegEnable(port.bits.asUInt, port.stalled)
     when(wasStalled && !abort) {

@@ -7,6 +7,7 @@ import interfaces.{TraversalOperatorIO, StreamChecks}
 import stream.TensorStream._
 import operators.common.QuantizedMath._
 import operators.common.DivideRoundEven
+import config.Verification
 
 class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int, outputWidth: Int, inputScale: Double,
               outputScale: Double, outputZeroPoint: Int, fractionalBits: Int = 24) extends Module {
@@ -71,21 +72,31 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
 
   // Arithmetic group/output indices address only reduction state, never TensorMemory.
   val groupIndex = RegInit(0.U(counterWidth(numGroups).W))
-  val axisIndex = RegInit(0.U(counterWidth(axisSize).W))
+  // Counter to check ordering
+  private val axisIndex = if (Verification.enabled) Some(RegInit(0.U(counterWidth(axisSize).W))) else None
 
 
-  private val operands = Reg(chiselTypeOf(io.in.bits))
+  private val operands = Reg(new Bundle {
+    val data = Vec(parallelism, SInt(inputWidth.W))
+    val laneValid = Vec(parallelism, Bool())
+    val endGroup = Bool()
+    val last = Bool()
+  })
   io.in.ready := (state === maxRead) || (state === expRead) || (state === emitRead)
   private val readFire = io.in.fire
   when(readFire) {
-    operands := io.in.bits
+    operands.data := io.in.bits.data
+    operands.laneValid := io.in.bits.laneValid
+    operands.endGroup := io.in.bits.endGroup
+    operands.last := io.in.bits.last
     when(state === maxRead || state === expRead) {
-      assert(io.in.bits.first === (axisIndex === 0.U), "Reduction group starts out of order")
-      assert(io.in.bits.endGroup === finalBeat(axisIndex, parallelism, axisSize), "Reduction group ends out of order")
+      axisIndex.foreach { index =>
+        assert(io.in.bits.first === (index === 0.U), "Reduction group starts out of order")
+        assert(io.in.bits.endGroup === finalBeat(index, parallelism, axisSize), "Reduction group ends out of order")
+      }
       assert(!io.in.bits.last, "Only the final probability pass may complete the traversal")
     }
   }
-
 
   // Maximum
   val finalAxisBeat = operands.endGroup
@@ -170,7 +181,7 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
       val nextMaximum = Mux(beatMaximum > currentMaximum, beatMaximum, currentMaximum)
       when(finalAxisBeat) {
         maxima(groupIndex) := nextMaximum
-        axisIndex := 0.U
+        axisIndex.foreach(_ := 0.U)
         currentMaximum := inputMinimum.S(inputWidth.W)
         when(groupIndex === (numGroups - 1).U) {
           groupIndex := 0.U
@@ -181,7 +192,7 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
         }
       }.otherwise {
         currentMaximum := nextMaximum
-        axisIndex := axisIndex + parallelism.U
+        axisIndex.foreach(index => index := index + parallelism.U)
         state := maxRead
       }
     }
@@ -199,7 +210,7 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
       when(finalAxisBeat) {
         assert(nextSum =/= 0.U, "SoftMax normalization sum must not be zero")
         normalizationSums(groupIndex) := nextSum
-        axisIndex := 0.U
+        axisIndex.foreach(_ := 0.U)
         currentNormalizationSum := 0.U
         when(groupIndex === (numGroups - 1).U) {
           groupIndex := 0.U
@@ -211,7 +222,7 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
         }
       }.otherwise {
         currentNormalizationSum := nextSum
-        axisIndex := axisIndex + parallelism.U
+        axisIndex.foreach(index => index := index + parallelism.U)
         state := expRead
       }
     }
@@ -247,7 +258,7 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
     is(emitOutput) {
       when(io.out.fire) {
         when(outputLastReg) {
-          axisIndex := 0.U
+          axisIndex.foreach(_ := 0.U)
           groupIndex := 0.U
           outputIndex := 0.U
           currentMaximum := inputMinimum.S(inputWidth.W)

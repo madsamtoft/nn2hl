@@ -6,6 +6,7 @@ import interfaces._
 import memory.TensorMemory
 import control.{PipelineControl, Sequential}
 import model.QuantizedModel
+import config.Verification
 
 /** Sequential stage scheduler sharing exactly two banked activation tensor memories. */
 class ModelExecutor(model: QuantizedModel, parallelism: Int) extends Module {
@@ -17,13 +18,13 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int) extends Module {
   private val stageIndex = RegInit(0.U(math.max(1, log2Ceil(plan.stages.size max 1)).W))
   private val sourceIsB = RegInit(false.B)
   private val countWidth = math.max(1, log2Ceil(plan.capacity + 1))
-  private val lengthA = RegInit(plan.input.elements.U(countWidth.W))
-  private val lengthB = RegInit(plan.capacity.U(countWidth.W))
+  private val lengthA = if (Verification.enabled) Some(RegInit(plan.input.elements.U(countWidth.W))) else None
+  private val lengthB = if (Verification.enabled) Some(RegInit(plan.capacity.U(countWidth.W))) else None
 
   val memoryA = Module(new TensorMemory(plan.capacity, parallelism, plan.storageWidth, readAfterFull = true))
   val memoryB = Module(new TensorMemory(plan.capacity, parallelism, plan.storageWidth, readAfterFull = true))
-  memoryA.io.length := lengthA
-  memoryB.io.length := lengthB
+  memoryA.io.length.foreach(_ := lengthA.get)
+  memoryB.io.length.foreach(_ := lengthB.get)
   private val pipeline = Module(new PipelineControl(plan.stages.map(_.accessPattern) :+ Sequential(plan.output.shape), parallelism, plan.capacity, plan.storageWidth))
   pipeline.io.start := state === launch || state === launchDrain
   pipeline.io.selection := Mux(state === launchDrain, plan.stages.size.U, stageIndex)
@@ -78,7 +79,11 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int) extends Module {
     for (lane <- 0 until parallelism) { stage.io.in.bits.data(lane) := pipeline.io.out.bits.data(lane) }
     stage.io.out.ready := destination.ready && running
     when(state === launch && selected) {
-      when(sourceIsB) { lengthA := entry.output.elements.U }.otherwise { lengthB := entry.output.elements.U }
+      when(sourceIsB) {
+        lengthA.foreach(_ := entry.output.elements.U)
+      }.otherwise {
+        lengthB.foreach(_ := entry.output.elements.U)
+      }
     }
     (stage, running)
   }
@@ -129,8 +134,8 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int) extends Module {
     assert(pipeline.io.done, "Final output must consume the last buffered traversal beat")
     memoryA.io.clear := true.B
     memoryB.io.clear := true.B
-    lengthA := plan.input.elements.U
-    lengthB := plan.capacity.U
+    lengthA.foreach(_ := plan.input.elements.U)
+    lengthB.foreach(_ := plan.capacity.U)
     sourceIsB := false.B
     stageIndex := 0.U
     state := load

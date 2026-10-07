@@ -7,12 +7,17 @@ Test / javaOptions ++= Seq(
   sys.props.get("model").map(value => s"-Dmodel=$value"),
   sys.props.get("tests").map(value => s"-Dtests=$value"),
   sys.props.get("parallelism").map(v => s"-Dparallelism=$v"),
-  sys.props.get("requantize_fractional_bits").map(v => s"-DrequantizeFractionalBits=$v"),
-  sys.props.get("softmax_fractional_bits").map(v => s"-DsoftmaxFractionalBits=$v")
+  sys.props.get("requantizeFractionalBits").map(v => s"-DrequantizeFractionalBits=$v"),
+  sys.props.get("softmaxFractionalBits").map(v => s"-DsoftmaxFractionalBits=$v"),
+  sys.props.get("nn2hl.verify").map(v => s"-Dnn2hl.verify=$v")
 ).flatten
 
 Compile / run / fork := true
-Compile / run / javaOptions += "-Xmx4G"
+Compile / run / javaOptions ++= Seq(
+  "-Xmx4G"
+) ++ Seq(
+  sys.props.get("nn2hl.verify").map(v => s"-Dnn2hl.verify=$v")
+).flatten
 
 scalacOptions ++= Seq(
   "-feature",

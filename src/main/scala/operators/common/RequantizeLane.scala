@@ -10,7 +10,7 @@ class RequantizeLane(inputWidth: Int, outputWidth: Int, scale: Double, outputZer
   require(inputWidth > 0)
   require(outputWidth > 0)
   require(scale > 0.0)
-  require(fractionalBits > 0)
+  require(fractionalBits >= 2)
 
   private val multiplier = BigInt(Math.round(scale * (1L << fractionalBits)))
   private val multiplierWidth = multiplier.bitLength + 1
@@ -24,7 +24,13 @@ class RequantizeLane(inputWidth: Int, outputWidth: Int, scale: Double, outputZer
 
   val product = io.in.bits * multiplier.S(multiplierWidth.W)
 
-  val productReg = Reg(chiselTypeOf(product))
+  // Retain the integer part and the exact rounding decisions only
+  private val extendedProduct = product.pad(math.max(product.getWidth, fractionalBits + 1))
+  private val integerPart = (extendedProduct >> fractionalBits).asSInt
+  private val guard = extendedProduct(fractionalBits - 1)
+  private val sticky = extendedProduct(fractionalBits - 2, 0).orR
+  private val integerReg = Reg(chiselTypeOf(integerPart))
+  private val roundUpReg = Reg(Bool())
   val validReg = RegInit(false.B)
 
   io.in.ready := !validReg || io.out.ready
@@ -33,11 +39,12 @@ class RequantizeLane(inputWidth: Int, outputWidth: Int, scale: Double, outputZer
     validReg := io.in.valid
 
     when(io.in.valid) {
-      productReg := product
+      integerReg := integerPart
+      roundUpReg := guard && (sticky || integerPart(0))
     }
   }
 
-  val rounded = roundFixedSigned(productReg, fractionalBits)
+  val rounded = integerReg +& Mux(roundUpReg, 1.S, 0.S)
   val shifted = rounded +& outputZeroPoint.S
 
   io.out.bits := clampSigned(shifted, outputWidth)

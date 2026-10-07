@@ -14,7 +14,7 @@ class NodeTop(model: QuantizedModel, node: ModelNode, inputShape: Seq[Int], inpu
   val output = if (NodeBuilder.requiresMemory(node)) {
     val memory = Module(new TensorMemory(inputShape.product, parallelism, inputWidth))
     memory.io.clear := false.B
-    memory.io.length := inputShape.product.U
+    memory.io.length.foreach(_ := inputShape.product.U)
     memory.io.write <> io.in
     val pipeline = Module(new PipelineControl(Seq(NodeBuilder.accessPattern(node, TensorLayout(inputShape, inputWidth))), parallelism, inputShape.product, inputWidth))
     val running = RegInit(false.B)

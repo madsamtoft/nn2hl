@@ -28,6 +28,7 @@ LEARNING_RATE ?= 1e-3
 
 TEST_VECTORS ?= 1
 PARALLELISM  ?= 4
+VERIFY       ?= false
 
 # ============================================================================
 # Directories
@@ -45,14 +46,15 @@ BUILD_DIRS := target project/target project/project/target generated
 # Tools
 # ============================================================================
 
-SBT := sbt \
+SBT = sbt \
 	-J-Xms256m \
 	-J-Xmx1G \
 	-Dmodel=$(QUANT_MODEL) \
 	-Dtests=$(TEST_VECTORS) \
 	-Dparallelism=$(PARALLELISM) \
 	-DrequantizeFractionalBits=$(REQUANTIZE_FRACTIONAL_BITS) \
-	-DsoftmaxFractionalBits=$(SOFTMAX_FRACTIONAL_BITS)
+	-DsoftmaxFractionalBits=$(SOFTMAX_FRACTIONAL_BITS) \
+	-Dnn2hl.verify=$(VERIFY)
 
 # ============================================================================
 # FPGA
@@ -66,4 +68,3 @@ PART ?= xc7a200tfbv484-1
 
 REQUANTIZE_FRACTIONAL_BITS ?= 32
 SOFTMAX_FRACTIONAL_BITS    ?= 24
-

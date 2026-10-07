@@ -45,6 +45,8 @@ compile-model:
 # Testing
 # ============================================================================
 
+test test-all test-single test-model test-nodes test-operators: VERIFY := true
+
 test:
 ifeq ($(MODEL),all)
 	$(MAKE) test-operators test-all
@@ -81,6 +83,8 @@ test-operators:
 # ============================================================================
 # Verification
 # ============================================================================
+
+verify reference test-model test-nodes: VERIFY := true
 
 verify: reference test-model test-nodes
 

@@ -34,7 +34,7 @@ object MemoryHarness {
 
     val memory = Module(new TensorMemory(numElements, parallelism, activationBitWidth))
     memory.io.clear := false.B
-    memory.io.length := numElements.U
+    memory.io.length.foreach(_ := numElements.U)
     val conv = Module(new Conv(inChannels, outChannels, height, width, kernelSize, stride, padding, parallelism, weightFile, biasFile))
 
     memory.io.write <> io.in
@@ -49,7 +49,7 @@ object MemoryHarness {
 
     val memory = Module(new TensorMemory(inFeatures, parallelism, activationBitWidth))
     memory.io.clear := false.B
-    memory.io.length := inFeatures.U
+    memory.io.length.foreach(_ := inFeatures.U)
     val linear = Module(new Linear(inFeatures, outFeatures, parallelism, weightFile, biasFile))
     memory.io.write <> io.in
     connectRead(memory, linear.io.in, linear.io.out, Sequential(Seq(inFeatures), broadcastOutputs = Some(outFeatures)), parallelism, inFeatures, activationBitWidth)
@@ -60,16 +60,16 @@ object MemoryHarness {
                              parallelism: Int, bitWidth: Int) extends Module {
     require(inputShape.nonEmpty)
 
-    private val numnumElements = inputShape.product
+    private val inputElements = inputShape.product
 
     val io = IO(new TensorStreamIO(parallelism, bitWidth, bitWidth))
 
-    val memory = Module(new TensorMemory(numnumElements, parallelism, bitWidth))
+    val memory = Module(new TensorMemory(inputElements, parallelism, bitWidth))
     memory.io.clear := false.B
-    memory.io.length := numnumElements.U
+    memory.io.length.foreach(_ := inputElements.U)
     val maxPool = Module(new MaxPool(inputShape, kernelShape, strides, pads, parallelism, bitWidth))
     memory.io.write <> io.in
-    connectRead(memory, maxPool.io.in, maxPool.io.out, Window(inputShape, inputShape.head, kernelShape, strides, pads, reduceChannels = false, paddingValue = -(BigInt(1) << (bitWidth - 1))), parallelism, numnumElements, bitWidth)
+    connectRead(memory, maxPool.io.in, maxPool.io.out, Window(inputShape, inputShape.head, kernelShape, strides, pads, reduceChannels = false, paddingValue = -(BigInt(1) << (bitWidth - 1))), parallelism, inputElements, bitWidth)
     io.out <> maxPool.io.out
   }
 
@@ -78,16 +78,16 @@ object MemoryHarness {
     require(inputShape.nonEmpty)
     require(axis >= 0 && axis < inputShape.length)
 
-    private val numnumElements = inputShape.product
+    private val inputElements = inputShape.product
 
     val io = IO(new TensorStreamIO(parallelism, inputWidth, outputWidth))
 
-    val memory = Module(new TensorMemory(numnumElements, parallelism, inputWidth))
+    val memory = Module(new TensorMemory(inputElements, parallelism, inputWidth))
     memory.io.clear := false.B
-    memory.io.length := numnumElements.U
+    memory.io.length.foreach(_ := inputElements.U)
     val softmax = Module(new Softmax(inputShape, axis, parallelism, inputWidth, outputWidth, inputScale, outputScale, outputZeroPoint, fractionalBits))
     memory.io.write <> io.in
-    connectRead(memory, softmax.io.in, softmax.io.out, Sequential(inputShape, axis = Some(axis), passes = 3, finalFlatPass = true), parallelism, numnumElements, inputWidth)
+    connectRead(memory, softmax.io.in, softmax.io.out, Sequential(inputShape, axis = Some(axis), passes = 3, finalFlatPass = true), parallelism, inputElements, inputWidth)
     io.out <> softmax.io.out
   }
 }

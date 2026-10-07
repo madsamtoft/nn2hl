@@ -29,7 +29,7 @@ object RandomTestUtils {
     Files.createDirectories(dir)
     val path = Files.createTempFile(dir, "linear_", ".hex")
     val lines = values.map(value => toHex(value, bits))
-    Files.write(path, lines.mkString("\n").getBytes(StandardCharsets.UTF_8))
+    Files.write(path, (lines.mkString("\n") + "\n").getBytes(StandardCharsets.UTF_8))
     path
   }
 

@@ -107,15 +107,8 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
     // Hold completed outputs until downstream accepts them.
     is(waitMacResult) {
       when(io.out.fire) {
-        when(finalOutputBeat) {
-          outputIndex := 0.U
-          inFeature := 0.U
-          state := readOperands
-        }.otherwise {
-          outputIndex := outputIndex + parallelism.U
-          inFeature := 0.U
-          state := readOperands
-        }
+        outputIndex := Mux(finalOutputBeat, 0.U, outputIndex + parallelism.U)
+        state := readOperands
       }
     }
   }

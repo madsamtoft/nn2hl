@@ -3,6 +3,7 @@ package memory
 import chisel3._
 import chisel3.util._
 import interfaces.TensorMemoryIO
+import config.Verification
 
 /** One tensor store, striped across parallelism banks (no replicated tensor copies).
   * One distinct address per bank can be read each cycle; equal addresses broadcast.
@@ -20,7 +21,7 @@ class TensorMemory(capacity: Int, parallelism: Int, dataWidth: Int, readAfterFul
   val io = IO(new TensorMemoryIO(parallelism, capacity, dataWidth))
 
   // Each scalar is stored exactly once: bank = address % P, row = address / P.
-  val banks = Seq.fill(parallelism) { Module(new DualPortRAM(SInt(dataWidth.W), depth)) }
+  val banks = Seq.fill(parallelism) { SyncReadMem(depth, SInt(dataWidth.W)) } //TODO: Proper Memory Implementation
   private val writeRow = RegInit(0.U(rowWidth.W))
   private val written = RegInit(0.U(countWidth.W))
   private val complete = RegInit(false.B)
@@ -31,11 +32,9 @@ class TensorMemory(capacity: Int, parallelism: Int, dataWidth: Int, readAfterFul
   val nextWritten = written +& PopCount(io.write.bits.laneValid)
 
   for ((bank, lane) <- banks.zipWithIndex) {
-    bank.io.data_a := io.write.bits.data(lane)
-    bank.io.addr_a := writeRow
-    bank.io.wren_a := io.write.fire && io.write.bits.laneValid(lane)
-    bank.io.data_b := 0.S
-    bank.io.wren_b := false.B
+    when(io.write.fire && io.write.bits.laneValid(lane)) {
+      bank.write(writeRow, io.write.bits.data(lane))
+    }
   }
 
   private val served = RegInit(0.U(parallelism.W))
@@ -43,6 +42,7 @@ class TensorMemory(capacity: Int, parallelism: Int, dataWidth: Int, readAfterFul
   private val canIssue = io.read.request && available && !released && !io.clear
   private val issuedByBank = Wire(Vec(parallelism, UInt(parallelism.W)))
   private val returnedByBank = RegNext(issuedByBank, VecInit(Seq.fill(parallelism)(0.U(parallelism.W))))
+  private val bankData = Wire(Vec(parallelism, SInt(dataWidth.W)))
 
   for ((bank, index) <- banks.zipWithIndex) {
     val candidates = VecInit((0 until parallelism).map { lane =>
@@ -50,7 +50,7 @@ class TensorMemory(capacity: Int, parallelism: Int, dataWidth: Int, readAfterFul
     })
     val chosen = PriorityEncoder(candidates.asUInt)
     val chosenRow = io.read.address(chosen) / parallelism.U
-    bank.io.addr_b := Mux(candidates.asUInt.orR, chosenRow, 0.U)
+    bankData(index) := bank.read(chosenRow, candidates.asUInt.orR)
     issuedByBank(index) := VecInit((0 until parallelism).map { lane =>
       candidates(lane) && io.read.address(lane) / parallelism.U === chosenRow
     }).asUInt
@@ -65,7 +65,7 @@ class TensorMemory(capacity: Int, parallelism: Int, dataWidth: Int, readAfterFul
 
   for (lane <- 0 until parallelism) {
     val returned = VecInit(returnedByBank.map(mask => mask(lane)))
-    val value = Mux1H((0 until parallelism).map(bank => returned(bank) -> banks(bank).io.q_b))
+    val value = Mux1H((0 until parallelism).map(bank => returned(bank) -> bankData(bank)))
     when(returned.asUInt.orR) { collected(lane) := value }
     io.read.data(lane) := Mux(io.read.dataValid && responseEnable(lane), Mux(returned.asUInt.orR, value, collected(lane)), 0.S)
   }
@@ -74,28 +74,45 @@ class TensorMemory(capacity: Int, parallelism: Int, dataWidth: Int, readAfterFul
   when(io.read.fire) { served := 0.U }
 
   // Requests may span several bank cycles, so the reader must retain the request.
-  private val savedAddresses = RegEnable(io.read.address, canIssue && !served.orR)
-  private val savedEnables = RegEnable(io.read.enable, canIssue && !served.orR)
-  when(served.orR && !io.clear) {
-    assert(io.read.request, "TensorMemory request withdrawn during bank service")
-    assert(io.read.address.asUInt === savedAddresses.asUInt && io.read.enable.asUInt === savedEnables.asUInt, "TensorMemory request changed during bank service")
+  Verification {
+    val savedAddresses = RegEnable(io.read.address, canIssue && !served.orR)
+    val savedEnables = RegEnable(io.read.enable, canIssue && !served.orR)
+    when(served.orR && !io.clear) {
+      assert(io.read.request, "TensorMemory request withdrawn during bank service")
+      assert(io.read.address.asUInt === savedAddresses.asUInt && io.read.enable.asUInt === savedEnables.asUInt, "TensorMemory request changed during bank service")
+    }
   }
 
-  assert(io.length > 0.U && io.length <= capacity.U, "Tensor length exceeds memory capacity")
+  io.length.foreach { length =>
+    assert(length > 0.U && length <= capacity.U, "Tensor length exceeds memory capacity")
+    when(io.write.fire) {
+      when(io.write.bits.last) {
+        assert(nextWritten === length, "Final tensor beat does not match the configured length")
+      }.otherwise {
+        assert(nextWritten < length, "Non-final tensor beat reaches the configured length")
+      }
+    }
+    when(io.read.request) {
+      for (lane <- 0 until parallelism) {
+        when(io.read.enable(lane)) {
+          assert(io.read.address(lane) < length, "Read address outside the current tensor")
+        }
+      }
+    }
+  }
   when(io.write.fire) {
     assert(io.write.bits.laneValid.asUInt.orR, "Tensor beat must contain valid elements")
     for (lane <- 1 until parallelism) { assert(!io.write.bits.laneValid(lane) || io.write.bits.laneValid(lane - 1), "Valid lanes must form a prefix") }
-    when(io.write.bits.last) {
-      assert(nextWritten === io.length, "Final tensor beat does not match the configured length")
-    }.otherwise {
-      assert(io.write.bits.laneValid.asUInt.andR && nextWritten < io.length, "Only the final tensor beat may be partial")
+    assert(nextWritten <= capacity.U, "Tensor writes exceed memory capacity")
+    when(!io.write.bits.last) {
+      assert(io.write.bits.laneValid.asUInt.andR, "Only the final tensor beat may be partial")
     }
     written := nextWritten
     when(io.write.bits.last) { complete := true.B }.otherwise { writeRow := writeRow + 1.U }
   }
   when(io.read.request) {
     for (lane <- 0 until parallelism) {
-      when(io.read.enable(lane)) { assert(io.read.address(lane) < io.length, "Read address outside the current tensor") }
+      when(io.read.enable(lane)) { assert(io.read.address(lane) < capacity.U, "Read address outside memory capacity") }
     }
   }
   when(io.read.release) { released := true.B }

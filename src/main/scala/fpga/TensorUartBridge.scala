@@ -47,18 +47,21 @@ class TensorToBytes(parallelism: Int) extends Module {
     val out = new StreamPort(new TensorUartByte)
   })
 
-  private val saved = Reg(new TensorBeat(parallelism, 8))
+  // The lane mask is consumed as a count at acceptance; it need not be retained.
+  private val savedData = Reg(Vec(parallelism, SInt(8.W)))
+  private val savedLast = Reg(Bool())
   private val valid = RegInit(false.B)
   private val lane = RegInit(0.U(math.max(1, log2Ceil(parallelism)).W))
   private val remaining = RegInit(0.U(math.max(1, log2Ceil(parallelism + 1)).W))
 
   io.in.ready := !valid
   io.out.valid := valid
-  io.out.bits.data := saved.data(lane).asUInt
-  io.out.bits.last := saved.last && remaining === 1.U
+  io.out.bits.data := savedData(lane).asUInt
+  io.out.bits.last := savedLast && remaining === 1.U
 
   when(io.in.fire) {
-    saved := io.in.bits
+    savedData := io.in.bits.data
+    savedLast := io.in.bits.last
     remaining := PopCount(io.in.bits.laneValid)
     lane := 0.U
     valid := true.B

@@ -124,21 +124,8 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
     // MACArray holds the completed output until the downstream module accepts it.
     is(waitMacResult) {
       when(io.out.fire) {
-
-        when(finalOutputBeat) {
-          outputIndex := 0.U
-          inChannel := 0.U
-          kernelY := 0.U
-          kernelX := 0.U
-          state := readOperands
-
-        }.otherwise {
-          outputIndex := outputIndex + parallelism.U
-          inChannel := 0.U
-          kernelY := 0.U
-          kernelX := 0.U
-          state := readOperands
-        }
+        outputIndex := Mux(finalOutputBeat, 0.U, outputIndex + parallelism.U)
+        state := readOperands
       }
     }
   }
