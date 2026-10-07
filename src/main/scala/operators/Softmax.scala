@@ -9,11 +9,12 @@ import operators.common.QuantizedMath._
 import operators.common.DivideRoundEven
 import config.Verification
 
-class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int, outputWidth: Int, inputScale: Double,
+/** Softmax over one logical vector; reductionWidth values contribute to each reduction beat. */
+class Softmax(inputShape: Seq[Int], axis: Int, reductionWidth: Int, inputWidth: Int, outputWidth: Int, inputScale: Double,
               outputScale: Double, outputZeroPoint: Int, fractionalBits: Int = 24) extends Module {
   require(inputShape.nonEmpty)
   require(axis >= 0 && axis < inputShape.length)
-  require(parallelism > 0)
+  require(reductionWidth > 0)
   require(inputWidth > 0 && inputWidth <= 16)
   require(outputWidth > 0)
   require(inputScale > 0.0 && java.lang.Double.isFinite(inputScale))
@@ -44,7 +45,7 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
   require(BigInt(outputZeroPoint) <= outputMaximum)
   require(probabilityLevels > 0)
 
-  val io = IO(new TraversalOperatorIO(parallelism, inputWidth, outputWidth))
+  val io = IO(new TraversalOperatorIO(reductionWidth, inputWidth, outputWidth))
 
   /*
    * SoftMax requires three passes:
@@ -66,8 +67,8 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
   val currentNormalizationSum = RegInit(0.U(sumWidth.W))
 
   // Output register allows stream backpressure during emitOutput.
-  val outputDataReg = RegInit(VecInit(Seq.fill(parallelism)(0.S(outputWidth.W))))
-  val outputLaneValidReg = RegInit(VecInit(Seq.fill(parallelism)(false.B)))
+  val outputDataReg = RegInit(VecInit(Seq.fill(reductionWidth)(0.S(outputWidth.W))))
+  val outputLaneValidReg = RegInit(VecInit(Seq.fill(reductionWidth)(false.B)))
   val outputLastReg = RegInit(false.B)
 
   // Arithmetic group/output indices address only reduction state, never TensorMemory.
@@ -77,8 +78,8 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
 
 
   private val operands = Reg(new Bundle {
-    val data = Vec(parallelism, SInt(inputWidth.W))
-    val laneValid = Vec(parallelism, Bool())
+    val data = Vec(reductionWidth, SInt(inputWidth.W))
+    val laneValid = Vec(reductionWidth, Bool())
     val endGroup = Bool()
     val last = Bool()
   })
@@ -92,7 +93,7 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
     when(state === maxRead || state === expRead) {
       axisIndex.foreach { index =>
         assert(io.in.bits.first === (index === 0.U), "Reduction group starts out of order")
-        assert(io.in.bits.endGroup === finalBeat(index, parallelism, axisSize), "Reduction group ends out of order")
+        assert(io.in.bits.endGroup === finalBeat(index, reductionWidth, axisSize), "Reduction group ends out of order")
       }
       assert(!io.in.bits.last, "Only the final probability pass may complete the traversal")
     }
@@ -100,7 +101,7 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
 
   // Maximum
   val finalAxisBeat = operands.endGroup
-  val beatMaximum = (0 until parallelism).map { lane =>
+  val beatMaximum = (0 until reductionWidth).map { lane =>
     Mux(operands.laneValid(lane), operands.data(lane).asSInt, inputMinimum.S(inputWidth.W))
   }.reduce { (left, right) =>
     Mux(left > right, left, right)
@@ -108,8 +109,8 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
 
   // Exponentials + normalization sum
   val groupMaximum = maxima(groupIndex)
-  val laneExponentials = Wire(Vec(parallelism, UInt(exponentialWidth.W)))
-  for (lane <- 0 until parallelism) {
+  val laneExponentials = Wire(Vec(reductionWidth, UInt(exponentialWidth.W)))
+  for (lane <- 0 until reductionWidth) {
     val inputValue = Mux(operands.laneValid(lane), operands.data(lane).asSInt, groupMaximum)
 
     // Expanded subtraction is needed because an INT8 difference can range from 0 to 255.
@@ -132,12 +133,12 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
   io.out.bits.last := outputLastReg
 
   // Divider
-  val dividers = Seq.fill(parallelism) { Module(new DivideRoundEven(numeratorWidth, sumWidth, probabilityWidth)) }
-  val dividerNumerators = Wire(Vec(parallelism, UInt(numeratorWidth.W)))
-  val dividerDenominators = Wire(Vec(parallelism, UInt(sumWidth.W)))
-  val emitLaneValid = Wire(Vec(parallelism, Bool()))
+  val dividers = Seq.fill(reductionWidth) { Module(new DivideRoundEven(numeratorWidth, sumWidth, probabilityWidth)) }
+  val dividerNumerators = Wire(Vec(reductionWidth, UInt(numeratorWidth.W)))
+  val dividerDenominators = Wire(Vec(reductionWidth, UInt(sumWidth.W)))
+  val emitLaneValid = Wire(Vec(reductionWidth, Bool()))
 
-  for (lane <- 0 until parallelism) {
+  for (lane <- 0 until reductionWidth) {
     val address = laneAddress(outputIndex, lane, numElements)
     val flatIndex = outputIndex +& lane.U
 
@@ -192,7 +193,7 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
         }
       }.otherwise {
         currentMaximum := nextMaximum
-        axisIndex.foreach(index => index := index + parallelism.U)
+        axisIndex.foreach(index => index := index + reductionWidth.U)
         state := maxRead
       }
     }
@@ -222,7 +223,7 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
         }
       }.otherwise {
         currentNormalizationSum := nextSum
-        axisIndex.foreach(index => index := index + parallelism.U)
+        axisIndex.foreach(index => index := index + reductionWidth.U)
         state := expRead
       }
     }
@@ -236,7 +237,7 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
 
     // Calculate probabilities and register them
     is(emitCompute) {
-      for (lane <- 0 until parallelism) {
+      for (lane <- 0 until reductionWidth) {
         outputLaneValidReg(lane) := emitLaneValid(lane)
       }
       outputLastReg := finalOutputBeat
@@ -245,7 +246,7 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
 
     is(emitDivideWait) {
       when(divideDone) {
-        for (lane <- 0 until parallelism) {
+        for (lane <- 0 until reductionWidth) {
           val rounded = dividers(lane).io.result
           val shifted = rounded.zext + outputZeroPoint.S
           outputDataReg(lane) := Mux(outputLaneValidReg(lane), clampSigned(shifted, outputWidth), 0.S)
@@ -266,7 +267,7 @@ class Softmax(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int
           outputLastReg := false.B
           state := maxRead
         }.otherwise {
-          outputIndex := outputIndex + parallelism.U
+          outputIndex := outputIndex + reductionWidth.U
           state := emitRead
         }
       }

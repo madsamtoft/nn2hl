@@ -15,23 +15,23 @@ class ReLUTest extends AnyFlatSpec with ChiselScalatestTester {
   val repetitions = 24
   val randomConfigurations = 5
 
-  // Tensor shape and stream parallelism
+  // Tensor shapes are streamed one element at a time.
   val fixedConfigurations = Seq(
-    (Seq(1), 1),
-    (Seq(4), 3),
-    (Seq(2, 3), 4),
-    (Seq(2, 3, 4), 5),
-    (Seq(1, 8, 26, 26), 8)
+    Seq(1),
+    Seq(4),
+    Seq(2, 3),
+    Seq(2, 3, 4),
+    Seq(1, 8, 26, 26)
   )
 
   val configurations = fixedConfigurations ++ Seq.tabulate(randomConfigurations) { _ =>
     val dimensions = randomInt(1, 4)
-    (Seq.fill(dimensions)(randomInt(1, 5)), randomInt(1, 16))
+    Seq.fill(dimensions)(randomInt(1, 5))
   }
 
-  for (((shape, parallelism), testIndex) <- configurations.zipWithIndex) {
-    it should s"apply ReLU to shape ${shape.mkString("[", ", ", "]")} with parallelism $parallelism - test $testIndex" in {
-      test(new ReLU(parallelism, accumulatorBitWidth)).withAnnotations(testutil.SimulationBackend.select(Seq(
+  for ((shape, testIndex) <- configurations.zipWithIndex) {
+    it should s"apply ReLU to shape ${shape.mkString("[", ", ", "]")} - test $testIndex" in {
+      test(new ReLU(accumulatorBitWidth)).withAnnotations(testutil.SimulationBackend.select(Seq(
         WriteVcdAnnotation,
         VerilatorBackendAnnotation
       ))) { dut =>

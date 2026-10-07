@@ -20,12 +20,12 @@ class SoftmaxTest extends AnyFlatSpec with ChiselScalatestTester {
   val outputWidth = 8
   val fractionalBits = 24
 
-  // numElements, parallelism, inputScale, outputScale, outputZeroPoint
+  // numElements, inputScale, outputScale, outputZeroPoint
   val fixedConfigurations = Seq(
-    (1, 1, 0.1, 1.0 / 127.0, 0),
-    (4, 1, 0.1, 1.0 / 127.0, 0),
-    (10, 1, 0.05, 1.0 / 127.0, 0),
-    (13, 1, 0.02, 1.0 / 127.0, 0)
+    (1, 0.1, 1.0 / 127.0, 0),
+    (4, 0.1, 1.0 / 127.0, 0),
+    (10, 0.05, 1.0 / 127.0, 0),
+    (13, 0.02, 1.0 / 127.0, 0)
   )
 
   val scales = Seq(0.01, 0.02, 0.05, 0.1)
@@ -35,7 +35,6 @@ class SoftmaxTest extends AnyFlatSpec with ChiselScalatestTester {
       Seq.tabulate(randomConfigurations) { _ =>
         (
           randomInt(1, 32),
-          1, // Sequential tensor memory uses one value per cycle.
           scales(randomInt(0, scales.length - 1)),
           1.0 / 127.0,
           0
@@ -67,9 +66,9 @@ class SoftmaxTest extends AnyFlatSpec with ChiselScalatestTester {
   }
 
 
-  for (((numElements, parallelism, inputScale, outputScale, outputZeroPoint), index) <- configurations.zipWithIndex) {
-    it should s"match reference for $numElements numElements, parallelism=$parallelism - test $index" in {
-      test(new SoftmaxMemoryHarness(Seq(numElements), 0, parallelism, inputWidth, outputWidth, inputScale, outputScale,
+  for (((numElements, inputScale, outputScale, outputZeroPoint), index) <- configurations.zipWithIndex) {
+    it should s"match reference for $numElements elements - test $index" in {
+      test(new SoftmaxMemoryHarness(Seq(numElements), 0, inputWidth, outputWidth, inputScale, outputScale,
         outputZeroPoint, fractionalBits)).withAnnotations(testutil.SimulationBackend.select(Seq(
         WriteVcdAnnotation,
         VerilatorBackendAnnotation
@@ -86,7 +85,7 @@ class SoftmaxTest extends AnyFlatSpec with ChiselScalatestTester {
           val values = Seq.fill(numElements)(randomSigned(inputWidth))
           val expected = referenceSoftMax(values, inputScale, outputScale, outputZeroPoint)
           sendTensor(dut.clock, dut.io.in, values)
-          val transfers = tensorTransferCount(numElements, parallelism)
+          val transfers = numElements
 
           /*
            * Softmax performs:
@@ -100,7 +99,7 @@ class SoftmaxTest extends AnyFlatSpec with ChiselScalatestTester {
           val probabilityWidth = math.max(1, BigInt(math.round(1.0 / outputScale)).bitLength)
           val numeratorWidth = fractionalBits + 1 + probabilityWidth
           val maxCycles = transfers.toLong * (numeratorWidth + 20L) + 100L
-          val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles, s"Softmax with $numElements numElements and parallelism $parallelism")
+          val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles, s"Softmax with $numElements elements")
           info(s"Softmax produced $transfers output transfers in $cycles cycles")
           dut.io.out.valid.expect(false.B)
 

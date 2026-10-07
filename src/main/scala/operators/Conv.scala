@@ -14,11 +14,10 @@ import config.HardwareConfig._
   * The completed MAC result is consumed while the next window starts.
   */
 class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSize: Int, stride: Int,
-           padding: Int, parallelism: Int, weightFile: String, biasFile: String) extends Module {
+           padding: Int, weightFile: String, biasFile: String) extends Module {
   require(inChannels > 0 && outChannels > 0 && height > 0 && width > 0)
   require(kernelSize > 0 && stride > 0 && padding >= 0)
   require(height + 2 * padding >= kernelSize && width + 2 * padding >= kernelSize)
-  require(parallelism == 1, "Sequential convolution uses one MAC")
   require(activationBitWidth == weightBitWidth)
   val outputHeight = (height + 2 * padding - kernelSize) / stride + 1
   val outputWidth = (width + 2 * padding - kernelSize) / stride + 1

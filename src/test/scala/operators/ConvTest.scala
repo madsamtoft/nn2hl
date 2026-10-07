@@ -18,12 +18,12 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
   val randomConfigurations = 6
 
   // input channels, output channels, height, width,
-  // kernel, stride, padding, parallelism
+  // kernel, stride, padding
   val fixedConfigurations = Seq(
-    (1, 1, 3, 4, 2, 1, 0, 1),
-    (2, 2, 3, 4, 3, 1, 1, 1),
-    (1, 2, 4, 5, 2, 2, 0, 1),
-    (1, 1, 1, 1, 1, 1, 0, 1)
+    (1, 1, 3, 4, 2, 1, 0),
+    (2, 2, 3, 4, 3, 1, 1),
+    (1, 2, 4, 5, 2, 2, 0),
+    (1, 1, 1, 1, 1, 1, 0)
   )
 
   val configurations = fixedConfigurations ++ Seq.tabulate(randomConfigurations) { _ =>
@@ -34,20 +34,18 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
     val kernel = randomInt(1, math.min(height, width))
     val stride = randomInt(1, kernel)
     val padding = randomInt(0, kernel / 2)
-    val parallelism = 1 // Scalar window controller; parallelism is reserved.
-
-    ( channels, outputs, height, width, kernel, stride, padding, parallelism)
+    (channels, outputs, height, width, kernel, stride, padding)
   }
 
-  for (((channels, outputs, height, width, kernel, stride, padding, parallelism), index) <- configurations.zipWithIndex) {
-    it should s"match reference for ${channels}x${height}x$width, " + s"$outputs outputs, kernel $kernel, stride $stride, " + s"padding $padding, parallelism=$parallelism - test $index" in {
+  for (((channels, outputs, height, width, kernel, stride, padding), index) <- configurations.zipWithIndex) {
+    it should s"match reference for ${channels}x${height}x$width, " + s"$outputs outputs, kernel $kernel, stride $stride, " + s"padding $padding - test $index" in {
       // Fixed model parameters
       val weights = Seq.fill(outputs, channels, kernel, kernel)(randomSigned(weightBitWidth))
       val biases = Seq.fill(outputs)(randomSigned(biasBitWidth))
       val weightFile = writeHex(weights.flatten.flatten.flatten, weightBitWidth)
       val biasFile = writeHex(biases, biasBitWidth)
 
-      test(new ConvMemoryHarness(channels, outputs, height, width, kernel, stride, padding, parallelism, weightFile.toString, biasFile.toString)).withAnnotations(testutil.SimulationBackend.select(Seq(
+      test(new ConvMemoryHarness(channels, outputs, height, width, kernel, stride, padding, weightFile.toString, biasFile.toString)).withAnnotations(testutil.SimulationBackend.select(Seq(
         WriteVcdAnnotation,
         VerilatorBackendAnnotation
       ))) { dut =>
@@ -65,7 +63,7 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
           )
 
           val flatInput = values.flatten.flatten
-          val inputBeats = (flatInput.length + parallelism - 1) / parallelism
+          val inputBeats = flatInput.length
 
           // --------------------------------------------------------------------------
           // Send input tensor as TensorBeat packets
@@ -76,16 +74,8 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
               dut.clock.step()
             }
 
-            for (lane <- 0 until parallelism) {
-              val flatIndex = beat * parallelism + lane
-              val validLane = flatIndex < flatInput.length
-              dut.io.in.bits.laneValid(lane).poke(validLane.B)
-              if (validLane) {
-                dut.io.in.bits.data(lane).poke(flatInput(flatIndex).S)
-              } else {
-                dut.io.in.bits.data(lane).poke(0.S)
-              }
-            }
+            dut.io.in.bits.laneValid(0).poke(true.B)
+            dut.io.in.bits.data(0).poke(flatInput(beat).S)
 
             dut.io.in.bits.last.poke((beat == inputBeats - 1).B)
             dut.io.in.valid.poke(true.B)
@@ -113,21 +103,14 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
           }
 
           val totalOutputs = expectedOutput.length
-          val outputBeats = (totalOutputs + parallelism - 1) / parallelism
+          val outputBeats = totalOutputs
           val macCycles = channels.toLong * kernel.toLong * kernel.toLong
-          val maxCycles = outputBeats.toLong * ((parallelism + 5L) * macCycles + 6L) + 100L
+          val maxCycles = outputBeats.toLong * (6L * macCycles + 6L) + 100L
           var cycles = 0L
 
           def expectOutputBeat(beat: Int): Unit = {
-            val baseIndex = beat * parallelism
-            for (lane <- 0 until parallelism) {
-              val flatIndex = baseIndex + lane
-              val validLane = flatIndex < totalOutputs
-              dut.io.out.bits.laneValid(lane).expect(validLane.B)
-              if (validLane) {
-                dut.io.out.bits.data(lane).expect(expectedOutput(flatIndex).S)
-              }
-            }
+            dut.io.out.bits.laneValid(0).expect(true.B)
+            dut.io.out.bits.data(0).expect(expectedOutput(beat).S)
             dut.io.out.bits.last.expect((beat == outputBeats - 1).B)
           }
 

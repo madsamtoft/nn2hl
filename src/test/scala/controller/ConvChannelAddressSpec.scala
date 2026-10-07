@@ -67,7 +67,7 @@ class ConvChannelAddressHarness(weightFile: String, biasFile: String) extends Mo
   val read = handler.io.read
   window.io.advance := handler.io.readAdvance
 
-  val conv = Module(new Conv(1, 2, 4, 4, 2, 1, 0, 1, weightFile, biasFile))
+  val conv = Module(new Conv(1, 2, 4, 4, 2, 1, 0, weightFile, biasFile))
   conv.io.in <> read
   io.tapFire := read.fire
   io.inputAddress := RegEnable(window.io.address, handler.io.readAdvance)

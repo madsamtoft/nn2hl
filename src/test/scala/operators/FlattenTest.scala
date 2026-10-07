@@ -14,21 +14,21 @@ class FlattenTest extends AnyFlatSpec with ChiselScalatestTester {
   val repetitions = 10
   val randomConfigurations = 6
 
-  // channels, height, width, parallelism
+  // channels, height, width
   val fixedConfigurations = Seq(
-    (2, 2, 3, 5),
-    (1, 1, 1, 4),
-    (1, 2, 4, 3),
-    (3, 1, 2, 2)
+    (2, 2, 3),
+    (1, 1, 1),
+    (1, 2, 4),
+    (3, 1, 2)
   )
 
   val configurations = fixedConfigurations ++ Seq.tabulate(randomConfigurations) { _ =>
-    (randomInt(1, 4), randomInt(1, 6), randomInt(1, 6), randomInt(1, 16))
+    (randomInt(1, 4), randomInt(1, 6), randomInt(1, 6))
   }
 
-  for (((channels, height, width, parallelism), testIndex) <- configurations.zipWithIndex) {
-    it should s"preserve ${channels}x${height}x$width row-major order with parallelism $parallelism - test $testIndex" in {
-      test(new Flatten(parallelism, activationBitWidth)).withAnnotations(testutil.SimulationBackend.select(Seq(
+  for (((channels, height, width), testIndex) <- configurations.zipWithIndex) {
+    it should s"preserve ${channels}x${height}x$width row-major order - test $testIndex" in {
+      test(new Flatten(activationBitWidth)).withAnnotations(testutil.SimulationBackend.select(Seq(
         WriteVcdAnnotation,
         VerilatorBackendAnnotation
       ))) { dut =>

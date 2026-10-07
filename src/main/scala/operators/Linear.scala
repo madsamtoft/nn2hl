@@ -6,19 +6,18 @@ import chisel3.util.experimental.loadMemoryFromFileInline
 import firrtl.annotations.MemoryLoadFileType
 
 import interfaces.{TraversalOperatorIO, StreamChecks}
-import stream.TensorStream.{counterWidth, laneAddress}
-import operators.common.MACArray
+import stream.TensorStream.counterWidth
+import operators.common.MAC
 import config.HardwareConfig._
 /** Stream-fed arithmetic. Counters below index parameter memories only.
   * Activation traversal and padding are supplied by the layer.
   */
-class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: String, biasFile: String) extends Module {
+class Linear(inFeatures: Int, outFeatures: Int, weightFile: String, biasFile: String) extends Module {
   require(inFeatures > 0)
   require(outFeatures > 0)
-  require(parallelism > 0)
   require(activationBitWidth == weightBitWidth, "MAC currently requires equal activation and weight widths")
 
-  val io = IO(new TraversalOperatorIO(parallelism, activationBitWidth, accumulatorBitWidth))
+  val io = IO(new TraversalOperatorIO(1, activationBitWidth, accumulatorBitWidth))
 
   val readOperands :: accumulate :: waitMacResult :: Nil = Enum(3)
   val state = RegInit(readOperands)
@@ -42,42 +41,26 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
 
   loadMemoryFromFileInline(biasMem, biasFile, MemoryLoadFileType.Hex)
 
-  val weightRead = Wire(Vec(parallelism, SInt(weightBitWidth.W)))
-  val biasRead = Wire(Vec(parallelism, SInt(biasBitWidth.W)))
-
-  val biasReg = RegInit(VecInit(Seq.fill(parallelism)(0.S(biasBitWidth.W))))
-  for (lane <- 0 until parallelism) {
-    val output = laneAddress(outputIndex, lane, outFeatures)
-    val weightAddress = output.safeIndex * inFeatures.U + inFeature
-    weightRead(lane) := weightMem.read(weightAddress, readFire && io.in.bits.laneValid(lane)).asSInt
-    biasRead(lane) := biasMem.read(output.safeIndex, readFire && io.in.bits.first && io.in.bits.laneValid(lane)).asSInt
-  }
+  val weightAddress = outputIndex * inFeatures.U + inFeature
+  val weightRead = weightMem.read(weightAddress, readFire && io.in.bits.laneValid(0)).asSInt
+  val biasRead = biasMem.read(outputIndex, readFire && io.in.bits.first && io.in.bits.laneValid(0)).asSInt
+  val biasReg = RegInit(0.S(biasBitWidth.W))
 
   // Bias arrives one cycle after the first read request.
   when(state === accumulate && firstAcc) {
-    for (lane <- 0 until parallelism) {
-      biasReg(lane) := biasRead(lane)
-    }
+    biasReg := biasRead
   }
-
-  // MAC array
-  val macArray = Module(new MACArray(parallelism, activationBitWidth, accumulatorBitWidth))
 
   // Accepted stream values are registered alongside the synchronous parameter reads.
-  macArray.io.in.valid := state === accumulate
-  macArray.io.out.ready := (state === waitMacResult) && io.out.ready
-  macArray.io.in.bits.first := firstAcc
-  macArray.io.in.bits.last := lastAcc
+  val mac = Module(new MAC(activationBitWidth, accumulatorBitWidth))
+  mac.io.xInput := operands.data(0)
+  mac.io.yInput := Mux(operands.laneValid(0), weightRead, 0.S)
+  mac.io.enable := state === accumulate && operands.laneValid(0)
+  mac.io.first := firstAcc
 
-  for (lane <- 0 until parallelism) {
-    macArray.io.in.bits.laneValid(lane) := operands.laneValid(lane)
-    macArray.io.in.bits.x(lane) := operands.data(lane)
-    macArray.io.in.bits.y(lane) := Mux(operands.laneValid(lane), weightRead(lane), 0.S)
-    io.out.bits.data(lane) := macArray.io.out.bits.data(lane) + biasReg(lane).pad(accumulatorBitWidth)
-    io.out.bits.laneValid(lane) := macArray.io.out.bits.laneValid(lane)
-  }
-
-  io.out.valid := (state === waitMacResult) && macArray.io.out.valid
+  io.out.valid := state === waitMacResult
+  io.out.bits.data(0) := mac.io.result + biasReg.pad(accumulatorBitWidth)
+  io.out.bits.laneValid(0) := operands.laneValid(0)
   io.out.bits.last := finalOutputBeat
 
   // Controller
@@ -91,23 +74,21 @@ class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: St
 
     // Consume the input feature and corresponding weights
     is(accumulate) {
-      when(macArray.io.in.fire) {
-        assert(firstAcc === (inFeature === 0.U), "Parameter sequence must start with its input group")
-        assert(lastAcc === (inFeature === (inFeatures - 1).U), "Parameter sequence must end with its input group")
-        when(lastAcc) {
-          inFeature := 0.U
-          state := waitMacResult
-        }.otherwise {
-          inFeature := inFeature + 1.U
-          state := readOperands
-        }
+      assert(firstAcc === (inFeature === 0.U), "Parameter sequence must start with its input group")
+      assert(lastAcc === (inFeature === (inFeatures - 1).U), "Parameter sequence must end with its input group")
+      when(lastAcc) {
+        inFeature := 0.U
+        state := waitMacResult
+      }.otherwise {
+        inFeature := inFeature + 1.U
+        state := readOperands
       }
     }
 
     // Hold completed outputs until downstream accepts them.
     is(waitMacResult) {
       when(io.out.fire) {
-        outputIndex := Mux(finalOutputBeat, 0.U, outputIndex + parallelism.U)
+        outputIndex := Mux(finalOutputBeat, 0.U, outputIndex + 1.U)
         state := readOperands
       }
     }

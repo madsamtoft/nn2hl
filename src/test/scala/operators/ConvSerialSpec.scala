@@ -14,7 +14,7 @@ class ConvSerialSpec extends AnyFlatSpec with ChiselScalatestTester {
     val weights = writeHex(Seq.fill(8)(BigInt(1)) ++ Seq.fill(8)(BigInt(-1)), 8)
     val biases = writeHex(Seq(BigInt(0), BigInt(5)), 32)
     try {
-      test(new ConvMemoryHarness(2, 2, 3, 3, 2, 1, 0, 1,
+      test(new ConvMemoryHarness(2, 2, 3, 3, 2, 1, 0,
         weights.toString, biases.toString)) { dut =>
         dut.io.in.valid.poke(false.B)
         dut.io.out.ready.poke(false.B)

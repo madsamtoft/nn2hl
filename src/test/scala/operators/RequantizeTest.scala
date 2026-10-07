@@ -14,13 +14,13 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
   val repetitions = 200
   val randomConfigurations = 15
 
-  // shape, inputWidth, outputWidth, scale, outputZeroPoint, parallelism
+  // shape, inputWidth, outputWidth, scale, outputZeroPoint
   val fixedConfigurations = Seq(
-    (Seq(1),       32, 8, 0.003081979585335545,  0, 1),
-    (Seq(10),      32, 8, 0.0002901242775900826, 0, 2),
-    (Seq(2, 3),    32, 8, 0.01,                  0, 3),
-    (Seq(2, 3, 4), 32, 8, 0.005,                 0, 4),
-    (Seq(4, 4),    16, 8, 0.1,                   5, 5)
+    (Seq(1),       32, 8, 0.003081979585335545,  0),
+    (Seq(10),      32, 8, 0.0002901242775900826, 0),
+    (Seq(2, 3),    32, 8, 0.01,                  0),
+    (Seq(2, 3, 4), 32, 8, 0.005,                 0),
+    (Seq(4, 4),    16, 8, 0.1,                   5)
   )
 
   val configurations = fixedConfigurations ++ Seq.tabulate(randomConfigurations) { _ =>
@@ -30,9 +30,7 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
     val outputWidth = randomInt(1, 6)
     val scale = randomDouble(0, 1)
     val outputZeroPoint = 0
-    val parallelism = randomInt(1, 16)
-
-    (shape, inputWidth, outputWidth, scale, outputZeroPoint, parallelism)
+    (shape, inputWidth, outputWidth, scale, outputZeroPoint)
   }
 
   private val fractionalBits = sys.props.get("requantizeFractionalBits").map(_.toInt).getOrElse(32)
@@ -58,29 +56,18 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
                                      ): Unit = {
     require(values.length == expected.length)
 
-    val parallelism = in.bits.data.length
-    val inputBeats = values.grouped(parallelism).toSeq
-    val expectedBeats = expected.grouped(parallelism).toSeq
-
     var inputIndex = 0
     var outputIndex = 0
     var cycles = 0
 
     out.ready.poke(true.B)
 
-    while (outputIndex < expectedBeats.length) {
-      if (inputIndex < inputBeats.length) {
-        val beat = inputBeats(inputIndex)
-
+    while (outputIndex < expected.length) {
+      if (inputIndex < values.length) {
         in.valid.poke(true.B)
-        in.bits.last.poke((inputIndex == inputBeats.length - 1).B)
-
-        for (lane <- 0 until parallelism) {
-          val active = lane < beat.length
-
-          in.bits.data(lane).poke((if (active) beat(lane) else BigInt(0)).S)
-          in.bits.laneValid(lane).poke(active.B)
-        }
+        in.bits.last.poke((inputIndex == values.length - 1).B)
+        in.bits.data(0).poke(values(inputIndex).S)
+        in.bits.laneValid(0).poke(true.B)
       } else {
         in.valid.poke(false.B)
       }
@@ -89,19 +76,9 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
       val outputFire = out.valid.peek().litToBoolean && out.ready.peek().litToBoolean
 
       if (outputFire) {
-        val beat = expectedBeats(outputIndex)
-
-        for (lane <- 0 until parallelism) {
-          val active = lane < beat.length
-
-          out.bits.laneValid(lane).expect(active.B, s"$context, laneValid[$lane]")
-
-          if (active) {
-            out.bits.data(lane).expect(beat(lane).S, s"$context, lane=$lane")
-          }
-        }
-
-        out.bits.last.expect((outputIndex == expectedBeats.length - 1).B, s"$context, last")
+        out.bits.laneValid(0).expect(true.B, s"$context, lane valid")
+        out.bits.data(0).expect(expected(outputIndex).S, s"$context, value")
+        out.bits.last.expect((outputIndex == expected.length - 1).B, s"$context, last")
       }
 
       clock.step()
@@ -115,17 +92,17 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
       }
 
       cycles += 1
-      assert(cycles < inputBeats.length + expectedBeats.length + 100, s"Timeout: $context")
+      assert(cycles < values.length + expected.length + 100, s"Timeout: $context")
     }
 
     in.valid.poke(false.B)
     out.ready.poke(false.B)
   }
 
-  for (((shape, inputWidth, outputWidth, scale, outputZeroPoint, parallelism), testIndex)
+  for (((shape, inputWidth, outputWidth, scale, outputZeroPoint), testIndex)
          <- configurations.zipWithIndex) {
     it should s"requantize shape ${shape.mkString("[", ", ", "]")} - test $testIndex" in {
-      test(new Requantize(parallelism, inputWidth, outputWidth, scale, outputZeroPoint)).withAnnotations(testutil.SimulationBackend.select(Seq(
+      test(new Requantize(inputWidth, outputWidth, scale, outputZeroPoint)).withAnnotations(testutil.SimulationBackend.select(Seq(
         WriteVcdAnnotation,
         VerilatorBackendAnnotation
       ))) { dut =>
@@ -158,13 +135,12 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "exhaustively requantize all signed 8-bit input values" in {
-    val parallelism = 16
     val inputWidth = 8
     val outputWidth = 8
     val scale = 0.5
     val outputZeroPoint = 0
 
-    test(new Requantize(parallelism, inputWidth, outputWidth, scale, outputZeroPoint)).withAnnotations(testutil.SimulationBackend.select(Seq(
+    test(new Requantize(inputWidth, outputWidth, scale, outputZeroPoint)).withAnnotations(testutil.SimulationBackend.select(Seq(
       WriteVcdAnnotation,
       VerilatorBackendAnnotation
     ))) { dut =>
@@ -175,7 +151,7 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
       val minInput = -(BigInt(1) << (inputWidth - 1))
       val maxInput = (BigInt(1) << (inputWidth - 1)) - 1
 
-      (minInput to maxInput).toSeq.grouped(parallelism).foreach { values =>
+      (minInput to maxInput).toSeq.grouped(1).foreach { values =>
         val expected = values.map(reference(_, outputWidth, scale, outputZeroPoint))
 
         transferTensorPipelined(dut.clock, dut.io.in, dut.io.out, values, expected, s"exhaustive scale=$scale")

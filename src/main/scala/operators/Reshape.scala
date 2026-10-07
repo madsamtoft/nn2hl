@@ -4,9 +4,8 @@ import chisel3._
 import interfaces.TensorStreamIO
 
 /** Changes only the logical tensor shape; row-major stream order is unchanged. */
-class Reshape(parallelism: Int, dataWidth: Int) extends Module {
-  require(parallelism > 0)
+class Reshape(dataWidth: Int) extends Module {
   require(dataWidth > 0)
-  val io = IO(new TensorStreamIO(parallelism, dataWidth, dataWidth))
+  val io = IO(new TensorStreamIO(1, dataWidth, dataWidth))
   io.out <> io.in
 }

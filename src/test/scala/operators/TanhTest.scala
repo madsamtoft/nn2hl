@@ -18,18 +18,18 @@ class TanhTest extends AnyFlatSpec with ChiselScalatestTester {
   val minValue = -(1 << (activationBitWidth - 1))
   val maxValue = (1 << (activationBitWidth - 1)) - 1
 
-  // shape, inputScale, outputScale, inputZeroPoint, outputZeroPoint, parallelism
+  // shape, inputScale, outputScale, inputZeroPoint, outputZeroPoint
   val fixedConfigurations = Seq(
-    (Seq(1),       0.5457602143287659, 0.007843113504350185, 0, 0, 1),
-    (Seq(10),      0.1,                1.0 / 127.0,          0, 0, 3),
-    (Seq(2, 3),    0.05,               1.0 / 127.0,          0, 0, 4),
-    (Seq(2, 3, 4), 0.1,                1.0 / 127.0,          0, 0, 5)
+    (Seq(1),       0.5457602143287659, 0.007843113504350185, 0, 0),
+    (Seq(10),      0.1,                1.0 / 127.0,          0, 0),
+    (Seq(2, 3),    0.05,               1.0 / 127.0,          0, 0),
+    (Seq(2, 3, 4), 0.1,                1.0 / 127.0,          0, 0)
   )
 
   val configurations = fixedConfigurations ++ Seq.tabulate(randomConfigurations) { _ =>
     val dimensions = randomInt(1, 4)
     val shape = Seq.fill(dimensions)(randomInt(1, 5))
-    (shape, randomDouble(0.01, 1.0), randomDouble(0.005, 0.02), 0, 0, randomInt(1, 16))
+    (shape, randomDouble(0.01, 1.0), randomDouble(0.005, 0.02), 0, 0)
   }
 
   private def reference(value: BigInt, inputScale: Double, outputScale: Double,
@@ -39,10 +39,10 @@ class TanhTest extends AnyFlatSpec with ChiselScalatestTester {
     BigInt((math.round(realOutput / outputScale).toInt + outputZeroPoint).max(minValue).min(maxValue))
   }
 
-  for (((shape, inputScale, outputScale, inputZeroPoint, outputZeroPoint, parallelism), testIndex)
+  for (((shape, inputScale, outputScale, inputZeroPoint, outputZeroPoint), testIndex)
          <- configurations.zipWithIndex) {
-    it should s"apply Tanh to shape ${shape.mkString("[", ", ", "]")} with parallelism $parallelism - test $testIndex" in {
-      test(new Tanh(parallelism, activationBitWidth, activationBitWidth, inputScale, outputScale, inputZeroPoint, outputZeroPoint)).withAnnotations(testutil.SimulationBackend.select(Seq(
+    it should s"apply Tanh to shape ${shape.mkString("[", ", ", "]")} - test $testIndex" in {
+      test(new Tanh(activationBitWidth, activationBitWidth, inputScale, outputScale, inputZeroPoint, outputZeroPoint)).withAnnotations(testutil.SimulationBackend.select(Seq(
         WriteVcdAnnotation,
         VerilatorBackendAnnotation
       ))) { dut =>
@@ -61,11 +61,10 @@ class TanhTest extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "match Tanh across the complete activation input range" in {
-    val parallelism = 16
     val inputScale = 0.5457602143287659
     val outputScale = 0.007843113504350185
 
-    test(new Tanh(parallelism, activationBitWidth, activationBitWidth, inputScale, outputScale)
+    test(new Tanh(activationBitWidth, activationBitWidth, inputScale, outputScale)
     ).withAnnotations(testutil.SimulationBackend.select(Seq(VerilatorBackendAnnotation)
     )) { dut =>
       dut.io.in.valid.poke(false.B)

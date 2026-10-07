@@ -131,33 +131,6 @@ class MemoryOperatorIO(parallelism: Int, elements: Int, inputWidth: Int, outputW
   val out = new TensorStreamPort(parallelism, outputWidth)
 }
 
-/** One accumulation step. first starts a dot product; last finishes it.
-  * These flags describe a MAC packet, not a complete model tensor.
-  */
-class MACBeat(parallelism: Int, dataWidth: Int) extends Bundle {
-  require(parallelism > 0)
-  require(dataWidth > 0)
-
-  val x = Vec(parallelism, SInt(dataWidth.W))
-  val y = Vec(parallelism, SInt(dataWidth.W))
-  val laneValid = Vec(parallelism, Bool())
-  val first = Bool()
-  val last = Bool()
-}
-
-class MACResult(parallelism: Int, accWidth: Int) extends Bundle {
-  require(parallelism > 0)
-  require(accWidth > 0)
-
-  val data = Vec(parallelism, SInt(accWidth.W))
-  val laneValid = Vec(parallelism, Bool())
-}
-
-class MACArrayIO(parallelism: Int, dataWidth: Int, accWidth: Int) extends Bundle {
-  val in = Flipped(new StreamPort(new MACBeat(parallelism, dataWidth)))
-  val out = new StreamPort(new MACResult(parallelism, accWidth))
-}
-
 /** Serialized tensor byte; last marks the final byte of the tensor. */
 class TensorUartByte extends Bundle {
   val data = UInt(8.W)

@@ -9,13 +9,12 @@ import interfaces._
 
 object MemoryHarness {
   class ConvMemoryHarness(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSize: Int, stride: Int,
-                          padding: Int, parallelism: Int, weightFile: String, biasFile: String) extends Module {
-    val io = IO(new TensorStreamIO(parallelism, activationBitWidth, accumulatorBitWidth))
+                          padding: Int, weightFile: String, biasFile: String) extends Module {
+    val io = IO(new TensorStreamIO(1, activationBitWidth, accumulatorBitWidth))
 
     val pattern = Window(inChannels, outChannels, height, width, kernelSize, stride, padding)
     val storage = Module(new OperatorStorage(pattern, pattern.outputs, activationBitWidth, accumulatorBitWidth))
-    require(parallelism == 1)
-    val conv = Module(new Conv(inChannels, outChannels, height, width, kernelSize, stride, padding, parallelism, weightFile, biasFile))
+    val conv = Module(new Conv(inChannels, outChannels, height, width, kernelSize, stride, padding, weightFile, biasFile))
 
     storage.io.in <> io.in
     val taps = Wire(new TraversalStreamPort(1, activationBitWidth))
@@ -27,14 +26,13 @@ object MemoryHarness {
     io.out <> storage.io.out
   }
 
-  class LinearMemoryHarness(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: String,
+  class LinearMemoryHarness(inFeatures: Int, outFeatures: Int, weightFile: String,
                             biasFile: String) extends Module {
 
-    val io = IO(new TensorStreamIO(parallelism, activationBitWidth, accumulatorBitWidth))
+    val io = IO(new TensorStreamIO(1, activationBitWidth, accumulatorBitWidth))
 
-    require(parallelism == 1)
     val storage = Module(new OperatorStorage(Sequential(Seq(inFeatures), broadcastOutputs = Some(outFeatures)), outFeatures, activationBitWidth, accumulatorBitWidth))
-    val linear = Module(new Linear(inFeatures, outFeatures, parallelism, weightFile, biasFile))
+    val linear = Module(new Linear(inFeatures, outFeatures, weightFile, biasFile))
     storage.io.in <> io.in
     linear.io.in <> storage.io.taps
     storage.io.results <> linear.io.out
@@ -42,31 +40,29 @@ object MemoryHarness {
   }
 
   class MaxPoolMemoryHarness(inputShape: Seq[Int], kernelShape: Seq[Int], strides: Seq[Int], pads: Seq[Int],
-                             parallelism: Int, bitWidth: Int) extends Module {
+                             bitWidth: Int) extends Module {
     require(inputShape.nonEmpty)
 
-    val io = IO(new TensorStreamIO(parallelism, bitWidth, bitWidth))
+    val io = IO(new TensorStreamIO(1, bitWidth, bitWidth))
 
-    require(parallelism == 1)
     val pattern = PoolWindow(inputShape, kernelShape, strides, pads, bitWidth)
     val storage = Module(new OperatorStorage(pattern, pattern.outputs, bitWidth, bitWidth))
-    val maxPool = Module(new MaxPool(parallelism, bitWidth))
+    val maxPool = Module(new MaxPool(bitWidth))
     storage.io.in <> io.in
     maxPool.io.in <> storage.io.taps
     storage.io.results <> maxPool.io.out
     io.out <> storage.io.out
   }
 
-  class SoftmaxMemoryHarness(inputShape: Seq[Int], axis: Int, parallelism: Int, inputWidth: Int, outputWidth: Int,
+  class SoftmaxMemoryHarness(inputShape: Seq[Int], axis: Int, inputWidth: Int, outputWidth: Int,
                              inputScale: Double, outputScale: Double, outputZeroPoint: Int, fractionalBits: Int = 24) extends Module {
     require(inputShape.nonEmpty)
     require(axis >= 0 && axis < inputShape.length)
 
-    val io = IO(new TensorStreamIO(parallelism, inputWidth, outputWidth))
+    val io = IO(new TensorStreamIO(1, inputWidth, outputWidth))
 
-    require(parallelism == 1)
     val storage = Module(new OperatorStorage(Sequential(inputShape, axis = Some(axis), passes = 3, finalFlatPass = true), inputShape.product, inputWidth, outputWidth))
-    val softmax = Module(new Softmax(inputShape, axis, parallelism, inputWidth, outputWidth, inputScale, outputScale, outputZeroPoint, fractionalBits))
+    val softmax = Module(new Softmax(inputShape, axis, 1, inputWidth, outputWidth, inputScale, outputScale, outputZeroPoint, fractionalBits))
     storage.io.in <> io.in
     softmax.io.in <> storage.io.taps
     storage.io.results <> softmax.io.out

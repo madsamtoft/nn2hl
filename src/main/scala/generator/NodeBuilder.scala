@@ -13,8 +13,9 @@ object NodeBuilder {
     case _ => false
   }
 
-  private def connectOperator(input: StreamTensor, opIn: TensorStreamPort, opOut: TensorStreamPort,
-                              shape: Seq[Int], bitWidth: Int): StreamTensor = {
+  private def connectScalarOperator(input: StreamTensor, opIn: TensorStreamPort, opOut: TensorStreamPort,
+                                    shape: Seq[Int], bitWidth: Int): StreamTensor = {
+    require(input.lanes == 1, "Scalar stream operators require one execution lane")
     opIn <> input.port
     StreamTensor(opOut, shape, bitWidth, input.lanes)
   }
@@ -28,10 +29,10 @@ object NodeBuilder {
   def buildTraversalNode(model: QuantizedModel, node: ModelNode, input: TraversalTensor, parallelism: Int): StreamTensor = {
     require(input.lanes == parallelism)
     node match {
-      case n: ConvNode => buildConv(model, n, input, parallelism)
-      case n: LinearNode => buildLinear(model, n, input, parallelism)
-      case n: MaxPoolNode => buildMaxPool(n, input, parallelism)
-      case n: SoftmaxNode => buildSoftMax(n, input, parallelism)
+      case n: ConvNode => buildConv(model, n, input)
+      case n: LinearNode => buildLinear(model, n, input)
+      case n: MaxPoolNode => buildMaxPool(n, input)
+      case n: SoftmaxNode => buildSoftMax(n, input)
       case other => throw new IllegalArgumentException(s"${other.nodeType} requires a stream input")
     }
   }
@@ -39,16 +40,16 @@ object NodeBuilder {
   def buildStreamNode(node: ModelNode, input: StreamTensor, parallelism: Int): StreamTensor = {
     require(input.lanes == parallelism)
     node match {
-      case n: FlattenNode => buildFlatten(n, input, parallelism)
-      case n: ReLUNode => buildReLU(n, input, parallelism)
-      case n: RequantizeNode => buildRequantize(n, input, parallelism)
-      case n: ReshapeNode => buildReshape(n, input, parallelism)
-      case n: TanhNode => buildTanh(n, input, parallelism)
+      case n: FlattenNode => buildFlatten(n, input)
+      case n: ReLUNode => buildReLU(n, input)
+      case n: RequantizeNode => buildRequantize(n, input)
+      case n: ReshapeNode => buildReshape(n, input)
+      case n: TanhNode => buildTanh(n, input)
       case other => throw new IllegalArgumentException(s"${other.nodeType} requires a stored input tensor")
     }
   }
 
-  private def buildConv(model: QuantizedModel, node: ConvNode, input: TraversalTensor, parallelism: Int): StreamTensor = {
+  private def buildConv(model: QuantizedModel, node: ConvNode, input: TraversalTensor): StreamTensor = {
     require(input.bitWidth == node.input.bits, s"Conv '${node.name}' expects ${node.input.bits}-bit input, got ${input.bitWidth}-bit")
     require(input.shape.length == 3, s"Conv expects input shape [C, H, W], got ${input.shape.mkString("[", ", ", "]")}")
     val inChannels = input.shape(0)
@@ -87,20 +88,21 @@ object NodeBuilder {
     require(outputShape == node.outputShape, "Conv output shape mismatch")
     val weightData = model.parameter(node.weight.name).file.toString
     val biasData = model.parameter(node.bias.name).file.toString
+    require(input.lanes == 1, "Sequential convolution requires one execution lane")
     val conv = Module(new Conv(inChannels, outChannels, inputHeight, inputWidth, kernelSize, stride, padding,
-      parallelism, weightData, biasData))
+      weightData, biasData))
 
     connectTraversalOperator(input, conv.io.in, conv.io.out, outputShape, node.accumulator.bits)
   }
 
-  private def buildFlatten(node: FlattenNode, input: StreamTensor, parallelism: Int): StreamTensor = {
+  private def buildFlatten(node: FlattenNode, input: StreamTensor): StreamTensor = {
     val outputShape = node.outputShape
     require(outputShape.product == input.shape.product, "Flatten changes element count")
 
     StreamTensor(input.port, outputShape, input.bitWidth, input.lanes)
   }
 
-  private def buildLinear(model: QuantizedModel, node: LinearNode, input: TraversalTensor, parallelism: Int): StreamTensor = {
+  private def buildLinear(model: QuantizedModel, node: LinearNode, input: TraversalTensor): StreamTensor = {
     require(input.shape.length == 1, s"Linear expects input shape [features], got ${input.shape.mkString("[", ", ", "]")}")
     val inFeatures = input.shape.head
 
@@ -119,20 +121,19 @@ object NodeBuilder {
 
     val weightData = model.parameter(node.weight.name).file.toString
     val biasData = model.parameter(node.bias.name).file.toString
-    val linear = Module(new Linear(inFeatures, outFeatures, parallelism, weightData, biasData))
+    require(input.lanes == 1, "Sequential linear requires one execution lane")
+    val linear = Module(new Linear(inFeatures, outFeatures, weightData, biasData))
 
     connectTraversalOperator(input, linear.io.in, linear.io.out, Seq(outFeatures), node.accumulator.bits)
   }
 
-  private def buildMaxPool(node: MaxPoolNode, input: TraversalTensor, parallelism: Int): StreamTensor = {
+  private def buildMaxPool(node: MaxPoolNode, input: TraversalTensor): StreamTensor = {
     require(input.bitWidth == node.input.bits,
       s"MaxPool '${node.name}' expects ${node.input.bits}-bit input, got ${input.bitWidth}-bit"
     )
 
-    val maxPool = Module(new MaxPool(
-      parallelism,
-      input.bitWidth
-    ))
+    require(input.lanes == 1, "Scalar MaxPool requires one execution lane")
+    val maxPool = Module(new MaxPool(input.bitWidth))
 
     connectTraversalOperator(
       input,
@@ -143,32 +144,33 @@ object NodeBuilder {
     )
   }
 
-  private def buildReLU(node: ReLUNode, input: StreamTensor, parallelism: Int): StreamTensor = {
-    val relu = Module(new ReLU(parallelism, input.bitWidth))
-    connectOperator(input, relu.io.in, relu.io.out, input.shape, input.bitWidth)
+  private def buildReLU(node: ReLUNode, input: StreamTensor): StreamTensor = {
+    val relu = Module(new ReLU(input.bitWidth))
+    connectScalarOperator(input, relu.io.in, relu.io.out, input.shape, input.bitWidth)
   }
 
-  private def buildRequantize(node: RequantizeNode, input: StreamTensor, parallelism: Int): StreamTensor = {
-    val requant = Module(new Requantize(parallelism, input.bitWidth, node.output.bits, node.requantization.scale,
+  private def buildRequantize(node: RequantizeNode, input: StreamTensor): StreamTensor = {
+    val requant = Module(new Requantize(input.bitWidth, node.output.bits, node.requantization.scale,
       node.output.zeroPoint))
-    connectOperator(input, requant.io.in, requant.io.out, input.shape, node.output.bits)
+    connectScalarOperator(input, requant.io.in, requant.io.out, input.shape, node.output.bits)
   }
 
-  private def buildReshape(node: ReshapeNode, input: StreamTensor, parallelism: Int): StreamTensor = {
+  private def buildReshape(node: ReshapeNode, input: StreamTensor): StreamTensor = {
     require(input.shape.product == node.outputShape.product, s"Reshape '${node.name}' element count mismatch")
     StreamTensor(input.port, node.outputShape, input.bitWidth, input.lanes)
   }
 
-  private def buildSoftMax(node: SoftmaxNode, input: TraversalTensor, parallelism: Int): StreamTensor = {
-    val softmax = Module(new Softmax(input.shape, node.attributes.axis, parallelism, input.bitWidth,
+  private def buildSoftMax(node: SoftmaxNode, input: TraversalTensor): StreamTensor = {
+    require(input.lanes == 1, "Current Softmax reduction width requires one execution lane")
+    val softmax = Module(new Softmax(input.shape, node.attributes.axis, 1, input.bitWidth,
       node.output.bits, node.input.scale, node.output.scale, node.output.zeroPoint))
     connectTraversalOperator(input, softmax.io.in, softmax.io.out, input.shape, node.output.bits)
   }
 
-  private def buildTanh(node: TanhNode, input: StreamTensor, parallelism: Int): StreamTensor = {
+  private def buildTanh(node: TanhNode, input: StreamTensor): StreamTensor = {
     require(input.bitWidth == node.input.bits, s"Tanh '${node.name}' expects ${node.input.bits}-bit input, got ${input.bitWidth}-bit")
-    val tanh = Module(new Tanh(parallelism, input.bitWidth, node.output.bits, node.input.scale, node.output.scale,
+    val tanh = Module(new Tanh(input.bitWidth, node.output.bits, node.input.scale, node.output.scale,
       node.input.zeroPoint, node.output.zeroPoint))
-    connectOperator(input, tanh.io.in, tanh.io.out, input.shape, node.output.bits)
+    connectScalarOperator(input, tanh.io.in, tanh.io.out, input.shape, node.output.bits)
   }
 }

@@ -20,17 +20,17 @@ class LinearTest extends AnyFlatSpec with ChiselScalatestTester {
   val randomConfigurations = 7
 
   val fixedConfigurations = Seq(
-    (1, 1, 1),
-    (3, 2, 1),
-    (4, 3, 1)
+    (1, 1),
+    (3, 2),
+    (4, 3)
   )
 
   val configurations = fixedConfigurations ++ Seq.tabulate(randomConfigurations) {
-    _ => (randomInt(1, 16), randomInt(1, 16), 1)
+    _ => (randomInt(1, 16), randomInt(1, 16))
   }
 
-  for (((inputs, outputs, parallelism), index) <- configurations.zipWithIndex) {
-    it should s"compute $inputs inputs and $outputs outputs with parallelism=$parallelism - test $index" in {
+  for (((inputs, outputs), index) <- configurations.zipWithIndex) {
+    it should s"compute $inputs inputs and $outputs outputs - test $index" in {
 
       // ------------------------------------------------------------
       // Fixed model parameters
@@ -46,7 +46,7 @@ class LinearTest extends AnyFlatSpec with ChiselScalatestTester {
       val weightFile = writeHex(weights.flatten, weightBitWidth)
       val biasFile = writeHex(biases, biasBitWidth)
 
-      test(new LinearMemoryHarness(inputs, outputs, parallelism, weightFile.toString, biasFile.toString)).withAnnotations(testutil.SimulationBackend.select(Seq(
+      test(new LinearMemoryHarness(inputs, outputs, weightFile.toString, biasFile.toString)).withAnnotations(testutil.SimulationBackend.select(Seq(
         WriteVcdAnnotation,
         VerilatorBackendAnnotation
       ))) { dut =>
@@ -66,9 +66,9 @@ class LinearTest extends AnyFlatSpec with ChiselScalatestTester {
 
           sendTensor(dut.clock, dut.io.in, values)
 
-          val outputBeats = tensorTransferCount(outputs, parallelism)
+          val outputBeats = outputs
           val maxCycles = outputBeats.toLong * (6L * inputs + 6L) + 100L
-          val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles, s"Linear with $inputs inputs, $outputs outputs and parallelism $parallelism")
+          val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles, s"Linear with $inputs inputs and $outputs outputs")
           info(s"Linear produced $outputBeats output beats in $cycles cycles")
           dut.io.out.valid.expect(false.B)
           dut.io.in.ready.expect(true.B)

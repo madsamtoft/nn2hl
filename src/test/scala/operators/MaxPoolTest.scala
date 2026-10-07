@@ -52,24 +52,18 @@ class MaxPoolTest extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   private def runTest(inputShape: Seq[Int], kernelShape: Seq[Int], strides: Seq[Int], pads: Seq[Int],
-                      parallelism: Int, bitWidth: Int, input: Seq[Int]): Unit = {
+                      bitWidth: Int, input: Seq[Int]): Unit = {
     val expected = referenceMaxPool(input, inputShape, kernelShape, strides, pads)
-    test(new MaxPoolMemoryHarness(inputShape, kernelShape, strides, pads, parallelism, bitWidth)) { dut =>
+    test(new MaxPoolMemoryHarness(inputShape, kernelShape, strides, pads, bitWidth)) { dut =>
       dut.io.in.valid.poke(false.B)
       dut.io.out.ready.poke(false.B)
 
       var inputIndex = 0
       while (inputIndex < input.length) {
-        val remaining = input.length - inputIndex
-        for (lane <- 0 until parallelism) {
-          val valid = lane < remaining
-          val value = if (valid) input(inputIndex + lane) else 0
+        dut.io.in.bits.data(0).poke(input(inputIndex).S)
+        dut.io.in.bits.laneValid(0).poke(true.B)
 
-          dut.io.in.bits.data(lane).poke(value.S)
-          dut.io.in.bits.laneValid(lane).poke(valid.B)
-        }
-
-        dut.io.in.bits.last.poke((inputIndex + parallelism >= input.length).B)
+        dut.io.in.bits.last.poke((inputIndex + 1 >= input.length).B)
         dut.io.in.valid.poke(true.B)
         while (!dut.io.in.ready.peek().litToBoolean) {
           dut.clock.step()
@@ -78,17 +72,15 @@ class MaxPoolTest extends AnyFlatSpec with ChiselScalatestTester {
         dut.clock.step()
         dut.io.in.valid.poke(false.B)
 
-        inputIndex += parallelism
+        inputIndex += 1
       }
 
       dut.io.out.ready.poke(true.B)
       val received = collection.mutable.ArrayBuffer[Int]()
       while (received.length < expected.length) {
         if (dut.io.out.valid.peek().litToBoolean) {
-          for (lane <- 0 until parallelism) {
-            if (dut.io.out.bits.laneValid(lane).peek().litToBoolean) {
-              received += dut.io.out.bits.data(lane).peek().litValue.toInt
-            }
+          if (dut.io.out.bits.laneValid(0).peek().litToBoolean) {
+            received += dut.io.out.bits.data(0).peek().litValue.toInt
           }
         }
         dut.clock.step()
@@ -110,7 +102,6 @@ class MaxPoolTest extends AnyFlatSpec with ChiselScalatestTester {
       kernelShape = Seq(2, 2),
       strides = Seq(2, 2),
       pads = Seq(0, 0, 0, 0),
-      parallelism = 1,
       bitWidth = 8,
       input = input
     )
@@ -132,7 +123,6 @@ class MaxPoolTest extends AnyFlatSpec with ChiselScalatestTester {
       kernelShape = Seq(2, 2),
       strides = Seq(1, 1),
       pads = Seq(0, 0, 0, 0),
-      parallelism = 1,
       bitWidth = 8,
       input = input
     )
@@ -149,7 +139,6 @@ class MaxPoolTest extends AnyFlatSpec with ChiselScalatestTester {
       kernelShape = Seq(2, 2),
       strides = Seq(1, 1),
       pads = Seq(1, 1, 1, 1),
-      parallelism = 1,
       bitWidth = 8,
       input = input
     )
@@ -167,13 +156,12 @@ class MaxPoolTest extends AnyFlatSpec with ChiselScalatestTester {
       kernelShape = Seq(2, 2),
       strides = Seq(1, 1),
       pads = Seq(0, 0, 0, 0),
-      parallelism = 1,
       bitWidth = 8,
       input = input
     )
   }
   it should "exclude padded zeros when all input values are negative" in {
-    runTest(Seq(1, 2, 2), Seq(2, 2), Seq(1, 1), Seq(1, 1, 1, 1), 1, 8, Seq(-9, -3, -7, -5))
+    runTest(Seq(1, 2, 2), Seq(2, 2), Seq(1, 1), Seq(1, 1, 1, 1), 8, Seq(-9, -3, -7, -5))
   }
 
 }
