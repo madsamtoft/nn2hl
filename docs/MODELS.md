@@ -1,6 +1,6 @@
 # Used Models
 
-This guide covers the standard networks in [training/models/](training/models/):
+This guide covers the standard networks in [training/models/](../training/models):
 
 | CLI name | Class | Task | Output per image |
 | --- | --- | --- | --- |
@@ -12,11 +12,11 @@ MNIST is the dataset; Simple MNIST is the small convolutional classifier. The CN
 
 ## Training set and shared training procedure
 
-All three models use the `mnist` loader in [training/datasets.py](training/datasets.py). It downloads the MNIST training split into `data/` and applies `ToTensor()`. Each image becomes a float32 tensor of shape `[1, 28, 28]` with values in `[0, 1]`. There is no additional normalization or augmentation in the loader. Each sample is an `(image, digit_label)` pair.
+All three models use the `mnist` loader in [training/datasets.py](../training/datasets.py). It downloads the MNIST training split into `../data` and applies `ToTensor()`. Each image becomes a float32 tensor of shape `[1, 28, 28]` with values in `[0, 1]`. There is no additional normalization or augmentation in the loader. Each sample is an `(image, digit_label)` pair.
 
 The loader also returns a zero-valued float32 `example_input` of shape `[1, 1, 28, 28]` for QAT preparation and ONNX export. Below, `N` denotes batch size; image tensors use `[batch, channels, height, width]`. Export uses the example's batch size of one and does not declare dynamic dimensions.
 
-[training/train.py](training/train.py) shuffles training batches and uses these defaults:
+[training/train.py](../training/train.py) shuffles training batches and uses these defaults:
 
 | Setting | Default |
 | --- | --- |
@@ -135,7 +135,7 @@ $$
 
 ## Train, inspect, and extract a model
 
-Run commands from the repository root. Create and activate an environment, then install [training/requirements.txt](training/requirements.txt):
+Run commands from the repository root. Create and activate an environment, then install [training/requirements.txt](../training/requirements.txt):
 
 ```bash
 python3 -m venv .venv
@@ -181,7 +181,7 @@ python -m training.extract artifacts/simple_mnist_int8.onnx artifacts/mlp_int8.o
 
 The extractor expects quantization metadata and floating-point weights feeding `QuantizeLinear`. It validates every graph in the batch before publishing outputs.
 
-The [Makefile](Makefile) offers equivalent QAT commands:
+The [Makefile](../Makefile) offers equivalent QAT commands:
 
 ```bash
 make train MODEL=simple_mnist DATASET=mnist QAT=1
@@ -201,7 +201,7 @@ python -m training.extract --model gan
 python -m training.inspect_onnx --model gan
 ```
 
-The default files are `artifacts/gan_checkpoint.pt`, `artifacts/gan_generator_qat.pt`, `artifacts/gan_generator_int8.onnx`, and `artifacts/gan_exports.json`. Extraction writes `artifacts/gan_generator_int8/`; there is no intermediate `artifacts/gan/` directory. The checkpoint includes both networks and optimizers. Floating-point training instead exports `gan_generator.pt` and `gan_generator.onnx` in the same directory. A custom `--output-dir` relocates the checkpoint, weights, ONNX, and extraction directory; the manifest stays in `artifacts/`.
+The default files are `../artifacts/gan_checkpoint.pt`, `artifacts/gan_generator_qat.pt`, `artifacts/gan_generator_int8.onnx`, and `artifacts/gan_exports.json`. Extraction writes `artifacts/gan_generator_int8/`; there is no intermediate `artifacts/gan/` directory. The checkpoint includes both networks and optimizers. Floating-point training instead exports `gan_generator.pt` and `gan_generator.onnx` in the same directory. A custom `--output-dir` relocates the checkpoint, weights, ONNX, and extraction directory; the manifest stays in `artifacts/`.
 
 Equivalent Makefile commands are `make all MODEL=gan QAT=1` and `make inspect MODEL=gan`. The Python extractor preserves the generator's Tanh and Reshape nodes, but the Scala model loader does not yet support those node types.
 
@@ -218,7 +218,7 @@ $$
 
 QAT ONNX export represents quantization with QuantizeLinear/DequantizeLinear (QDQ) nodes. The `_int8` filename does not mean that all operations or external inputs are integer tensors. Inspect the graph to confirm its operators and quantization coverage.
 
-[training/extract.py](training/extract.py) uses input and weight scales $s_x,s_w$ to quantize bias and describe accumulation:
+[training/extract.py](../training/extract.py) uses input and weight scales $s_x,s_w$ to quantize bias and describe accumulation:
 
 $$
 s_{\mathrm{acc}}=s_xs_w,\qquad b_q=\operatorname{round}\left(\frac{b}{s_xs_w}\right),\qquad
@@ -237,10 +237,10 @@ Hardware graph extraction handles ONNX `Conv`, `Gemm` (mapped to `Linear`), and 
 
 ## Add a neural network
 
-1. Add an `nn.Module` subclass in [training/models/](training/models/). Its constructor must work without arguments because `get_model(name)` calls the registered class with `()`. Define layers in `__init__` and tensor operations in `forward(self, x)`.
-2. Set `task = "classification"` for class logits or `task = "denoising"` for reconstructed images. A new task implements the network-record and training interface in `training/tasks/` and is registered in `training/tasks/__init__.py`.
+1. Add an `nn.Module` subclass in [training/models/](../training/models). Its constructor must work without arguments because `get_model(name)` calls the registered class with `()`. Define layers in `__init__` and tensor operations in `forward(self, x)`.
+2. Set `task = "classification"` for class logits or `task = "denoising"` for reconstructed images. A new task implements the network-record and training interface in `../training/tasks` and is registered in `training/tasks/__init__.py`.
 3. Match the dataset input shape. For MNIST classification, return `[N, 10]` logits; for existing denoising preparation, return the same shape as the clean input. Check that `example_input` passes through the model.
-4. Add a unique entry to `MODELS` in `training/models/__init__.py`, such as `"my_mlp": MyMLP`, preserving existing entries. Store the class, not an instance.
+4. Add a unique entry to `MODELS` in `../training/models/__init__.py`, such as `"my_mlp": MyMLP`, preserving existing entries. Store the class, not an instance.
 5. Train with `python -m training.train --model my_mlp --dataset mnist --qat`, then run `python -m training.inspect_onnx --model my_mlp` and `python -m training.extract --model my_mlp`. Use supported layer patterns for hardware extraction and check their exported representation; training support alone does not imply hardware support.
 
 This minimal extension example illustrates the interface; it is not another built-in model:
@@ -265,7 +265,7 @@ class MyMLP(nn.Module):
 
 ## Add a training set
 
-1. Add a loader in [training/datasets.py](training/datasets.py) accepting `data_dir` and returning `(dataset, example_input)`. Implement loading/downloading and preprocessing there or in the dataset class.
+1. Add a loader in [training/datasets.py](../training/datasets.py) accepting `data_dir` and returning `(dataset, example_input)`. Implement loading/downloading and preprocessing there or in the dataset class.
 2. Return `(input_tensor, label)` for every dataset item, compatible with default `DataLoader` batching. Classification labels must become integer class indices, normally `torch.int64` of shape `[N]`, within the output class range. For denoising, labels are ignored but must still be collatable; clean inputs become targets and the trainer adds noise itself.
 3. Return a float32 `example_input` with batch dimension one and the same sample shape as real inputs. Existing models expect one-channel 28×28 images: convert/resize another image dataset accordingly, or change the model and example shape together. Existing denoising preparation assumes clean images in `[0, 1]` because it clips noisy inputs to that range.
 4. Register the function in `DATASETS`, such as `"my_images": get_my_images`, preserving existing entries. Select it with `--dataset my_images` or `DATASET=my_images` in Make.
