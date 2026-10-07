@@ -1,0 +1,89 @@
+package generator
+
+import model._
+import control.{AccessPattern, Sequential, Window, PoolWindow}
+
+/** Pure model-to-layout translation; no Chisel modules are constructed here. */
+object NodeSemantics {
+  def requiresMemory(node: ModelNode): Boolean = node match {
+    case _: ConvNode | _: LinearNode | _: MaxPoolNode | _: SoftmaxNode => true
+    case _: ReLUNode | _: RequantizeNode | _: TanhNode | _: FlattenNode | _: ReshapeNode => false
+    case other => throw new IllegalArgumentException(s"Unsupported node type: ${other.nodeType}")
+  }
+
+  def outputLayout(node: ModelNode, input: TensorLayout): TensorLayout = {
+    def check(spec: QuantizedTensorSpec): Unit = require(spec.signed && spec.bits == input.bitWidth, s"${node.name}: incompatible signed input format")
+    node match {
+      case n: ConvNode => check(n.input); require(n.accumulator.signed); TensorLayout(n.outputShape, n.accumulator.bits)
+      case n: LinearNode => check(n.input); require(n.accumulator.signed); TensorLayout(n.outputShape, n.accumulator.bits)
+      case n: MaxPoolNode => check(n.input); require(n.output.signed && n.output.bits == input.bitWidth); TensorLayout(n.outputShape, n.output.bits)
+      case n: SoftmaxNode => check(n.input); require(n.output.signed && n.outputShape == input.shape); TensorLayout(n.outputShape, n.output.bits)
+      case n: TanhNode => check(n.input); require(n.output.signed && n.outputShape == input.shape); TensorLayout(n.outputShape, n.output.bits)
+      case n: RequantizeNode => require(n.output.signed); TensorLayout(input.shape, n.output.bits)
+      case n: FlattenNode => val result = TensorLayout(n.outputShape, input.bitWidth); require(result.elements == input.elements); result
+      case n: ReshapeNode => val result = TensorLayout(n.outputShape, input.bitWidth); require(result.elements == input.elements); result
+      case _: ReLUNode => input
+      case other => throw new IllegalArgumentException(s"Unsupported node type: ${other.nodeType}")
+    }
+  }
+
+  /** Model semantics are translated once; the layer knows only access patterns. */
+  def accessPattern(node: ModelNode, input: TensorLayout): AccessPattern =
+    node match {
+      case n: ConvNode =>
+        val a = n.attributes
+
+        require(input.shape.length == 3, "Expected input shape (C, H, W)")
+        require(
+          a.kernelShape.length == 2 &&
+            a.kernelShape(0) == a.kernelShape(1),
+          "Only square kernels are supported"
+        )
+        require(
+          a.strides.length == 2 && a.strides(0) == a.strides(1),
+          "Only equal horizontal and vertical strides are supported"
+        )
+        require(
+          a.pads.length == 4 && a.pads.forall(_ == a.pads.head),
+          "Only symmetric padding is supported"
+        )
+        require(a.dilations == Seq(1, 1), "Dilation is not supported")
+        require(a.group == 1, "Grouped convolution is not supported")
+
+        Window(
+          inChannels = input.shape(0),
+          outChannels = n.weight.shape.head,
+          height = input.shape(1),
+          width = input.shape(2),
+          kernelSize = a.kernelShape.head,
+          stride = a.strides.head,
+          padding = a.pads.head,
+          parallelism = 1 // Placeholder
+        )
+
+      case n: LinearNode =>
+        Sequential(
+          input.shape,
+          broadcastOutputs = Some(n.weight.shape.head)
+        )
+
+      case n: MaxPoolNode =>
+        val p = PoolWindow(input.shape, n.attributes.kernelShape,
+          n.attributes.strides, n.attributes.pads, input.bitWidth)
+        require(Seq(p.channels, p.outputHeight, p.outputWidth) == n.outputShape,
+          s"${n.name}: pooling output shape mismatch")
+        p
+
+      case n: SoftmaxNode =>
+        Sequential(
+          input.shape,
+          axis = Some(n.attributes.axis),
+          passes = 3,
+          finalFlatPass = true
+        )
+
+      case _ =>
+        Sequential(input.shape)
+    }
+
+}

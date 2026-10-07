@@ -8,7 +8,7 @@ import interfaces.TensorStreamIO
 
 object ModelTop extends App {
   require(args.length <= 2, "Usage: runMain top.ModelTop [model] [parallelism]")
-  val modelName = args.headOption.orElse(sys.props.get("model")).getOrElse("simple_mnist_int8")
+  val modelName = args.headOption.orElse(sys.props.get("A_Other/model")).getOrElse("simple_mnist_int8")
   val parallelism = args.lift(1).orElse(sys.props.get("parallelism")).map(_.toInt).getOrElse(1)
   require(parallelism > 0, "Parallelism must be positive")
   println(s"Generating hardware for model: $modelName, parallelism: $parallelism")

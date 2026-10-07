@@ -4,24 +4,23 @@ import chisel3._
 import memory._
 import operators._
 import interfaces.{TraversalStreamPort, TensorStreamPort, TensorStreamIO}
-import control.{AccessPattern, PipelineControl, Sequential, Window}
+import control.{AccessPattern, Sequential, Window, PoolWindow}
 import config.HardwareConfig._
+import generator.MemoryConnections
 
 object MemoryHarness {
   // Standalone operators get the same request/response boundary as ModelExecutor.
   // Keep storage until computation (not merely its input traversal) has finished.
   private def connectRead(memory: TensorMemory, consumer: TraversalStreamPort, output: TensorStreamPort, pattern: AccessPattern, parallelism: Int, elements: Int, dataWidth: Int): Unit = {
-    val pipeline = Module(new PipelineControl(Seq(pattern), parallelism, elements, dataWidth))
     val running = RegInit(false.B)
-    pipeline.io.start := !running && memory.io.write.fire
-    pipeline.io.selection := 0.U
-    pipeline.io.sourceIsB := false.B
-    when(pipeline.io.start) { running := true.B }
-    consumer <> pipeline.io.out
-    memory.io.read <> pipeline.io.memory
+    val start = !running && memory.io.write.fire && memory.io.write.bits.last
+    val (read, busy) = MemoryConnections.read(pattern, start, memory.io.read,
+      parallelism, elements, dataWidth)
+    when(start) { running := true.B }
+    consumer <> read
     memory.io.read.release := output.fire && output.bits.last
     when(output.fire && output.bits.last) {
-      assert(!pipeline.io.busy, "Input traversal must drain before releasing storage")
+      assert(!busy || (read.fire && read.bits.last), "Input must finish before releasing storage")
       running := false.B
     }
   }
@@ -38,7 +37,7 @@ object MemoryHarness {
     val conv = Module(new Conv(inChannels, outChannels, height, width, kernelSize, stride, padding, parallelism, weightFile, biasFile))
 
     memory.io.write <> io.in
-    connectRead(memory, conv.io.in, conv.io.out, Window(Seq(inChannels, height, width), outChannels, Seq(kernelSize, kernelSize), Seq(stride, stride), Seq.fill(4)(padding)), parallelism, numElements, activationBitWidth)
+    connectRead(memory, conv.io.in, conv.io.out, Window(inChannels, outChannels, height, width, kernelSize, stride, padding), parallelism, numElements, activationBitWidth)
     io.out <> conv.io.out
   }
 
@@ -67,9 +66,9 @@ object MemoryHarness {
     val memory = Module(new TensorMemory(numnumElements, parallelism, bitWidth))
     memory.io.clear := false.B
     memory.io.length := numnumElements.U
-    val maxPool = Module(new MaxPool(inputShape, kernelShape, strides, pads, parallelism, bitWidth))
+    val maxPool = Module(new MaxPool(parallelism, bitWidth))
     memory.io.write <> io.in
-    connectRead(memory, maxPool.io.in, maxPool.io.out, Window(inputShape, inputShape.head, kernelShape, strides, pads, reduceChannels = false, paddingValue = -(BigInt(1) << (bitWidth - 1))), parallelism, numnumElements, bitWidth)
+    connectRead(memory, maxPool.io.in, maxPool.io.out, PoolWindow(inputShape, kernelShape, strides, pads, bitWidth), parallelism, numnumElements, bitWidth)
     io.out <> maxPool.io.out
   }
 

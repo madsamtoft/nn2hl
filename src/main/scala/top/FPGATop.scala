@@ -55,7 +55,7 @@ class FPGATop(modelName: String, parallelism: Int, clockFrequencyHz: Int = 10000
 
 object FPGATop extends App {
   require(args.length <= 4, "Usage: runMain top.FPGATop [model] [parallelism] [clockFrequencyHz] [baudRate]")
-  val modelName = args.headOption.orElse(sys.props.get("model")).getOrElse("simple_mnist_int8")
+  val modelName = args.headOption.orElse(sys.props.get("A_Other/model")).getOrElse("simple_mnist_int8")
   val parallelism = args.lift(1).orElse(sys.props.get("parallelism")).map(_.toInt).getOrElse(1)
   val clockFrequencyHz = args.lift(2).orElse(sys.props.get("clockFrequencyHz")).map(_.toInt).getOrElse(100000000)
   val baudRate = args.lift(3).orElse(sys.props.get("baudRate")).map(_.toInt).getOrElse(115200)

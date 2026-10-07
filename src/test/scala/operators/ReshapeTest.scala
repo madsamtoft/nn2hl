@@ -34,10 +34,10 @@ class ReshapeTest extends AnyFlatSpec with ChiselScalatestTester {
     it should s"reshape ${inputShape.mkString("x")} to ${outputShape.mkString("x")} with parallelism $parallelism - test $testIndex" in {
       require(inputShape.product == outputShape.product)
 
-      test(new Reshape(parallelism, activationBitWidth)).withAnnotations(Seq(
+      test(new Reshape(parallelism, activationBitWidth)).withAnnotations(testutil.SimulationBackend.select(Seq(
         WriteVcdAnnotation,
         VerilatorBackendAnnotation
-      )) { dut =>
+      ))) { dut =>
         dut.io.in.valid.poke(false.B)
         dut.io.out.ready.poke(false.B)
         dut.clock.step()

@@ -10,7 +10,7 @@ import stream.TensorStream.{counterWidth, laneAddress}
 import operators.common.MACArray
 import config.HardwareConfig._
 /** Stream-fed arithmetic. Counters below index parameter memories only.
-  * Activation traversal and padding are supplied by PipelineControl.
+  * Activation traversal and padding are supplied by the layer.
   */
 class Linear(inFeatures: Int, outFeatures: Int, parallelism: Int, weightFile: String, biasFile: String) extends Module {
   require(inFeatures > 0)

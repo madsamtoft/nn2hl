@@ -14,18 +14,27 @@ case class TensorLayout(shape: Seq[Int], bitWidth: Int) {
 case class PlannedNode(node: ModelNode, input: TensorLayout, output: TensorLayout)
 
 case class StagePlan(index: Int, nodes: Vector[PlannedNode]) {
-  require(nodes.nonEmpty)
+  require(nodes.size == 1, "Each operation must finish writing memory before the next starts")
   val input: TensorLayout = nodes.head.input
   val output: TensorLayout = nodes.last.output
-  val accessPattern: control.AccessPattern = NodeBuilder.accessPattern(nodes.head.node, input)
-  val hasMemoryOperator: Boolean = NodeBuilder.requiresMemory(nodes.head.node)
-  require(nodes.drop(1).forall(n => !NodeBuilder.requiresMemory(n.node)))
+  val accessPattern: control.AccessPattern = NodeSemantics.accessPattern(nodes.head.node, input)
+  val hasMemoryOperator: Boolean = NodeSemantics.requiresMemory(nodes.head.node)
 }
 
 case class ExecutionPlan(input: TensorLayout, output: TensorLayout, stages: Vector[StagePlan]) {
-  // Fused intermediate values never enter the large memories.
+  // Every operation result is stored before the following operation starts.
   val storedTensors: Seq[TensorLayout] = input +: stages.map(_.output)
-  val capacity: Int = storedTensors.map(_.elements).max
+  val capacity: Int =
+    (storedTensors.map(_.elements) ++ stages.collect {
+      case stage if stage.accessPattern.isInstanceOf[control.Window] =>
+        val w = stage.accessPattern.asInstanceOf[control.Window]
+        val slots = BigInt(w.outChannels) *
+          math.max(w.height * w.width,
+            w.outputHeight * w.outputWidth)
+        require(slots < Int.MaxValue,
+          "Convolution storage exceeds supported capacity")
+        slots.toInt
+    }).max
   val storageWidth: Int = storedTensors.map(_.bitWidth).max
 }
 
@@ -48,24 +57,18 @@ object ExecutionPlan {
     val input = inputLayout(model)
     var current = input
     var tensor = model.inputs.head.name
-    var group = Vector.empty[PlannedNode]
     var groups = Vector.empty[StagePlan]
     val produced = scala.collection.mutable.Set(tensor)
 
     model.nodes.foreach { node =>
       require(node.inputTensor == tensor, s"Two-buffer execution requires a single live chain: '${node.name}' reads '${node.inputTensor}', expected '$tensor'. Branches/skips need a tensor-lifetime allocator.")
       require(!produced(node.outputTensor), s"Tensor '${node.outputTensor}' is produced more than once")
-      if (NodeBuilder.requiresMemory(node) && group.nonEmpty) {
-        groups :+= StagePlan(groups.size, group)
-        group = Vector.empty
-      }
-      val next = NodeBuilder.outputLayout(node, current)
-      group :+= PlannedNode(node, current, next)
+      val next = NodeSemantics.outputLayout(node, current)
+      groups :+= StagePlan(groups.size, Vector(PlannedNode(node, current, next)))
       current = next
       tensor = node.outputTensor
       produced += tensor
     }
-    if (group.nonEmpty) { groups :+= StagePlan(groups.size, group) }
     val output = model.outputs.head
     require(output.tensor.getOrElse(output.name) == tensor, "Model output must be the final tensor in the execution chain")
     require(output.shape.nonEmpty && output.shape.head == 1 && output.shape.tail == current.shape, "Model output shape does not match the generated execution plan")

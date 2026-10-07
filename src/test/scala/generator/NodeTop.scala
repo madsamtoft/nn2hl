@@ -3,7 +3,6 @@ package generator
 import chisel3._
 import model._
 import memory.TensorMemory
-import control.PipelineControl
 import interfaces.TensorStreamIO
 
 class NodeTop(model: QuantizedModel, node: ModelNode, inputShape: Seq[Int], inputWidth: Int,
@@ -11,22 +10,22 @@ class NodeTop(model: QuantizedModel, node: ModelNode, inputShape: Seq[Int], inpu
   val io = IO(new TensorStreamIO(parallelism, inputWidth, outputWidth))
 
   val input = StreamTensor(io.in, inputShape, inputWidth, parallelism)
-  val output = if (NodeBuilder.requiresMemory(node)) {
+  val output = if (NodeSemantics.requiresMemory(node)) {
     val memory = Module(new TensorMemory(inputShape.product, parallelism, inputWidth))
     memory.io.clear := false.B
     memory.io.length := inputShape.product.U
     memory.io.write <> io.in
-    val pipeline = Module(new PipelineControl(Seq(NodeBuilder.accessPattern(node, TensorLayout(inputShape, inputWidth))), parallelism, inputShape.product, inputWidth))
     val running = RegInit(false.B)
-    pipeline.io.start := !running && io.in.fire
-    pipeline.io.selection := 0.U
-    pipeline.io.sourceIsB := false.B
-    when(pipeline.io.start) { running := true.B }
-    memory.io.read <> pipeline.io.memory
-    val result = NodeBuilder.buildTraversalNode(model, node, TraversalTensor(pipeline.io.out, inputShape, inputWidth, parallelism), parallelism)
+    val start = !running && io.in.fire && io.in.bits.last
+    val (read, busy) = MemoryConnections.read(NodeSemantics.accessPattern(node,
+      TensorLayout(inputShape, inputWidth)), start, memory.io.read,
+      parallelism, inputShape.product, inputWidth)
+    when(start) { running := true.B }
+    val result = NodeBuilder.buildTraversalNode(model, node,
+      TraversalTensor(read, inputShape, inputWidth, parallelism), parallelism)
     memory.io.read.release := result.port.fire && result.port.bits.last
     when(result.port.fire && result.port.bits.last) {
-      assert(!pipeline.io.busy, "Node cannot release storage with a pending traversal")
+      assert(!busy || (read.fire && read.bits.last), "Input must finish before releasing storage")
       running := false.B
     }
     result

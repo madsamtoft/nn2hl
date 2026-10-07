@@ -3,7 +3,6 @@ package generator
 import chisel3._
 import interfaces.{TraversalStreamPort, TensorStreamPort}
 import model._
-import control.{AccessPattern, Sequential, Window}
 import operators._
 import config.HardwareConfig._
 
@@ -19,37 +18,6 @@ object NodeBuilder {
                                     shape: Seq[Int], bitWidth: Int): StreamTensor = {
     opIn <> input.port
     StreamTensor(opOut, shape, bitWidth, input.lanes)
-  }
-
-  def requiresMemory(node: ModelNode): Boolean = node match {
-    case _: ConvNode | _: LinearNode | _: MaxPoolNode | _: SoftmaxNode => true
-    case _: ReLUNode | _: RequantizeNode | _: TanhNode | _: FlattenNode | _: ReshapeNode => false
-    case other => throw new IllegalArgumentException(s"Unsupported node type: ${other.nodeType}")
-  }
-
-  def outputLayout(node: ModelNode, input: TensorLayout): TensorLayout = {
-    def check(spec: QuantizedTensorSpec): Unit = require(spec.signed && spec.bits == input.bitWidth, s"${node.name}: incompatible signed input format")
-    node match {
-      case n: ConvNode => check(n.input); require(n.accumulator.signed); TensorLayout(n.outputShape, n.accumulator.bits)
-      case n: LinearNode => check(n.input); require(n.accumulator.signed); TensorLayout(n.outputShape, n.accumulator.bits)
-      case n: MaxPoolNode => check(n.input); require(n.output.signed && n.output.bits == input.bitWidth); TensorLayout(n.outputShape, n.output.bits)
-      case n: SoftmaxNode => check(n.input); require(n.output.signed && n.outputShape == input.shape); TensorLayout(n.outputShape, n.output.bits)
-      case n: TanhNode => check(n.input); require(n.output.signed && n.outputShape == input.shape); TensorLayout(n.outputShape, n.output.bits)
-      case n: RequantizeNode => require(n.output.signed); TensorLayout(input.shape, n.output.bits)
-      case n: FlattenNode => val result = TensorLayout(n.outputShape, input.bitWidth); require(result.elements == input.elements); result
-      case n: ReshapeNode => val result = TensorLayout(n.outputShape, input.bitWidth); require(result.elements == input.elements); result
-      case _: ReLUNode => input
-      case other => throw new IllegalArgumentException(s"Unsupported node type: ${other.nodeType}")
-    }
-  }
-
-  /** Model semantics are translated once; PipelineControl knows only access patterns. */
-  def accessPattern(node: ModelNode, input: TensorLayout): AccessPattern = node match {
-    case n: ConvNode => Window(input.shape, n.weight.shape.head, n.attributes.kernelShape, n.attributes.strides, n.attributes.pads, n.attributes.dilations)
-    case n: LinearNode => Sequential(input.shape, broadcastOutputs = Some(n.weight.shape.head))
-    case n: MaxPoolNode => Window(input.shape, input.shape.head, n.attributes.kernelShape, n.attributes.strides, n.attributes.pads, reduceChannels = false, paddingValue = -(BigInt(1) << (input.bitWidth - 1)))
-    case n: SoftmaxNode => Sequential(input.shape, axis = Some(n.attributes.axis), passes = 3, finalFlatPass = true)
-    case _ => Sequential(input.shape)
   }
 
   def buildTraversalNode(model: QuantizedModel, node: ModelNode, input: TraversalTensor, parallelism: Int): StreamTensor = {
@@ -158,10 +126,6 @@ object NodeBuilder {
     )
 
     val maxPool = Module(new MaxPool(
-      input.shape,
-      node.attributes.kernelShape,
-      node.attributes.strides,
-      node.attributes.pads,
       parallelism,
       input.bitWidth
     ))
