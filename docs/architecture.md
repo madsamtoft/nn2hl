@@ -30,3 +30,17 @@ Paths below are relative to `src/main/scala/` unless stated otherwise.
 - Default activations/weights are signed INT8; biases/accumulators are INT32. Preserve quantization, rounding, shapes, and stream handshake semantics across hardware and software references.
 
 Operators implement computation; scheduling, storage ownership, and traversal belong to their existing modules. When adding an operator, inspect extraction, model parsing, `NodeSemantics`, `NodeBuilder`, and software references for the required integration points. Use existing operator and generator tests as patterns.
+
+## Ping-pong execution
+
+`ModelExecutor` elaborates an `ExecutionStage` for every planned operation, but selects and activates only one stage at a time. The active stage reads the complete current tensor from one shared activation memory and writes its complete result to the other:
+
+```
+MemA -> Stage 0 -> MemB
+MemB -> Stage 1 -> MemA
+MemA -> Stage 2 -> MemB
+```
+
+`MemoryHandler` changes the source-memory selection only when it accepts the active stage's final output write. The next stage is launched after that completion, so consecutive stages have a complete-tensor memory boundary; they do not form a direct operator-to-operator streaming pipeline. Operators may still use streaming and pipelined logic internally.
+
+Every model node is a stage, including shape-only `Flatten` and `Reshape` nodes. They pass values through their local stage logic, but their complete outputs are still stored in the destination activation memory before the next stage starts. After the final stage, the executor drains the current source memory through the model output interface.
