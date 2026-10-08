@@ -29,3 +29,14 @@ Generate reusable Chisel hardware from quantized PyTorch/ONNX models using suppo
 - Retrain and verify one model: `make test-single MODEL=<name> PARALLELISM=1`
 
 Command side effects, broader checks, and configuration are documented in `docs/testing.md`.
+
+## Context
+
+- Read `docs/architecture.md` when changing architecture or module boundaries.
+- Read `docs/testing.md` when adding or changing test infrastructure.
+
+## Skills
+
+- Use `$analyze-timing` when investigating Vivado timing, critical paths, WNS, or timing regressions.
+- Use `$debug-reference-mismatch` when hardware outputs differ from software reference values.
+- Use `$add-operator` when adding support for a new neural-network operator.
