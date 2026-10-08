@@ -64,7 +64,7 @@ class DirectMemoryReadSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "return data one clock after acceptance and sustain one value per clock" in {
-    test(new DirectMemoryReadHarness).withAnnotations(Seq(WriteVcdAnnotation)) { dut =>
+    test(new DirectMemoryReadHarness).withAnnotations(testutil.SimulationBackend.select(Seq(WriteVcdAnnotation))) { dut =>
       load(dut, 0)
       dut.io.out.ready.poke(true.B)
       dut.io.requestAccepted.expect(true.B)
@@ -84,7 +84,7 @@ class DirectMemoryReadSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "hold first middle and final responses during stalls and restart cleanly" in {
-    test(new DirectMemoryReadHarness).withAnnotations(Seq(WriteVcdAnnotation)) { dut =>
+    test(new DirectMemoryReadHarness).withAnnotations(testutil.SimulationBackend.select(Seq(WriteVcdAnnotation))) { dut =>
       for (run <- 0 until 2) {
         load(dut, run * 10)
         dut.io.out.ready.poke(false.B)

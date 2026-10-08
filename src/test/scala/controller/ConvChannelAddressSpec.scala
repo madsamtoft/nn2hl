@@ -122,7 +122,7 @@ class ConvChannelAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
     val biases = hex(Seq(0, 0), 32)
     try {
       test(new ConvChannelAddressHarness(weights.toString, biases.toString))
-        .withAnnotations(Seq(WriteVcdAnnotation)) { dut =>
+        .withAnnotations(testutil.SimulationBackend.select(Seq(WriteVcdAnnotation))) { dut =>
           dut.clock.setTimeout(0)
           dut.io.in.valid.poke(false.B)
           dut.io.acceptOutput.poke(false.B)

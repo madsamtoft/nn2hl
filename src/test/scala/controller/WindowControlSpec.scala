@@ -40,7 +40,7 @@ class WindowControlSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "WindowControl"
 
   it should "read every 3x3 window of an 8x8 memory in convolution order" in {
-    test(new WindowMemoryHarness).withAnnotations(Seq(WriteVcdAnnotation)) { dut =>
+    test(new WindowMemoryHarness).withAnnotations(testutil.SimulationBackend.select(Seq(WriteVcdAnnotation))) { dut =>
       dut.io.start.poke(false.B)
       dut.io.advance.poke(false.B)
       dut.io.valid.expect(false.B)

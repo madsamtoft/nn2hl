@@ -28,7 +28,7 @@ class SequentialExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
 
   private def check(pool: Boolean, lanes: Int): Unit = {
     val model = fixture(pool)
-    test(new ModelExecutor(model, lanes)).withAnnotations(Seq(WriteVcdAnnotation)) { dut =>
+    test(new ModelExecutor(model, lanes)).withAnnotations(testutil.SimulationBackend.select(Seq(WriteVcdAnnotation))) { dut =>
       dut.clock.setTimeout(0)
       dut.io.in.valid.poke(false.B)
       dut.io.out.ready.poke(false.B)

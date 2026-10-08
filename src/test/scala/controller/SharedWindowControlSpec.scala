@@ -15,7 +15,7 @@ class SharedWindowControlSpec extends AnyFlatSpec with ChiselScalatestTester {
       Window(1, 3, 2, 4, 1, 1, 0),
       Window(3, 1, 2, 2, 3, 1, 2),
       Window(1, 1, 1, 1, 1, 1, 0))
-    test(new WindowControl(WindowLimits(windows), 64)).withAnnotations(Seq(WriteVcdAnnotation)) { dut =>
+    test(new WindowControl(WindowLimits(windows), 64)).withAnnotations(testutil.SimulationBackend.select(Seq(WriteVcdAnnotation))) { dut =>
       def config(p: Window): Unit = {
         dut.io.config.inChannels.poke(p.inChannels.U)
         dut.io.config.outChannels.poke(p.outChannels.U)

@@ -15,7 +15,7 @@ class ConvThroughputSpec extends AnyFlatSpec with ChiselScalatestTester {
     val biases = writeHex(Seq(BigInt(0), BigInt(0)), 32)
     try {
       test(new ConvChannelAddressHarness(weights.toString, biases.toString))
-        .withAnnotations(Seq(WriteVcdAnnotation)) { dut =>
+        .withAnnotations(testutil.SimulationBackend.select(Seq(WriteVcdAnnotation))) { dut =>
           dut.clock.setTimeout(0)
           dut.io.in.valid.poke(false.B)
           dut.io.acceptOutput.poke(true.B)

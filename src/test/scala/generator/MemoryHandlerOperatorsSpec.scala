@@ -38,7 +38,7 @@ class MemoryHandlerOperatorsSpec extends AnyFlatSpec with ChiselScalatestTester 
       for (withSoftmax <- Seq(false, true)) {
         val model = if (withSoftmax) fixture(Seq(linear, requant, softmax), "output", 8)
                     else fixture(Seq(linear), "sums", 32)
-        test(new ModelExecutor(model, 1)).withAnnotations(Seq(WriteVcdAnnotation)) { dut =>
+        test(new ModelExecutor(model, 1)).withAnnotations(testutil.SimulationBackend.select(Seq(WriteVcdAnnotation))) { dut =>
           dut.clock.setTimeout(0)
           dut.io.in.valid.poke(false.B)
           dut.io.out.ready.poke(false.B)

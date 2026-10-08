@@ -54,7 +54,7 @@ class MaxPoolTest extends AnyFlatSpec with ChiselScalatestTester {
   private def runTest(inputShape: Seq[Int], kernelShape: Seq[Int], strides: Seq[Int], pads: Seq[Int],
                       bitWidth: Int, input: Seq[Int]): Unit = {
     val expected = referenceMaxPool(input, inputShape, kernelShape, strides, pads)
-    test(new MaxPoolMemoryHarness(inputShape, kernelShape, strides, pads, bitWidth)) { dut =>
+    test(new MaxPoolMemoryHarness(inputShape, kernelShape, strides, pads, bitWidth)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
       dut.io.in.valid.poke(false.B)
       dut.io.out.ready.poke(false.B)
 

@@ -39,7 +39,7 @@ class TensorMemoryTest extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "fill before reading, return signed data in one cycle and reuse storage" in {
-    test(new TensorMemory(10, 1, 8)).withAnnotations(Seq(WriteVcdAnnotation)) { dut =>
+    test(new TensorMemory(10, 1, 8)).withAnnotations(testutil.SimulationBackend.select(Seq(WriteVcdAnnotation))) { dut =>
       initialize(dut, 10)
       for (run <- 0 until 2) {
         val values = (0 until 10).map(i => i - 5 + run)
@@ -74,7 +74,7 @@ class TensorMemoryTest extends AnyFlatSpec with ChiselScalatestTester {
 
   it should "store controller-supplied physical addresses and clear for a new tensor" in {
     test(new TensorMemory(32, 1, 32, addressedWrites = true))
-      .withAnnotations(Seq(WriteVcdAnnotation)) { dut =>
+      .withAnnotations(testutil.SimulationBackend.select(Seq(WriteVcdAnnotation))) { dut =>
         initialize(dut, 18)
         val addresses = (0 until 9) ++ (16 until 25)
         val values = (0 until 18).map(i => 100 + i)
@@ -105,7 +105,7 @@ class TensorMemoryTest extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "preserve an accepted response while clearing the completed tensor" in {
-    test(new TensorMemory(8, 1, 8)) { dut =>
+    test(new TensorMemory(8, 1, 8)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
       initialize(dut, 2)
       for (i <- 0 until 2) {
         dut.io.write.valid.poke(true.B)

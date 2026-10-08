@@ -29,6 +29,7 @@ LEARNING_RATE ?= 1e-3
 TEST_VECTORS ?= 1
 PARALLELISM  ?= 4
 VERIFY       ?= false
+SIMULATOR    ?= verilator
 
 # ============================================================================
 # Directories
@@ -52,6 +53,7 @@ SBT = sbt \
 	-Dmodel=$(QUANT_MODEL) \
 	-Dtests=$(TEST_VECTORS) \
 	-Dparallelism=$(PARALLELISM) \
+	-Dsimulator=$(SIMULATOR) \
 	-DrequantizeFractionalBits=$(REQUANTIZE_FRACTIONAL_BITS) \
 	-DsoftmaxFractionalBits=$(SOFTMAX_FRACTIONAL_BITS) \
 	-Dnn2hl.verify=$(VERIFY)

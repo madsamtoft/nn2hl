@@ -29,7 +29,7 @@ class SharedConvSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "load two different layer configurations and finish each stored result before switching" in {
-    test(new ModelExecutor(model, 1)).withAnnotations(Seq(WriteVcdAnnotation)) { dut =>
+    test(new ModelExecutor(model, 1)).withAnnotations(testutil.SimulationBackend.select(Seq(WriteVcdAnnotation))) { dut =>
       dut.clock.setTimeout(0)
       dut.io.in.valid.poke(false.B)
       dut.io.out.ready.poke(false.B)
@@ -60,7 +60,7 @@ class SharedConvSpec extends AnyFlatSpec with ChiselScalatestTester {
   it should "store the 4x4 one-to-two-channel result with spacing 16 and drain both channels" in {
     val fixture = ModelLoader.loadFrom(Paths.get("src/test/resources/models/channel_address_int8/model.json"))
     assert(ExecutionPlan.build(fixture).capacity == 32)
-    test(new ModelExecutor(fixture, 1)).withAnnotations(Seq(WriteVcdAnnotation)) { dut =>
+    test(new ModelExecutor(fixture, 1)).withAnnotations(testutil.SimulationBackend.select(Seq(WriteVcdAnnotation))) { dut =>
       dut.clock.setTimeout(0)
       dut.io.in.valid.poke(false.B)
       dut.io.out.ready.poke(false.B)

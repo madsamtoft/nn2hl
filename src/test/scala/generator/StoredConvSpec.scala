@@ -28,7 +28,7 @@ class StoredConvSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
     val plan = ExecutionPlan.build(model)
     assert(plan.stages.size == 2 && plan.stages.head.output.bitWidth == 32)
-    test(new ModelExecutor(model, 1)).withAnnotations(Seq(WriteVcdAnnotation)) { dut =>
+    test(new ModelExecutor(model, 1)).withAnnotations(testutil.SimulationBackend.select(Seq(WriteVcdAnnotation))) { dut =>
       dut.clock.setTimeout(0)
       dut.io.in.valid.poke(false.B)
       dut.io.out.ready.poke(false.B)

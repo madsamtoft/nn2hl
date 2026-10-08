@@ -36,7 +36,7 @@ class MACTest extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "start a new accumulation when first is high" in {
-    test(new MAC(dataWidth, accWidth)) { dut =>
+    test(new MAC(dataWidth, accWidth)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
       val x1 = randomSigned(dataWidth)
       val y1 = randomSigned(dataWidth)
       val x2 = randomSigned(dataWidth)
@@ -66,7 +66,7 @@ class MACTest extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "not update the accumulator when enable is low" in {
-    test(new MAC(dataWidth, accWidth)) { dut =>
+    test(new MAC(dataWidth, accWidth)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
       val x1 = randomSigned(dataWidth)
       val y1 = randomSigned(dataWidth)
 
@@ -97,7 +97,7 @@ class MACTest extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "accumulate the result correctly over multiple cycles" in {
-    test(new MAC(dataWidth, accWidth)) { dut =>
+    test(new MAC(dataWidth, accWidth)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
       val repetitions = 5
       var accumulatedResult = BigInt(0)
 

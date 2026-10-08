@@ -14,7 +14,7 @@ class ReadLayoutSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
   it should "read both convolution input channels across reserved gaps" in {
     val p = Window(2, 1, 3, 3, 2, 1, 0)
-    test(new WindowControl(WindowLimits(Seq(p)), 32, physicalLayout = true)) { dut =>
+    test(new WindowControl(WindowLimits(Seq(p)), 32, physicalLayout = true)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
       dut.io.config.inChannels.poke(2.U); dut.io.config.outChannels.poke(1.U)
       dut.io.config.height.poke(3.U); dut.io.config.inputWidth.poke(3.U)
       dut.io.config.kernelSize.poke(2.U); dut.io.config.stride.poke(1.U)
@@ -34,7 +34,7 @@ class ReadLayoutSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
   it should "read pooling channels using the supplied physical spacing" in {
     val p = PoolWindow(Seq(2,3,3), Seq(2,2), Seq(1,1), Seq(0,0,0,0), 8)
-    test(new PoolControl(p, 32, physicalLayout = true)) { dut =>
+    test(new PoolControl(p, 32, physicalLayout = true)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
       layout(dut.io.inputLayout.get, true)
       dut.io.advance.poke(false.B); dut.io.start.poke(true.B); dut.clock.step()
       dut.io.start.poke(false.B)
@@ -46,7 +46,7 @@ class ReadLayoutSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
   it should "skip gaps on repeated sequential reads and keep addresses stable during stalls" in {
-    test(new SequentialTraversal(Sequential(Seq(2,3,3), broadcastOutputs = Some(2)), 1, 32, 8, physicalLayout = true)) { dut =>
+    test(new SequentialTraversal(Sequential(Seq(2,3,3), broadcastOutputs = Some(2)), 1, 32, 8, physicalLayout = true)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
       for (spaced <- Seq(true, false)) {
         layout(dut.io.inputLayout.get, spaced)
         dut.io.advance.poke(false.B); dut.io.start.poke(true.B); dut.clock.step()

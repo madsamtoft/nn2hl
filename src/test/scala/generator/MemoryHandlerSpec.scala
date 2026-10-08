@@ -8,7 +8,7 @@ class MemoryHandlerSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "one shared memory handler"
 
   it should "route all operations, swap only on final writes and reuse both memories" in {
-    test(new MemoryHandler(32, 16, 4)).withAnnotations(Seq(WriteVcdAnnotation)) { dut =>
+    test(new MemoryHandler(32, 16, 4)).withAnnotations(testutil.SimulationBackend.select(Seq(WriteVcdAnnotation))) { dut =>
       dut.io.loading.poke(true.B)
       dut.io.load.valid.poke(false.B)
       dut.io.load.bits.laneValid(0).poke(true.B)

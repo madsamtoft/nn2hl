@@ -7,6 +7,7 @@ Test / javaOptions ++= Seq(
   sys.props.get("model").map(value => s"-Dmodel=$value"),
   sys.props.get("tests").map(value => s"-Dtests=$value"),
   sys.props.get("parallelism").map(v => s"-Dparallelism=$v"),
+  sys.props.get("simulator").map(v => s"-Dsimulator=$v"),
   sys.props.get("requantizeFractionalBits").map(v => s"-DrequantizeFractionalBits=$v"),
   sys.props.get("softmaxFractionalBits").map(v => s"-DsoftmaxFractionalBits=$v"),
   sys.props.get("nn2hl.verify").map(v => s"-Dnn2hl.verify=$v")

@@ -43,7 +43,7 @@ class LayerMemorySpec extends AnyFlatSpec with ChiselScalatestTester {
 
   private def check(pattern: AccessPattern, values: Seq[Int], width: Int,
                     expected: Seq[Int], taps: Int): Unit = {
-    test(new LayerReadHarness(pattern, values, width)) { dut =>
+    test(new LayerReadHarness(pattern, values, width)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
       dut.io.start.poke(false.B)
       dut.io.out.ready.poke(false.B)
       dut.clock.step()
