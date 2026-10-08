@@ -50,27 +50,17 @@ class ConvChannelAddressHarness(weightFile: String, biasFile: String) extends Mo
   handler.io.writeConfig.addressed := true.B
 
   val pattern = Window(1, 2, 4, 4, 2, 1, 0)
-  val window = Module(new WindowControl(WindowLimits(Seq(pattern)), 32, physicalLayout = true))
+  val window = Module(new WindowControl(WindowLimits(Seq(pattern)), 32, 32))
   WindowConfig.assign(window.io.config, pattern)
-  window.io.inputLayout.get := 0.U.asTypeOf(window.io.inputLayout.get)
-  window.io.start := start
-
-  val descriptor = Wire(new TraversalRequest(1, 32, 32))
-  descriptor := 0.U.asTypeOf(descriptor)
-  descriptor.address(0) := window.io.address
-  descriptor.enable(0) := window.io.valid && !window.io.padding
-  descriptor.laneValid(0) := window.io.valid
-  descriptor.first := window.io.first
-  descriptor.endGroup := window.io.endGroup
-  descriptor.last := window.io.last
-  handler.io.read.request := descriptor
+  window.io.traversal.start := start
+  handler.io.read.request := window.io.traversal.request
   val read = handler.io.read.out
-  window.io.advance := handler.io.read.advance
+  window.io.traversal.advance := handler.io.read.advance
 
   val conv = Module(new Conv(1, 2, 4, 4, 2, 1, 0, weightFile, biasFile))
   conv.io.in <> read
   io.tapFire := read.fire
-  io.inputAddress := RegEnable(window.io.address, handler.io.read.advance)
+  io.inputAddress := RegEnable(window.io.traversal.request.address(0), handler.io.read.advance)
   io.tapData := read.bits.data(0)
   io.first := read.bits.first
   io.endGroup := read.bits.endGroup
@@ -79,7 +69,7 @@ class ConvChannelAddressHarness(weightFile: String, biasFile: String) extends Mo
   // The handler owns actual A/B RAM; this observation mirror also checks unwritten gaps.
   val outputMemory = RegInit(VecInit(Seq.fill(32)((-1).S(32.W))))
   val done = RegInit(false.B)
-  val writeAddress = window.io.outputAddress // The actual controller owns output ordering.
+  val writeAddress = window.io.output.address // The actual controller owns output ordering.
   handler.io.write.stream.valid := conv.io.out.valid && io.acceptOutput && !done
   handler.io.write.stream.bits.data(0) := conv.io.out.bits.data(0)
   handler.io.write.stream.bits.laneValid(0) := true.B
@@ -94,10 +84,10 @@ class ConvChannelAddressHarness(weightFile: String, biasFile: String) extends Mo
   io.done := done
   io.inspectData := outputMemory(io.inspectAddress)
 
-  window.io.outputAdvance := conv.io.out.fire
+  window.io.output.advance := conv.io.out.fire
 
   when(conv.io.out.fire) {
-    assert(conv.io.out.bits.last === window.io.outputLast,
+    assert(conv.io.out.bits.last === window.io.output.last,
       "Final result must be channel 1 position 8")
     outputMemory(writeAddress) := conv.io.out.bits.data(0)
     when(conv.io.out.bits.last) { done := true.B }

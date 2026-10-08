@@ -28,36 +28,23 @@ object HandlerHarness {
                  capacity: Int, width: Int): TraversalRequest = {
     val tap = Wire(new TraversalRequest(1, capacity, width))
     tap := 0.U.asTypeOf(tap)
-    def scalar(address: UInt, valid: Bool, padding: Bool, first: Bool,
-               end: Bool, last: Bool, fill: BigInt): Unit = {
-      tap.address(0) := address
-      tap.enable(0) := valid && !padding
-      tap.laneValid(0) := valid
-      tap.first := first
-      tap.endGroup := end
-      tap.last := last
-      tap.paddingValue := fill.S(width.W)
-    }
     val packed = Wire(new ReadLayout(capacity))
     packed := 0.U.asTypeOf(packed)
     packed.channelElements := 1.U
     packed.channelStride := 1.U
     pattern match {
       case p: Window =>
-        val c = Module(new WindowControl(WindowLimits(Seq(p)), capacity, physicalLayout = true))
+        val c = Module(new WindowControl(WindowLimits(Seq(p)), capacity, width))
         WindowConfig.assign(c.io.config, p)
-        c.io.inputLayout.get := packed
-        c.io.start := start
-        c.io.advance := advance
-        c.io.outputAdvance := false.B
-        scalar(c.io.address, c.io.valid, c.io.padding, c.io.first, c.io.endGroup, c.io.last, 0)
+        c.io.traversal.start := start
+        c.io.traversal.advance := advance
+        c.io.output.advance := false.B
+        tap := c.io.traversal.request
       case p: PoolWindow =>
-        val c = Module(new PoolControl(p, capacity, physicalLayout = true))
-        c.io.inputLayout.get := packed
+        val c = Module(new PoolControl(p, capacity, width))
         c.io.start := start
         c.io.advance := advance
-        scalar(c.io.address, c.io.valid, c.io.padding, c.io.first, c.io.endGroup, c.io.last,
-          -(BigInt(1) << (p.bitWidth - 1)))
+        tap := c.io.request
       case p: Sequential =>
         val c = Module(new SequentialTraversal(p, 1, capacity, width, physicalLayout = true))
         c.io.inputLayout.get := packed

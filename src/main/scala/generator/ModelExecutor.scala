@@ -81,7 +81,7 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int) extends Module {
   })
   val sharedWindow = if (windows.nonEmpty) {
     val limits = WindowLimits(windows)
-    val controller = Module(new WindowControl(limits, plan.capacity, physicalLayout = true))
+    val controller = Module(new WindowControl(limits, plan.capacity, plan.storageWidth))
     controller.suggestName("sharedWindow")
     val rows = VecInit(plan.stages.map { entry =>
       val row = Wire(new WindowConfig(limits))
@@ -93,23 +93,12 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int) extends Module {
     })
     val isConv = VecInit(plan.stages.map(_.accessPattern.isInstanceOf[Window].B))
     controller.io.config := rows(stageIndex)
-    controller.io.inputLayout.get := inputLayout
-    controller.io.start := state === launch && isConv(stageIndex)
-    controller.io.advance := false.B
-    controller.io.outputAdvance := false.B
+    controller.io.traversal.start := state === launch && isConv(stageIndex)
+    controller.io.traversal.advance := false.B
+    controller.io.output.advance := false.B
     Some(controller)
   } else None
 
-  def scalar(tap: TraversalRequest, address: UInt, valid: Bool, padding: Bool,
-             first: Bool, endGroup: Bool, last: Bool, fill: BigInt): Unit = {
-    tap.address(0) := address
-    tap.enable(0) := valid && !padding
-    tap.laneValid(0) := valid
-    tap.first := first
-    tap.endGroup := endGroup
-    tap.last := last
-    tap.paddingValue := fill.S(plan.storageWidth.W)
-  }
   val stages = plan.stages.map { entry =>
     val stage = Module(new ExecutionStage(model, entry, 1))
     stage.suggestName(s"stage_${entry.index}")
@@ -125,14 +114,13 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int) extends Module {
     entry.accessPattern match {
       case p: Window =>
         val controller = sharedWindow.get
-        scalar(tap, controller.io.address, controller.io.valid, controller.io.padding,
-          controller.io.first, controller.io.endGroup, controller.io.last, 0)
+        tap := controller.io.traversal.request
         when(running) {
-          controller.io.advance := handler.io.read.advance
-          controller.io.outputAdvance := handler.io.write.stream.fire
-          handler.io.write.address := controller.io.outputAddress
+          controller.io.traversal.advance := handler.io.read.advance
+          controller.io.output.advance := handler.io.write.stream.fire
+          handler.io.write.address := controller.io.output.address
           when(stage.io.out.valid) {
-            assert(controller.io.outputValid && stage.io.out.bits.last === controller.io.outputLast,
+            assert(controller.io.output.valid && stage.io.out.bits.last === controller.io.output.last,
               "Convolution output position mismatch")
           }
         }
@@ -143,13 +131,11 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int) extends Module {
           outputLayout.channelStride := math.max(p.height * p.width, p.outputHeight * p.outputWidth).U
         }
       case p: PoolWindow =>
-        val controller = Module(new PoolControl(p, plan.capacity, physicalLayout = true))
-        controller.io.inputLayout.get := inputLayout
+        val controller = Module(new PoolControl(p, plan.capacity, plan.storageWidth,
+          inputChannelStride(entry.index, p.shape)))
         controller.io.start := starting
         controller.io.advance := handler.io.read.advance && running
-        scalar(tap, controller.io.address, controller.io.valid, controller.io.padding,
-          controller.io.first, controller.io.endGroup, controller.io.last,
-          -(BigInt(1) << (p.bitWidth - 1)))
+        tap := controller.io.request
       case p: Sequential =>
         val controller = Module(new SequentialTraversal(p, 1, plan.capacity, plan.storageWidth,
           staticChannelStride = inputChannelStride(entry.index, p.shape)))

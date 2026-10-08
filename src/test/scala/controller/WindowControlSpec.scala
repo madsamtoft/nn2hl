@@ -21,18 +21,18 @@ class WindowMemoryHarness extends Module {
   })
 
   val pattern = Window(1, 1, 8, 8, 3, 1, 0)
-  val controller = Module(new WindowControl(WindowLimits(Seq(pattern)), capacity = 64))
+  val controller = Module(new WindowControl(WindowLimits(Seq(pattern)), capacity = 64, dataWidth = 8))
   WindowConfig.assign(controller.io.config, pattern)
   val memory = VecInit((0 until 64).map(_.U(8.W)))
-  controller.io.start := io.start
-  controller.io.advance := io.advance
-  controller.io.outputAdvance := false.B
-  io.address := controller.io.address
-  io.valid := controller.io.valid
-  io.padding := controller.io.padding
-  io.first := controller.io.first
-  io.endGroup := controller.io.endGroup
-  io.last := controller.io.last
+  controller.io.traversal.start := io.start
+  controller.io.traversal.advance := io.advance
+  controller.io.output.advance := false.B
+  io.address := controller.io.traversal.request.address(0)
+  io.valid := controller.io.traversal.request.laneValid(0)
+  io.padding := !controller.io.traversal.request.enable(0)
+  io.first := controller.io.traversal.request.first
+  io.endGroup := controller.io.traversal.request.endGroup
+  io.last := controller.io.traversal.request.last
   io.data := Mux(io.valid && !io.padding, memory(io.address), 0.U)
 }
 
