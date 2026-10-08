@@ -158,4 +158,60 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
       }
     }
   }
+
+  it should "retain data and tensor metadata through output stalls" in {
+    val inputWidth = 32
+    val outputWidth = 8
+    val scale = 0.003081979585335545
+    val outputZeroPoint = 0
+    val values = Seq(BigInt(-1000000), BigInt(-1), BigInt(0), BigInt(1), BigInt(1000000))
+    val expected = values.map(reference(_, outputWidth, scale, outputZeroPoint))
+
+    test(new Requantize(inputWidth, outputWidth, scale, outputZeroPoint)).withAnnotations(
+      testutil.SimulationBackend.select(Seq(VerilatorBackendAnnotation))) { dut =>
+      dut.io.in.valid.poke(false.B)
+      dut.io.out.ready.poke(false.B)
+      dut.clock.step()
+
+      var inputIndex = 0
+      var outputIndex = 0
+      var cycle = 0
+      var held: Option[(BigInt, Boolean)] = None
+
+      while (outputIndex < expected.length) {
+        val ready = cycle % 4 != 1 && cycle % 7 != 3
+        dut.io.out.ready.poke(ready.B)
+        if (inputIndex < values.length) {
+          dut.io.in.valid.poke(true.B)
+          dut.io.in.bits.data(0).poke(values(inputIndex).S)
+          dut.io.in.bits.laneValid(0).poke(true.B)
+          dut.io.in.bits.last.poke((inputIndex == values.length - 1).B)
+        } else {
+          dut.io.in.valid.poke(false.B)
+        }
+
+        val outValid = dut.io.out.valid.peek().litToBoolean
+        val outFire = outValid && ready
+        held.foreach { case (value, last) =>
+          dut.io.out.valid.expect(true.B, "valid was withdrawn during a stall")
+          dut.io.out.bits.data(0).expect(value.S, "data changed during a stall")
+          dut.io.out.bits.last.expect(last.B, "last changed during a stall")
+        }
+        if (outValid) {
+          dut.io.out.bits.laneValid(0).expect(true.B)
+          dut.io.out.bits.data(0).expect(expected(outputIndex).S)
+          dut.io.out.bits.last.expect((outputIndex == expected.length - 1).B)
+        }
+
+        val inFire = inputIndex < values.length && dut.io.in.ready.peek().litToBoolean
+        held = if (outValid && !ready) Some((dut.io.out.bits.data(0).peek().litValue,
+          dut.io.out.bits.last.peek().litToBoolean)) else None
+        dut.clock.step()
+        if (inFire) { inputIndex += 1 }
+        if (outFire) { outputIndex += 1 }
+        cycle += 1
+        assert(cycle < 100, "Timed out while draining stalled Requantize output")
+      }
+    }
+  }
 }

@@ -20,6 +20,7 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
 
   it should "match the reference vectors through ping-pong execution" in {
     require(repetitions > 0, s"Expected a positive reference vector count, found $repetitions")
+    require(parallelism == 1, "ModelTopTest measures the implemented P=1 execution; P>1 values are projections only")
 
     val model = ModelLoader.load(modelName)
 
@@ -73,14 +74,17 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
       dut.io.out.ready.poke(false.B)
       dut.clock.step()
 
-      for ((inputPath, outputPath, input, expected) <- vectors) {
+      for (((inputPath, outputPath, input, expected), vectorIndex) <- vectors.zipWithIndex) {
         val maxCycles = timeoutModelCycles(model, parallelism)
         val clue = s"Model $modelName, $inputPath -> $outputPath"
 
-        sendTensor(dut.clock, dut.io.in, input)
-        val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles, clue)
+        val inputCycles = sendTensor(dut.clock, dut.io.in, input)
+        val outputCycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles, clue)
+        // The initial clock establishes the idle handshake state for the first transaction.
+        val setupCycles = if (vectorIndex == 0) 1L else 0L
+        val cycles = setupCycles + inputCycles + outputCycles
 
-        info(s"Model produced ${tensorTransferCount(expected.length, parallelism)} output Transfers in $cycles cycles")
+        info(s"Model output (${tensorTransferCount(expected.length, parallelism)} transfers)\n${formatCycleCount(cycles, parallelism)}")
 
         dut.io.out.valid.expect(false.B)
         dut.io.in.ready.expect(true.B)

@@ -15,6 +15,7 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
   private val parallelism = sys.props.get("parallelism").map(_.toInt).getOrElse(1)
 
   require(repetitions > 0, s"Expected a positive reference vector count, got $repetitions")
+  require(parallelism == 1, "ModelReferenceTest measures the implemented P=1 execution; P>1 values are projections only")
 
   println(s"Testing model: $modelName")
   private val model = ModelLoader.load(modelName)
@@ -42,25 +43,28 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
           dut.io.out.ready.poke(false.B)
           dut.clock.step()
 
-          for ((inputPath, outputPath) <- vectors) {
+          for (((inputPath, outputPath), vectorIndex) <- vectors.zipWithIndex) {
             val input = readHex(inputPath, inputInfo.bits, inputInfo.signed)
             val expected = readHex(outputPath, outputInfo.bits, outputInfo.signed)
 
             input.length shouldBe inputInfo.shape.product
             expected.length shouldBe outputInfo.shape.product
 
-            val expectedNodeCycles = expectedCycles(model, node, parallelism)
             val maxCycles = timeoutCycles(model, node, parallelism)
 
-            if (isStreamingNode(node)) {
+            val executionCycles = if (isStreamingNode(node)) {
               transferTensor(dut.clock, dut.io.in, dut.io.out, input, expected, s"${node.name}: $inputPath -> $outputPath")
             } else {
-              sendTensor(dut.clock, dut.io.in, input)
-              val cycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles, s"${node.name}: $inputPath -> $outputPath")
-              info(s"${node.name} produced output in $cycles cycles (expected $expectedNodeCycles)")
+              val inputCycles = sendTensor(dut.clock, dut.io.in, input)
+              val outputCycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles, s"${node.name}: $inputPath -> $outputPath")
               dut.io.out.valid.expect(false.B)
               dut.io.in.ready.expect(true.B)
+              inputCycles + outputCycles
             }
+            // The initial clock establishes the idle handshake state for the first transaction.
+            val setupCycles = if (vectorIndex == 0) 1L else 0L
+            val cycles = setupCycles + executionCycles
+            info(s"${node.name}\n${formatCycleCount(cycles, parallelism)}")
           }
         }
       } finally {

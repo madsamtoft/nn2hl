@@ -88,8 +88,10 @@ object TestUtils {
     port.bits.last.expect((beat == beats - 1).B, s"$clue last, beat $beat")
   }
 
-  def sendTensor(clock: Clock, port: TensorStreamPort, values: Seq[BigInt]): Unit = {
+  /** Sends one tensor and returns the number of clock cycles consumed by its handshakes. */
+  def sendTensor(clock: Clock, port: TensorStreamPort, values: Seq[BigInt]): Long = {
     val beats = tensorTransferCount(values.length, port.bits.data.length)
+    var cycles = 0L
     port.valid.poke(false.B)
 
     for (beat <- 0 until beats) {
@@ -97,10 +99,13 @@ object TestUtils {
       port.valid.poke(true.B)
       while (!port.ready.peek().litToBoolean) {
         clock.step()
+        cycles += 1
       }
       clock.step()
+      cycles += 1
       port.valid.poke(false.B)
     }
+    cycles
   }
 
   def receiveTensor(clock: Clock, port: TensorStreamPort, expected: Seq[BigInt], maxCycles: Long,
@@ -130,8 +135,9 @@ object TestUtils {
     cycles
   }
 
+  /** Transfers one tensor through a streaming node and returns the simulated clock cycles. */
   def transferTensor(clock: Clock, input: TensorStreamPort, output: TensorStreamPort,
-                     values: Seq[BigInt], expected: Seq[BigInt], clue: String = ""): Unit = {
+                     values: Seq[BigInt], expected: Seq[BigInt], clue: String = ""): Long = {
     require(values.length == expected.length, s"Streaming transfer changes element count: ${values.length} != ${expected.length}")
     require(input.bits.data.length == output.bits.data.length, "Input and output TensorTransfer lane counts differ")
 
@@ -173,6 +179,7 @@ object TestUtils {
 
     input.valid.poke(false.B)
     output.ready.poke(false.B)
+    cycles
   }
 
   def inputFormat(model: QuantizedModel): QuantizedFormat = {
@@ -222,8 +229,8 @@ object TestUtils {
     vectorDirectory(modelName).resolve("nodes").resolve(directoryName)
   }
 
-  def expectedCycles(model: QuantizedModel, node: ModelNode, parallelism: Int): Long = {
-    // Conservative watchdog estimate, not a cycle-exact expectation. Memory
+  def watchdogCycleEstimate(model: QuantizedModel, node: ModelNode, parallelism: Int): Long = {
+    // Conservative watchdog estimate, not a cycle-exact measurement. Memory
     // operators include request capture, response buffering and operand registration per read.
     val inputInfo = nodeInputInfo(model, node)
     val outputInfo = nodeOutputInfo(model, node)
@@ -267,20 +274,20 @@ object TestUtils {
   }
 
   def timeoutCycles(model: QuantizedModel, node: ModelNode, parallelism: Int): Long = {
-    val expected = expectedCycles(model, node, parallelism)
-    if (expected == 0) {
+    val estimate = watchdogCycleEstimate(model, node, parallelism)
+    if (estimate == 0) {
       1L
     } else {
       // 50% safety margin, with at least 100 extra cycles
-      expected + math.max(expected / 2L, 100L)
+      estimate + math.max(estimate / 2L, 100L)
     }
   }
 
   // Conservative scheduling bound, including bank conflicts, register drain and model I/O.
-  def expectedModelCycles(model: QuantizedModel, parallelism: Int): Long = {
+  def modelWatchdogCycleEstimate(model: QuantizedModel, parallelism: Int): Long = {
     val plan = ExecutionPlan.build(model)
     def beats(elements: Int): Long = (elements.toLong + parallelism - 1) / parallelism
-    val work = model.nodes.map(node => expectedCycles(model, node, parallelism)).sum
+    val work = model.nodes.map(node => watchdogCycleEstimate(model, node, parallelism)).sum
     val boundaries = plan.stages.map { stage =>
       val prefixRead = if (stage.hasMemoryOperator) 0L else 5L * beats(stage.input.elements)
       prefixRead + 2L * (stage.nodes.size + 1) + 3L * beats(stage.output.elements) + 2L
@@ -289,9 +296,25 @@ object TestUtils {
   }
 
   def timeoutModelCycles(model: QuantizedModel, parallelism: Int): Long = {
-    val expected = expectedModelCycles(model, parallelism)
-    expected + math.max(expected / 2L, 100L)
+    val estimate = modelWatchdogCycleEstimate(model, parallelism)
+    estimate + math.max(estimate / 2L, 100L)
   }
+
+  /**
+   * Returns an ideal projection from an actual P=1 simulation measurement.
+   *
+   * The test boundary cannot reliably identify serial setup, drain, or stage-transition
+   * work. It therefore treats all measured cycles as parallelizable and uses integer
+   * ceiling division. The result is informational; only P=1 is simulated.
+   */
+  def projectedCycles(measuredCycles: Long, parallelism: Int): Long = {
+    require(measuredCycles >= 0, s"Measured cycle count must be non-negative, got $measuredCycles")
+    require(parallelism > 0, s"Projection parallelism must be positive, got $parallelism")
+    measuredCycles / parallelism + (if (measuredCycles % parallelism == 0) 0 else 1)
+  }
+
+  def formatCycleCount(measuredCycles: Long, parallelism: Int): String =
+    s"Measured cycles: $measuredCycles (projected: ${projectedCycles(measuredCycles, parallelism)} at P=$parallelism)"
 
   def wrapSigned(value: BigInt, bits: Int): BigInt = {
     val modulus = BigInt(1) << bits

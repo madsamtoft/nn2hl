@@ -62,4 +62,17 @@ class ReadLayoutSpec extends AnyFlatSpec with ChiselScalatestTester {
       }
     }
   }
+
+  it should "use the planned channel stride without a runtime layout divider" in {
+    test(new SequentialTraversal(Sequential(Seq(3,3,3), broadcastOutputs = Some(2)),
+      1, 64, 8, staticChannelStride = Some(16))).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+      dut.io.advance.poke(false.B); dut.io.start.poke(true.B); dut.clock.step()
+      dut.io.start.poke(false.B)
+      for (pass <- 0 until 2; i <- 0 until 27) {
+        dut.io.request.address(0).expect(((i / 9) * 16 + i % 9).U)
+        dut.io.request.last.expect((pass == 1 && i == 26).B)
+        dut.io.advance.poke(true.B); dut.clock.step()
+      }
+    }
+  }
 }

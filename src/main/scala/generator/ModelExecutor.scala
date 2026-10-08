@@ -45,6 +45,23 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int) extends Module {
     when(handler.io.resetTensor) { layout := 0.U.asTypeOf(layout) }
   }
 
+  /** Convolution is the only stage that writes a physically spaced tensor.
+    * The following stage's shape fixes the logical plane size, and the prior
+    * stage fixes its physical stride.  Keep that information in the execution
+    * plan instead of selecting a generic runtime divider on every read.
+    */
+  private def inputChannelStride(stage: Int, shape: Seq[Int]): Option[Int] = {
+    if (stage == 0) None
+    else plan.stages(stage - 1).accessPattern match {
+      case window: Window =>
+        require(shape.length > 1 && shape.head == window.outChannels &&
+          shape.tail.product == window.outputHeight * window.outputWidth,
+          "Convolution output layout does not match the following stage input")
+        Some(math.max(window.height * window.width, window.outputHeight * window.outputWidth))
+      case _ => None
+    }
+  }
+
   val windows = plan.stages.flatMap(_.accessPattern match {
     case p: Window => Some(p)
     case _ => None
@@ -118,8 +135,8 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int) extends Module {
           controller.io.first, controller.io.endGroup, controller.io.last,
           -(BigInt(1) << (p.bitWidth - 1)))
       case p: Sequential =>
-        val controller = Module(new SequentialTraversal(p, 1, plan.capacity, plan.storageWidth, physicalLayout = true))
-        controller.io.inputLayout.get := inputLayout
+        val controller = Module(new SequentialTraversal(p, 1, plan.capacity, plan.storageWidth,
+          staticChannelStride = inputChannelStride(entry.index, p.shape)))
         controller.io.start := starting
         controller.io.advance := handler.io.readAdvance && running
         tap := controller.io.request
@@ -141,8 +158,8 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int) extends Module {
       "Only one operation may be active")
   }
   val outputController = Module(new SequentialTraversal(Sequential(plan.output.shape),
-    1, plan.capacity, plan.storageWidth, physicalLayout = true))
-  outputController.io.inputLayout.get := inputLayout
+    1, plan.capacity, plan.storageWidth,
+    staticChannelStride = inputChannelStride(plan.stages.size, plan.output.shape)))
   outputController.io.start := state === launchDrain
   outputController.io.advance := handler.io.readAdvance && state === drain
   when(state === drain) {

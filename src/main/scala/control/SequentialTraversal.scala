@@ -1,7 +1,7 @@
 package control
 
 import chisel3._
-import chisel3.util.log2Ceil
+import chisel3.util.{MuxCase, log2Ceil}
 import control.TraversalMath.{counterWidth, addConstant, beats}
 
 /** Internal descriptor: activation addresses never leave the layer for an operator. */
@@ -43,11 +43,32 @@ private[control] object TraversalMath {
 
 
 /** Registered activation addresses; runtime updates use only constant additions. */
-class SequentialTraversal(p: Sequential, parallelism: Int, capacity: Int, dataWidth: Int, physicalLayout: Boolean = false) extends Module {
+class SequentialTraversal(p: Sequential, parallelism: Int, capacity: Int, dataWidth: Int,
+                          physicalLayout: Boolean = false,
+                          staticChannelStride: Option[Int] = None) extends Module {
   require(parallelism > 0 && capacity >= p.elements && dataWidth > 0)
+  require(!(physicalLayout && staticChannelStride.nonEmpty), "A traversal uses either a dynamic or a static physical layout")
+  staticChannelStride.foreach { stride =>
+    require(p.shape.length > 1, "A statically spaced tensor must have channel and element dimensions")
+    require(stride >= p.shape.tail.product, "Physical channel stride must cover one logical channel")
+  }
   val io = IO(new TraversalIO(parallelism, capacity, dataWidth, physicalLayout))
   private val addressWidth = counterWidth(capacity)
-  private def physical(address: UInt): UInt = io.inputLayout.map(ReadLayout.physical(address, _)).getOrElse(address)
+  private def physical(address: UInt): UInt = staticChannelStride match {
+    case Some(stride) =>
+      val channelElements = p.shape.tail.product
+      val channelGap = stride - channelElements
+      if (channelGap == 0) address
+      else {
+        // Planned execution fixes the tensor geometry before elaboration.  Avoid
+        // the generic runtime divide/remainder mapping at this memory boundary.
+        val offset = MuxCase(0.U(addressWidth.W), (1 until p.shape.head).reverse.map { channel =>
+          (address >= (channel * channelElements).U) -> (channel * channelGap).U(addressWidth.W)
+        })
+        (address + offset)(addressWidth - 1, 0)
+      }
+    case None => io.inputLayout.map(ReadLayout.physical(address, _)).getOrElse(address)
+  }
   io.request := 0.U.asTypeOf(io.request)
 
   p.broadcastOutputs match {
