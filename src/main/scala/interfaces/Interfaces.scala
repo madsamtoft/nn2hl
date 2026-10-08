@@ -3,6 +3,7 @@ package interfaces
 import chisel3._
 import chisel3.util.log2Ceil
 import config.Verification
+import control.TraversalRequest
 
 /** Producer-facing stream. Use Flipped(new StreamPort(...)) for a consumer.
   * A transfer occurs at a rising clock edge when valid && ready.
@@ -84,6 +85,47 @@ class TensorMemoryIO(parallelism: Int, elements: Int, dataWidth: Int, addressedW
   val full = Output(Bool())
   val write = Flipped(new TensorStreamPort(parallelism, dataWidth))
   val read = Flipped(new TensorReadPort(parallelism, elements, dataWidth))
+}
+
+/** One input tensor load into shared activation storage. */
+class ActivationLoadPort(parallelism: Int, dataWidth: Int) extends Bundle {
+  val active = Input(Bool())
+  val stream = Flipped(new TensorStreamPort(parallelism, dataWidth))
+  val busy = Output(Bool())
+}
+
+/** Static destination-storage configuration selected when an execution stage starts. */
+class ActivationWriteConfig(elements: Int) extends Bundle {
+  private val countWidth = math.max(1, log2Ceil(elements + 1))
+  val start = Input(Bool())
+  val length = Input(UInt(countWidth.W))
+  val addressed = Input(Bool())
+}
+
+/** Per-beat output transaction into the destination activation tensor. */
+class ActivationWritePort(parallelism: Int, elements: Int, dataWidth: Int) extends Bundle {
+  private val addressWidth = math.max(1, log2Ceil(elements))
+  val stream = Flipped(new TensorStreamPort(parallelism, dataWidth))
+  val address = Input(UInt(addressWidth.W))
+  val completed = Output(Bool())
+}
+
+/** Traversal request and response at the shared activation-memory boundary.
+  * `advance` reports acceptance of the request; `out` preserves the existing
+  * one-cycle memory response and stream backpressure behavior.
+  */
+class ActivationReadPort(parallelism: Int, elements: Int, dataWidth: Int) extends Bundle {
+  val start = Input(Bool())
+  val request = Input(new TraversalRequest(parallelism, elements, dataWidth))
+  val out = new TraversalStreamPort(parallelism, dataWidth)
+  val advance = Output(Bool())
+  val busy = Output(Bool())
+}
+
+/** Shared activation-memory ownership visible to the executor. */
+class ActivationMemoryStatus extends Bundle {
+  val sourceIsB = Output(Bool())
+  val sourceFull = Output(Bool())
 }
 
 /** Stage starts on a pulse while idle; done pulses on its final output transfer. */

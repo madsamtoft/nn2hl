@@ -40,14 +40,14 @@ class ConvChannelAddressHarness(weightFile: String, biasFile: String) extends Mo
   val handler = Module(new MemoryHandler(32, 32, 16))
   HandlerHarness.defaults(handler)
   val loading = RegInit(true.B)
-  handler.io.loading := loading
-  handler.io.load <> io.in
-  val start = RegNext(handler.io.load.fire && handler.io.load.bits.last, false.B)
-  when(handler.io.load.fire && handler.io.load.bits.last) { loading := false.B }
-  handler.io.startOperation := start
-  handler.io.startRead := start
-  handler.io.outputLength := 18.U
-  handler.io.addressedOutput := true.B
+  handler.io.load.active := loading
+  handler.io.load.stream <> io.in
+  val start = RegNext(handler.io.load.stream.fire && handler.io.load.stream.bits.last, false.B)
+  when(handler.io.load.stream.fire && handler.io.load.stream.bits.last) { loading := false.B }
+  handler.io.writeConfig.start := start
+  handler.io.read.start := start
+  handler.io.writeConfig.length := 18.U
+  handler.io.writeConfig.addressed := true.B
 
   val pattern = Window(1, 2, 4, 4, 2, 1, 0)
   val window = Module(new WindowControl(WindowLimits(Seq(pattern)), 32, physicalLayout = true))
@@ -63,14 +63,14 @@ class ConvChannelAddressHarness(weightFile: String, biasFile: String) extends Mo
   descriptor.first := window.io.first
   descriptor.endGroup := window.io.endGroup
   descriptor.last := window.io.last
-  handler.io.descriptor := descriptor
-  val read = handler.io.read
-  window.io.advance := handler.io.readAdvance
+  handler.io.read.request := descriptor
+  val read = handler.io.read.out
+  window.io.advance := handler.io.read.advance
 
   val conv = Module(new Conv(1, 2, 4, 4, 2, 1, 0, weightFile, biasFile))
   conv.io.in <> read
   io.tapFire := read.fire
-  io.inputAddress := RegEnable(window.io.address, handler.io.readAdvance)
+  io.inputAddress := RegEnable(window.io.address, handler.io.read.advance)
   io.tapData := read.bits.data(0)
   io.first := read.bits.first
   io.endGroup := read.bits.endGroup
@@ -80,12 +80,12 @@ class ConvChannelAddressHarness(weightFile: String, biasFile: String) extends Mo
   val outputMemory = RegInit(VecInit(Seq.fill(32)((-1).S(32.W))))
   val done = RegInit(false.B)
   val writeAddress = window.io.outputAddress // The actual controller owns output ordering.
-  handler.io.write.valid := conv.io.out.valid && io.acceptOutput && !done
-  handler.io.write.bits.data(0) := conv.io.out.bits.data(0)
-  handler.io.write.bits.laneValid(0) := true.B
-  handler.io.write.bits.last := conv.io.out.bits.last
-  handler.io.writeAddress := writeAddress
-  conv.io.out.ready := io.acceptOutput && !done && handler.io.write.ready
+  handler.io.write.stream.valid := conv.io.out.valid && io.acceptOutput && !done
+  handler.io.write.stream.bits.data(0) := conv.io.out.bits.data(0)
+  handler.io.write.stream.bits.laneValid(0) := true.B
+  handler.io.write.stream.bits.last := conv.io.out.bits.last
+  handler.io.write.address := writeAddress
+  conv.io.out.ready := io.acceptOutput && !done && handler.io.write.stream.ready
   io.outputValid := conv.io.out.valid
   io.writeEnable := conv.io.out.fire
   io.outputChannel := writeAddress / 16.U

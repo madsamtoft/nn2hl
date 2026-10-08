@@ -26,6 +26,34 @@ class SharedWindowControlSpec extends AnyFlatSpec with ChiselScalatestTester {
         dut.io.config.padding.poke(p.padding.U)
         dut.io.config.outputHeight.poke(p.outputHeight.U)
         dut.io.config.outputWidth.poke(p.outputWidth.U)
+        val inputElements = p.height * p.width
+        val outputElements = p.outputHeight * p.outputWidth
+        val kernelSpan = (p.kernelSize - 1) * (p.width + 1)
+        val channelReset = (p.inChannels - 1) * inputElements
+        dut.io.config.inputElements.poke(inputElements.U)
+        dut.io.config.inputStorageElements.poke((p.inChannels * inputElements).U)
+        dut.io.config.outputElements.poke(outputElements.U)
+        dut.io.config.outputChannelStride.poke(math.max(inputElements, outputElements).U)
+        dut.io.config.lastInputChannel.poke((p.inChannels - 1).U)
+        dut.io.config.lastOutputChannel.poke((p.outChannels - 1).U)
+        dut.io.config.lastKernelIndex.poke((p.kernelSize - 1).U)
+        dut.io.config.lastOutputY.poke((p.outputHeight - 1).U)
+        dut.io.config.lastOutputX.poke((p.outputWidth - 1).U)
+        dut.io.config.lastOutputPosition.poke((outputElements - 1).U)
+        dut.io.config.initialAddress.poke((-p.padding * (p.width + 1)).S)
+        dut.io.config.inputChannelAddressDelta.poke((inputElements - kernelSpan).S)
+        dut.io.config.kernelRowAddressDelta.poke((p.width - p.kernelSize + 1).S)
+        dut.io.config.outputXAddressDelta.poke((p.stride - kernelSpan - channelReset).S)
+        dut.io.config.outputYAddressDelta.poke((p.stride * p.width - (p.outputWidth - 1) *
+          p.stride - kernelSpan - channelReset).S)
+        dut.io.config.outputChannelAddressDelta.poke((-((p.outputHeight - 1) * p.stride *
+          p.width + (p.outputWidth - 1) * p.stride + kernelSpan + channelReset)).S)
+        dut.io.config.initialCoordinate.poke((-p.padding).S)
+        dut.io.config.kernelResetCoordinateDelta.poke((1 - p.kernelSize).S)
+        dut.io.config.outputXCoordinateDelta.poke((p.stride - p.kernelSize + 1).S)
+        dut.io.config.outputYCoordinateXDelta.poke((-((p.outputWidth - 1) * p.stride +
+          p.kernelSize - 1)).S)
+        dut.io.config.outputYCoordinateYDelta.poke((p.stride - p.kernelSize + 1).S)
       }
       dut.io.start.poke(false.B)
       dut.io.outputAdvance.poke(false.B)

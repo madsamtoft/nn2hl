@@ -20,22 +20,22 @@ class LayerReadHarness(pattern: AccessPattern, values: Seq[Int], width: Int) ext
   val loading = RegInit(true.B)
   val index = RegInit(0.U(math.max(1, chisel3.util.log2Ceil(values.length)).W))
   val memory = VecInit(values.map(_.S(width.W)))
-  handler.io.loading := loading
-  handler.io.load.valid := loading
-  handler.io.load.bits.data(0) := memory(index)
-  handler.io.load.bits.laneValid(0) := true.B
-  handler.io.load.bits.last := index === (values.length - 1).U
-  when(handler.io.load.fire) {
-    when(handler.io.load.bits.last) { loading := false.B }.otherwise { index := index + 1.U }
+  handler.io.load.active := loading
+  handler.io.load.stream.valid := loading
+  handler.io.load.stream.bits.data(0) := memory(index)
+  handler.io.load.stream.bits.laneValid(0) := true.B
+  handler.io.load.stream.bits.last := index === (values.length - 1).U
+  when(handler.io.load.stream.fire) {
+    when(handler.io.load.stream.bits.last) { loading := false.B }.otherwise { index := index + 1.U }
   }
   val requested = RegInit(false.B)
   when(io.start) { requested := true.B }
   val start = requested && !loading
   when(start) { requested := false.B }
-  handler.io.startRead := start
-  handler.io.descriptor := HandlerHarness.descriptor(pattern, start, handler.io.readAdvance, values.length, width)
-  io.busy := requested || loading || handler.io.readBusy
-  io.out <> handler.io.read
+  handler.io.read.start := start
+  handler.io.read.request := HandlerHarness.descriptor(pattern, start, handler.io.read.advance, values.length, width)
+  io.busy := requested || loading || handler.io.read.busy
+  io.out <> handler.io.read.out
 }
 
 class LayerMemorySpec extends AnyFlatSpec with ChiselScalatestTester {

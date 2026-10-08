@@ -19,16 +19,16 @@ class DirectMemoryReadHarness extends Module {
   })
   val handler = Module(new MemoryHandler(8, 8, 8))
   HandlerHarness.defaults(handler)
-  handler.io.loading := true.B
-  handler.io.load <> io.in
-  handler.io.startRead := io.start
+  handler.io.load.active := true.B
+  handler.io.load.stream <> io.in
+  handler.io.read.start := io.start
   handler.io.resetTensor := io.clear
-  handler.io.descriptor := HandlerHarness.descriptor(Sequential(Seq(8)), io.start,
-    handler.io.readAdvance, 8, 8)
-  io.out <> handler.io.read
-  io.busy := handler.io.readBusy
-  io.requestAccepted := handler.io.readAdvance
-  io.requestAddress := handler.io.descriptor.address(0)
+  handler.io.read.request := HandlerHarness.descriptor(Sequential(Seq(8)), io.start,
+    handler.io.read.advance, 8, 8)
+  io.out <> handler.io.read.out
+  io.busy := handler.io.read.busy
+  io.requestAccepted := handler.io.read.advance
+  io.requestAddress := handler.io.read.request.address(0)
 }
 
 class DirectMemoryReadSpec extends AnyFlatSpec with ChiselScalatestTester {

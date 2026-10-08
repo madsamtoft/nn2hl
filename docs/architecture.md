@@ -43,4 +43,6 @@ MemA -> Stage 2 -> MemB
 
 `MemoryHandler` changes the source-memory selection only when it accepts the active stage's final output write. The next stage is launched after that completion, so consecutive stages have a complete-tensor memory boundary; they do not form a direct operator-to-operator streaming pipeline. Operators may still use streaming and pipelined logic internally.
 
+At the shared-memory boundary, a stage's destination-storage configuration is separate from its per-beat traversal-read and output-write transactions. `MemoryHandler` owns ping-pong selection, storage clearing, and RAM response handling; traversal produces requests and execution stages produce output beats.
+
 Every model node is a stage, including shape-only `Flatten` and `Reshape` nodes. They pass values through their local stage logic, but their complete outputs are still stored in the destination activation memory before the next stage starts. After the final stage, the executor drains the current source memory through the model output interface.

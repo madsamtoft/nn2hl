@@ -9,18 +9,18 @@ import interfaces._
 /** Test wiring around the actual shared memory handler, never a mock read wrapper. */
 object HandlerHarness {
   def defaults(handler: MemoryHandler): Unit = {
-    handler.io.loading := false.B
-    handler.io.load.valid := false.B
-    handler.io.load.bits := 0.U.asTypeOf(handler.io.load.bits)
-    handler.io.startOperation := false.B
-    handler.io.outputLength := 1.U
-    handler.io.addressedOutput := false.B
-    handler.io.startRead := false.B
-    handler.io.descriptor := 0.U.asTypeOf(handler.io.descriptor)
-    handler.io.read.ready := false.B
-    handler.io.write.valid := false.B
-    handler.io.write.bits := 0.U.asTypeOf(handler.io.write.bits)
-    handler.io.writeAddress := 0.U
+    handler.io.load.active := false.B
+    handler.io.load.stream.valid := false.B
+    handler.io.load.stream.bits := 0.U.asTypeOf(handler.io.load.stream.bits)
+    handler.io.writeConfig.start := false.B
+    handler.io.writeConfig.length := 1.U
+    handler.io.writeConfig.addressed := false.B
+    handler.io.read.start := false.B
+    handler.io.read.request := 0.U.asTypeOf(handler.io.read.request)
+    handler.io.read.out.ready := false.B
+    handler.io.write.stream.valid := false.B
+    handler.io.write.stream.bits := 0.U.asTypeOf(handler.io.write.stream.bits)
+    handler.io.write.address := 0.U
     handler.io.resetTensor := false.B
   }
 
@@ -84,33 +84,33 @@ class OperatorStorage(pattern: AccessPattern, outputElements: Int,
   val state = RegInit(load)
   val handler = Module(new MemoryHandler(capacity, storageWidth, pattern.elements))
   HandlerHarness.defaults(handler)
-  handler.io.loading := state === load
-  handler.io.load.valid := io.in.valid
-  handler.io.load.bits := io.in.bits
-  io.in.ready := handler.io.load.ready
-  handler.io.startOperation := state === launch
-  handler.io.outputLength := outputElements.U
-  handler.io.startRead := state === launch || state === launchDrain
+  handler.io.load.active := state === load
+  handler.io.load.stream.valid := io.in.valid
+  handler.io.load.stream.bits := io.in.bits
+  io.in.ready := handler.io.load.stream.ready
+  handler.io.writeConfig.start := state === launch
+  handler.io.writeConfig.length := outputElements.U
+  handler.io.read.start := state === launch || state === launchDrain
   val inputTap = HandlerHarness.descriptor(pattern, state === launch,
-    handler.io.readAdvance && state === execute, capacity, storageWidth)
+    handler.io.read.advance && state === execute, capacity, storageWidth)
   val drainTap = HandlerHarness.descriptor(Sequential(Seq(outputElements)), state === launchDrain,
-    handler.io.readAdvance && state === drain, capacity, storageWidth)
-  handler.io.descriptor := Mux(state === drain, drainTap, inputTap)
-  io.taps.valid := state === execute && handler.io.read.valid
-  io.taps.bits := handler.io.read.bits
-  handler.io.read.ready := Mux(state === drain, io.out.ready, state === execute && io.taps.ready)
-  handler.io.write.valid := state === execute && io.results.valid
-  handler.io.write.bits := io.results.bits
-  io.results.ready := state === execute && handler.io.write.ready
-  io.out.valid := state === drain && handler.io.read.valid
-  io.out.bits.data := handler.io.read.bits.data
-  io.out.bits.laneValid := handler.io.read.bits.laneValid
-  io.out.bits.last := handler.io.read.bits.last
+    handler.io.read.advance && state === drain, capacity, storageWidth)
+  handler.io.read.request := Mux(state === drain, drainTap, inputTap)
+  io.taps.valid := state === execute && handler.io.read.out.valid
+  io.taps.bits := handler.io.read.out.bits
+  handler.io.read.out.ready := Mux(state === drain, io.out.ready, state === execute && io.taps.ready)
+  handler.io.write.stream.valid := state === execute && io.results.valid
+  handler.io.write.stream.bits := io.results.bits
+  io.results.ready := state === execute && handler.io.write.stream.ready
+  io.out.valid := state === drain && handler.io.read.out.valid
+  io.out.bits.data := handler.io.read.out.bits.data
+  io.out.bits.laneValid := handler.io.read.out.bits.laneValid
+  io.out.bits.last := handler.io.read.out.bits.last
   val finished = io.out.fire && io.out.bits.last
   handler.io.resetTensor := finished
   when(io.in.fire && io.in.bits.last) { state := launch }
   when(state === launch) { state := execute }
-  when(state === execute && handler.io.completed) { state := launchDrain }
+  when(state === execute && handler.io.write.completed) { state := launchDrain }
   when(state === launchDrain) { state := drain }
   when(finished) { state := load }
 }
