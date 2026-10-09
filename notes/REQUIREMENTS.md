@@ -19,6 +19,8 @@ After setup, follow [training](../docs/training.md) to prepare artifacts and [ve
 
 **Why Verilator is pinned:** `ModelTopTest` has been verified to pass with Verilator **5.044** on Omarchy. Verilator **5.052** fails compiling ChiselTest's generated `ModelTop-harness.cpp` (`WData` is not declared). Do **not** rely on whichever Verilator version a package manager currently provides. Build tag `v5.044` from source, as in the GitHub Actions workflow.
 
+Verilator 5.044 alone does not avoid the split-build PCH incompatibility with ChiselTest 0.6.2. The shared simulator helper applies the aggregate-build compatibility flags documented in [testing](../docs/testing.md#verilator-split-build-compatibility).
+
 The specified tools do not alone pin every dependency: use the repository's sbt configuration and Python requirements for the rest of the project. Version 5.044 has been verified locally for `ModelTopTest`; this does not guarantee that every test and operating system combination has been validated.
 
 ## Windows (recommended: WSL2 Ubuntu)

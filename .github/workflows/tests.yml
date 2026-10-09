@@ -75,4 +75,6 @@ jobs:
       - name: Run tests
         env:
           CXXFLAGS: "-Wno-unused-command-line-argument"
-        run: make test-operators
+        run: |
+          make test-operators
+          sbt -Dsimulator=verilator "testOnly testutil.SimulationBackendSpec"

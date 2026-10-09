@@ -120,7 +120,7 @@ make test-single MODEL=simple_mnist PARALLELISM=1 TEST_VECTORS=3
 
 `make test MODEL=all PARALLELISM=1` retrains the six configured models; it is not every Scala suite and is not guaranteed to pass unsupported workloads. Avoid `make all` for a single ordered preparation/verification run: its independent prerequisites can duplicate training or overlap writes under parallel Make.
 
-Tests are under `src/test/scala/`. `operators` covers arithmetic/activations and standalone operator behavior; `controller` covers traversal/layout/window addressing; `memory` covers tensor storage; `generator` contains planner, connection, shared-memory, and sequential-execution regressions as well as model-node verification. `model.ModelLoaderTest` depends on selected extracted data. Use [testing.md](testing.md) to select the narrowest affected suites. CI currently selects only `operators.*`.
+Tests are under `src/test/scala/`. `operators` covers arithmetic/activations and standalone operator behavior; `controller` covers traversal/layout/window addressing; `memory` covers tensor storage; `generator` contains planner, connection, shared-memory, and sequential-execution regressions as well as model-node verification. `model.ModelLoaderTest` depends on selected extracted data. Use [testing.md](testing.md) to select the narrowest affected suites. CI currently selects `operators.*` and the artifact-independent simulator compatibility regression.
 
 Direct sbt runs need explicit model properties to avoid default-count differences:
 
@@ -129,7 +129,7 @@ sbt -Dmodel=simple_mnist_int8 -Dtests=3 -Dparallelism=1 -Dsimulator=verilator -D
 sbt "testOnly controller.ConvChannelAddressSpec memory.TensorMemoryTest"
 ```
 
-`build.sbt` forwards those test properties into forked JVMs. Direct runs using `testutil.SimulationBackend` default to Treadle; Make defaults to Verilator. To use Treadle through Make, pass `SIMULATOR=treadle` for a helper-based suite. Check [requirements](../notes/REQUIREMENTS.md) for the CI-pinned native simulator. Model/node suites request VCD traces, produced with simulation artifacts under `test_run_dir/`; standalone suite annotations differ.
+`build.sbt` forwards those test properties into forked JVMs. Direct runs using `testutil.SimulationBackend` default to Treadle; Make defaults to Verilator. To use Treadle through Make, pass `SIMULATOR=treadle` for a helper-based suite. Check [requirements](../notes/REQUIREMENTS.md) for the CI-pinned native simulator and [split-build compatibility](testing.md#verilator-split-build-compatibility) for the test-only aggregate C++ workaround. Model/node suites request VCD traces, produced with simulation artifacts under `test_run_dir/`; standalone suite annotations differ.
 
 ## Integer accuracy and precision
 
