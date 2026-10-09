@@ -6,14 +6,17 @@ not a requirements specification; use [architecture](../docs/architecture.md),
 
 ## Priority 0 — correctness and workflow blockers
 
-- [x] **Validate model verification on Linux and macOS.** Run the simulator
-  regression plus `simple_mnist` and `mnist` model tests with
-  `PARALLELISM=1`; record the compiler and Verilator versions and distinguish
-  compilation success from exact vector comparison.
-- [x] **Make supported defaults work without hidden overrides.** Align the
+- [ ] **Make supported defaults work without hidden overrides.** Align the
   root model parallelism default with the implemented `PARALLELISM=1` path,
   set the FPGA out-of-context clock port to `FPGA_CLK`, and keep the configured
   model list consistent across Makefiles and documentation.
+- [ ] **Validate and harden activation-memory handling.** Verify ping-pong
+  ownership, capacity/length bounds, read-response timing, and final-write
+  completion under backpressure; preserve these guarantees in focused memory
+  and model-level tests.
+- [ ] **Implement actual model parallelism.** Extend traversal, memory,
+  scheduling, and operator paths beyond one lane, with exact-output and
+  synthesis/resource validation for each supported lane count.
 
 ## Priority 1 — trustworthy end-to-end verification
 
@@ -27,10 +30,6 @@ not a requirements specification; use [architecture](../docs/architecture.md),
   model verification for `simple_mnist`, `mnist`, `mlp`, `denoising_cnn`, and
   `gan`, then record whether each failure is elaboration, compilation, or an
   exact-output mismatch.
-- [ ] **Unify precision configuration.** Ensure Requantize and Softmax model
-  hardware consume the fractional-bit settings supplied to references, or make
-  those settings fixed and reject incompatible overrides.
-
 ## Priority 2 — FPGA evidence
 
 - [ ] **Establish a synthesis baseline.** Synthesize `simple_mnist` with the
@@ -46,12 +45,15 @@ not a requirements specification; use [architecture](../docs/architecture.md),
   execution-plan tensor-lifetime strategy and `Add` support, then verify the
   complete model path. This is larger than adding one operator because the
   current executor permits only one live tensor chain.
-- [ ] **Implement actual model parallelism.** Extend traversal, memory,
-  scheduling, and operator paths beyond one lane, with exact-output and
-  synthesis/resource validation for each supported lane count.
-
 ## Completed or superseded historical items
 
+- **Model verification on Linux and macOS.** The simulator regression and
+  `simple_mnist`/`mnist` model verification were validated with
+  `PARALLELISM=1` and Verilator 5.044.
+- **Unified precision configuration.** `NumericalPrecision` carries the
+  requantization and Softmax fractional-bit settings from Make through model
+  elaboration and explicitly into both operators; Python reference generation
+  consumes the same settings.
 - JSON/HEX model loading, memory interfaces, ready/valid checks, and basic
   CI/operator testing are implemented. They remain subject to the regression
   and evidence tasks above.
