@@ -1,16 +1,60 @@
-# Historical task list
+# Development roadmap
 
-This working list predates the current loader, memory interfaces, randomized tests, and CI. Entries are preserved as historical planning, not a statement of missing functionality. Check [architecture](../docs/architecture.md), [testing](../docs/testing.md), and source before starting work.
+This is a prioritized planning list derived from the architecture review. It is
+not a requirements specification; use [architecture](../docs/architecture.md),
+[testing](../docs/testing.md), and the implementation as the source of truth.
 
-# High
-- Parse post-onnx .json and HEX format in chisel, and create valid data types
-# Medium
-- Implement Randomized testing
-- Continiuous integration
-- Memory & Interface implementation
-- Are we producing ready/valid each clock cycle
-# Low
-- Evaluate NN in pytorch, onnx and hardware
-- MAC multiplcation accumalter module for scaling multiplying uses
-- Small rounding error in ReQuantization
-- Add active registers in each module to debug for bubbles
+## Priority 0 — correctness and workflow blockers
+
+- [ ] **Validate model verification on Linux and macOS.** Run the simulator
+  regression plus `simple_mnist` and `mnist` model tests with
+  `PARALLELISM=1`; record the compiler and Verilator versions and distinguish
+  compilation success from exact vector comparison.
+- [ ] **Make supported defaults work without hidden overrides.** Align the
+  root model parallelism default with the implemented `PARALLELISM=1` path,
+  set the FPGA out-of-context clock port to `FPGA_CLK`, and keep the configured
+  model list consistent across Makefiles and documentation.
+
+## Priority 1 — trustworthy end-to-end verification
+
+- [ ] **Assert ONNX agreement during reference generation.** Compare the
+  quantized ONNX Runtime result with the extracted integer-reference result
+  before writing expected vectors. Preserve useful mismatch diagnostics.
+- [ ] **Make vectors reproducible and identifiable.** Add an explicit seed,
+  use multiple vectors for verification-quality runs, and record model,
+  artifact hashes, precision settings, and generator revision in a manifest.
+- [ ] **Verify every configured model from preserved artifacts.** Run node and
+  model verification for `simple_mnist`, `mnist`, `mlp`, `denoising_cnn`, and
+  `gan`, then record whether each failure is elaboration, compilation, or an
+  exact-output mismatch.
+- [ ] **Unify precision configuration.** Ensure Requantize and Softmax model
+  hardware consume the fractional-bit settings supplied to references, or make
+  those settings fixed and reject incompatible overrides.
+
+## Priority 2 — FPGA evidence
+
+- [ ] **Establish a synthesis baseline.** Synthesize `simple_mnist` with the
+  supported configuration and retain utilization, RAM-inference, timing, and
+  constraint reports.
+- [ ] **Verify UART inference on hardware.** Provide a host procedure or tool
+  that sends a preserved input vector, receives the output tensor, and compares
+  it against the expected vector on a programmed board.
+
+## Priority 3 — planned capability extensions
+
+- [ ] **Support residual graphs before re-enabling `small_resnet`.** Add an
+  execution-plan tensor-lifetime strategy and `Add` support, then verify the
+  complete model path. This is larger than adding one operator because the
+  current executor permits only one live tensor chain.
+- [ ] **Implement actual model parallelism.** Extend traversal, memory,
+  scheduling, and operator paths beyond one lane, with exact-output and
+  synthesis/resource validation for each supported lane count.
+
+## Completed or superseded historical items
+
+- JSON/HEX model loading, memory interfaces, ready/valid checks, and basic
+  CI/operator testing are implemented. They remain subject to the regression
+  and evidence tasks above.
+- The former list's broad entries for randomized testing, FPGA evaluation,
+  Requantization rounding, and debug registers are represented by the focused
+  verification, FPGA, precision, and observability work above.
