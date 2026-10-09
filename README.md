@@ -26,7 +26,7 @@ The current FPGA target uses the Xilinx Artix-7 family.
 FPGA synthesis and implementation are performed using Vivado.
 
 ## Development guidance
-
+- [Requirements](notes/REFERENCES.md): needed requirements for running the toolchain
 - [AGENTS.md](AGENTS.md): concise instructions for coding agents.
 - [Architecture](docs/architecture.md): source boundaries and current execution constraints.
 - [Testing](docs/testing.md): targeted tests, prerequisites, and command side effects.
