@@ -7,9 +7,11 @@ Generate reusable Chisel hardware from quantized PyTorch/ONNX models using suppo
 - `src/main/scala/`: hardware and generator; see `docs/architecture.md` for boundaries.
 - `src/main/resources/`: BlackBox resources.
 - `src/test/scala/`: Scala/Chisel tests; see `docs/testing.md` for test selection.
-- `training/`: training, ONNX export, quantization, and extraction.
+- `training/`: training, ONNX export, quantization, and extraction entry points.
+- `extract/`: ONNX extraction and inspection implementation.
 - `verification/`: software references and comparison data.
 - `Makefile`, `config.mk`: commands, defaults, and model naming.
+- `vivado/`: FPGA automation; see `docs/fpga.md`.
 
 ## Working rules
 
@@ -25,7 +27,7 @@ Generate reusable Chisel hardware from quantized PyTorch/ONNX models using suppo
 - Generate FPGA RTL from existing artifacts: `make compile-model MODEL=<name> PARALLELISM=1`
 - Standalone suite: `sbt "testOnly <package.Suite>"`
 - Operator suites: `make test-operators`
-- Existing model verification: `make test-model MODEL=<name> PARALLELISM=1`
+- Existing model verification (prepare vectors with `make reference-only MODEL=<name>` first): `make test-model MODEL=<name> PARALLELISM=1`
 - Retrain and verify one model: `make test-single MODEL=<name> PARALLELISM=1`
 
 Command side effects, broader checks, and configuration are documented in `docs/testing.md`.
@@ -34,6 +36,8 @@ Command side effects, broader checks, and configuration are documented in `docs/
 
 - Read `docs/architecture.md` when changing architecture or module boundaries.
 - Read `docs/testing.md` when adding or changing test infrastructure.
+- Read `docs/training.md` for training/export/extraction workflows.
+- Read `docs/verification.md` for reference generation, integer comparison, and precision limitations.
 
 ## Skills
 

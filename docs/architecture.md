@@ -1,5 +1,7 @@
 # Hardware architecture
 
+See [training](training.md) for artifact preparation, [verification](verification.md) for correctness checks, and [testing](testing.md) for development test selection.
+
 ## Flow and source boundaries
 
 PyTorch → quantized ONNX → extracted `artifacts/<quantized-name>/model.json` and parameters → Scala model loading → execution planning → Chisel modules → FPGA RTL.
@@ -8,7 +10,7 @@ Paths below are relative to `src/main/scala/` unless stated otherwise.
 
 | Responsibility | Source entry points |
 | --- | --- |
-| Train, quantize, export, extract | `training/{train,quantization,export,extract}.py` (repository root) |
+| Train, quantize, export, extract | `training/{train,quantization,export}.py`, `extract/` (repository root; `training/extract.py` is a compatibility entry point) |
 | Parse model data, infer shapes, resolve parameters | `model/ModelLoader.scala`, `ModelInference.scala`, `ModelNode.scala`, `QuantizedModel.scala` |
 | Derive tensor layouts, access patterns, stages, storage capacity | `generator/ExecutionPlan.scala`, `NodeSemantics.scala` |
 | Schedule stages and own shared tensor lifetimes | `generator/ModelExecutor.scala` |
@@ -46,3 +48,9 @@ MemA -> Stage 2 -> MemB
 At the shared-memory boundary, a stage's destination-storage configuration is separate from its per-beat traversal-read and output-write transactions. `MemoryHandler` owns ping-pong selection, storage clearing, and RAM response handling; traversal produces requests and execution stages produce output beats.
 
 Every model node is a stage, including shape-only `Flatten` and `Reshape` nodes. They pass values through their local stage logic, but their complete outputs are still stored in the destination activation memory before the next stage starts. After the final stage, the executor drains the current source memory through the model output interface.
+
+## Supported operators and FPGA interface
+
+The Scala loader accepts Conv, Linear (extracted ONNX Gemm), Flatten, MaxPool, Reshape, Softmax, and Tanh. Conv/Linear metadata expands fused ReLU and requantization into separate execution nodes. Extraction also recognizes Add, LeakyRelu, Sigmoid, and standalone Relu, which the Scala loader does not accept as model node types. Extraction success alone does not establish hardware support. In particular, `small_resnet` requires Add and residual branches beyond the current executor. Attribute and shape restrictions are enforced in `ModelLoader`, `ModelInference`, and `NodeBuilder`.
+
+`compile-model` emits `FPGATop` into `generated/fpga/<QUANT_MODEL>/p<PARALLELISM>/`. This top wraps `ModelTop` with a fixed-length UART request/response bridge and exposes `FPGA_CLK`, active-high `RESET`, `UART1_RX`, and `UART1_TX`. Defaults are 100 MHz and 115200 baud. The host sends one complete input tensor as signed INT8 two's-complement bytes in tensor order, then waits for the complete output tensor before sending another request. UART is 8N1; framing errors, overruns, and protocol violations latch a bridge fault requiring reset. Reset is asserted asynchronously and released through two registers. See [FPGA workflow](fpga.md) for clock constraints and board configuration.

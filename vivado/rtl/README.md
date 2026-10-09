@@ -1,13 +1,15 @@
-Place your board-level Verilog, SystemVerilog or VHDL wrapper here.
+# Additional board HDL
 
-The wrapper instantiates the generated `ModelTop` module and connects its
-ready/valid tensor streams to your chosen board interface. Handle the board
-clock, reset polarity/synchronization, and any clock-domain crossings here.
-Match the wrapper's lane count to the selected `PARALLELISM`.
+The default generated `FPGATop` already wraps `ModelTop` with UART and exposes
+`FPGA_CLK`, active-high `RESET`, `UART1_RX`, and `UART1_TX`.
+It is emitted by `make compile-model MODEL=<name> PARALLELISM=1`.
 
-Set `FPGA_TOP` to the wrapper's module/entity name for `fpga-build`,
-`fpga-program` and `fpga-program-only`.
+Place additional board-level Verilog, SystemVerilog, or VHDL here if you need a
+different top. This directory is loaded alongside generated RTL. Set `FPGA_TOP`
+to that module/entity name and provide matching constraints via `FPGA_XDC_DIR`.
+A custom wrapper must handle clocks, resets, clock-domain crossings, and the
+model's ready/valid tensor stream contract where applicable.
 
-The workflow can synthesize `ModelTop` directly for resource estimates before
-the board wrapper exists. No placeholder wrapper that ties off model I/O is
-provided, because it would allow synthesis to remove useful network logic.
+For the default top, out-of-context synthesis needs
+`FPGA_CLOCK_PORT=FPGA_CLK`. See [FPGA workflow](../../docs/fpga.md) for generation,
+synthesis, board builds, and programming.

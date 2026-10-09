@@ -15,7 +15,7 @@ The primary goal is to make the hardware implementation reusable across differen
 
 The generated hardware uses integer arithmetic, with signed INT8 activations and weights and INT32 accumulation and bias values.
 
-Initial workloads include small neural networks such as MNIST classifiers and image-processing models.
+Configured workloads are `simple_mnist`, `mnist`, `mlp`, `denoising_cnn`, `gan`, and `small_resnet`. Training/extraction support is broader than hardware support: `small_resnet` needs unsupported residual Add/branch execution. See [supported operators and constraints](docs/architecture.md).
 
 Generated designs are verified against software reference outputs and can be evaluated through FPGA synthesis for functional correctness, timing, resource utilization, and inference performance.
 
@@ -26,10 +26,15 @@ The current FPGA target uses the Xilinx Artix-7 family.
 FPGA synthesis and implementation are performed using Vivado.
 
 ## Development guidance
-- [Requirements](notes/REFERENCES.md): needed requirements for running the toolchain
+
+- [Requirements](notes/REQUIREMENTS.md): toolchain setup and requirements.
 - [AGENTS.md](AGENTS.md): concise instructions for coding agents.
+- [Training](docs/training.md): models, QAT configuration, ONNX export, and extraction.
+- [Verification](docs/verification.md): references, hardware comparison, precision, and debugging.
 - [Architecture](docs/architecture.md): source boundaries and current execution constraints.
 - [Testing](docs/testing.md): targeted tests, prerequisites, and command side effects.
+- [FPGA workflow](docs/fpga.md): Vivado synthesis, board builds, and programming.
+- [Model notes](notes/MODELS.md): training details for selected networks.
 - `Makefile` and `config.mk`: command definitions and defaults.
 
 Current model execution supports batch size 1, a single tensor chain, and `PARALLELISM=1`. The Make default is 4, so override it for model generation and verification.
@@ -64,7 +69,7 @@ pip install -r training/requirements.txt
 
 ## Model Training and Extraction
 
-Train and export a model:
+Train with CPU quantization-aware training (QAT), export, and extract a model:
 
 ```bash
 make train-onnx MODEL=simple_mnist
@@ -80,7 +85,7 @@ make inspect MODEL=simple_mnist
 
 The extraction stage converts the exported ONNX model into the representation consumed by the hardware generator.
 
-Generated model artifacts are stored under `artifacts/`.
+Generated model artifacts are stored under `artifacts/`. See [training](docs/training.md) for model compatibility, Python-only options, and artifact naming.
 
 ## Hardware Generation
 
@@ -98,7 +103,7 @@ Generated hardware should be treated as an output of the generator; the Chisel s
 
 ## Verification
 
-Reference outputs are generated from the software model and compared against the generated hardware implementation.
+Integer references computed from extracted model data are compared against simulated hardware. The reference generator also executes ONNX Runtime but does not compare its result with the integer result. See [verification](docs/verification.md) for the exact scope and numerical limitations.
 
 ### Operator tests
 
@@ -113,12 +118,13 @@ make test-operators
 Run the generated top-level model test:
 
 ```bash
+make reference-only MODEL=simple_mnist
 make test-model MODEL=simple_mnist PARALLELISM=1
 ```
 
 ### Node-level verification
 
-Verify the generated operators of a model individually:
+Verify the generated operators of a model individually using existing reference vectors:
 
 ```bash
 make test-nodes MODEL=simple_mnist PARALLELISM=1
@@ -174,13 +180,13 @@ Generate reference vectors from existing extracted artifacts without retraining:
 make reference-only MODEL=simple_mnist
 ```
 
-Run coverage:
+Run coverage (cleans sbt outputs and runs every Scala suite; model suites need artifacts, references, and matching properties):
 
 ```bash
 make coverage
 ```
 
-Remove generated artifacts and build outputs:
+Remove generated artifacts, references, and Scala/RTL build outputs (Vivado outputs are cleaned separately with `fpga-clean`):
 
 ```bash
 make clean

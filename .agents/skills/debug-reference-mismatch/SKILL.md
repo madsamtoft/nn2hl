@@ -13,7 +13,7 @@ Prefer:
 
 `make test-nodes MODEL=<model_name> PARALLELISM=1`
 
-when node verification can isolate the failure. This target checks model nodes and regenerates references from existing extracted artifacts; it does not select a single node.
+when node verification can isolate the failure. This target checks all model nodes using existing artifacts and reference vectors; it does not select a single node. Generate missing or stale vectors first with `make reference-only MODEL=<model_name>` using matching precision settings.
 
 ## Find the first divergence
 

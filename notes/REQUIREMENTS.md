@@ -2,6 +2,8 @@
 
 This document describes how to install the tools required to train, generate, test, and synthesize **nn2hl** on Windows, macOS, and Linux.
 
+After setup, follow [training](../docs/training.md) to prepare artifacts and [verification](../docs/verification.md) to compare simulated hardware.
+
 ## Requirements
 
 | Tool | Purpose | Version / notes |
@@ -12,8 +14,8 @@ This document describes how to install the tools required to train, generate, te
 | sbt | Builds and tests the project | Version selected by `project/build.properties` |
 | Scala | Implements the Chisel hardware generator | Managed by sbt; no standalone Scala installation |
 | C/C++ compiler | Compiles Verilator and generated simulation code | GCC/G++ or Clang/Clang++; CI builds Verilator using Clang |
-| **Verilator** | RTL simulation and ChiselTest verification | **Exactly 5.044 (tag `v5.044`)** |
-| AMD Vivado | FPGA synthesis, implementation, and simulation | **2026.1**; supported Windows/Linux systems only |
+| **Verilator** | Native RTL simulation (Make default; optional for helper-based Treadle tests) | CI pins **5.044 (tag `v5.044`)** |
+| AMD Vivado | FPGA synthesis, implementation, and programming | Wrapper configuration uses **2026.1**; native Windows/Linux or the macOS Docker wrapper |
 
 **Why Verilator is pinned:** `ModelTopTest` has been verified to pass with Verilator **5.044** on Omarchy. Verilator **5.052** fails compiling ChiselTest's generated `ModelTop-harness.cpp` (`WData` is not declared). Do **not** rely on whichever Verilator version a package manager currently provides. Build tag `v5.044` from source, as in the GitHub Actions workflow.
 
@@ -39,7 +41,7 @@ Install **AMD Vivado 2026.1** natively using the [AMD installer](https://www.amd
 vivado -version
 ```
 
-Vivado installed in Windows is not automatically available as a Linux `vivado` executable inside WSL2. Run Vivado-based flows in the native Windows environment or arrange a separately supported Linux/remote setup. Makefile shell compatibility must be checked for native Windows use.
+Vivado installed in Windows is not automatically available as a Linux `vivado` executable inside WSL2. Run Vivado-based flows in the native Windows environment or arrange a separately supported Linux/remote setup. The checked-in FPGA Makefile expects GNU Make and Bash from Git Bash/MSYS2 and invokes `FPGA_VIVADO_WINDOWS` directly; see [FPGA workflow](../docs/fpga.md).
 
 For an alternative native Windows Verilator installation, consult the [Verilator documentation](https://verilator.org/guide/latest/install-cmake.html); this project documents and recommends WSL2 for reproducibility.
 
@@ -105,7 +107,7 @@ The output **must** identify version `5.044`.
 
 ### Vivado
 
-**Vivado 2026.1 does not run natively on macOS.** Use a compatible Linux/Windows machine, a suitably configured VM, or a remote machine for Vivado synthesis, implementation and simulation. Python/Scala/Verilator workflows can run locally on macOS.
+Vivado does not run natively on macOS. The checked-in Make workflow selects `vivado/docker/vivado-docker` on macOS, using an existing Linux amd64 Docker image, installation volumes, and license. Docker needs a compatible Linux VM/runtime; these resources are not provisioned by Make. A separate Linux/Windows or remote installation is also possible. See [FPGA workflow](../docs/fpga.md) for the exact configuration. Python/Scala/Verilator workflows can run locally.
 
 ## Linux
 
@@ -240,13 +242,14 @@ Verilator **must be 5.044**. The Java runtime must be **17**. In CI, Python **3.
 vivado -version
 ```
 
-As a quick validation after preparing the appropriate reference vectors:
+As a model check after creating extracted artifacts with `make train-onnx MODEL=simple_mnist` (this trains the model):
 
 ```bash
-make test-model
+make reference-only MODEL=simple_mnist
+make test-model MODEL=simple_mnist PARALLELISM=1
 ```
 
-This exact ModelTop test has been observed to pass locally on Omarchy using Verilator 5.044. Other tests may require additional model artifacts or reference generation before they can run.
+A previous local ModelTop test run was observed to pass on Omarchy using Verilator 5.044; this is a historical compatibility observation, not a validation of the current checkout. Other tests may require additional model artifacts or reference generation before they can run.
 
 ## References
 
