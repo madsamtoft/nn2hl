@@ -2,13 +2,11 @@ package operators
 
 import chisel3._
 import chisel3.util._
-import chisel3.util.experimental.loadMemoryFromFileInline
-import firrtl.annotations.MemoryLoadFileType
-
 import interfaces.{TraversalOperatorIO, StreamChecks}
 import stream.TensorStream.counterWidth
 import operators.common.MAC
 import config.HardwareConfig._
+import memory.ParameterMemory
 /** Stream-fed arithmetic. Counters below index parameter memories only.
   * Activation traversal and padding are supplied by the layer.
   */
@@ -33,17 +31,18 @@ class Linear(inFeatures: Int, outFeatures: Int, weightFile: String, biasFile: St
   private val finalOutputBeat = operands.last
 
   // Parameter memories.
-  val weightMem = SyncReadMem(outFeatures * inFeatures, UInt(weightBitWidth.W))
-
-  val biasMem = SyncReadMem(outFeatures, UInt(biasBitWidth.W))
-
-  loadMemoryFromFileInline(weightMem, weightFile, MemoryLoadFileType.Hex)
-
-  loadMemoryFromFileInline(biasMem, biasFile, MemoryLoadFileType.Hex)
+  val weightMem = Module(new ParameterMemory(weightBitWidth, outFeatures * inFeatures, weightFile))
+  val biasMem = Module(new ParameterMemory(biasBitWidth, outFeatures, biasFile))
+  weightMem.io.clock := clock
+  biasMem.io.clock := clock
 
   val weightAddress = outputIndex * inFeatures.U + inFeature
-  val weightRead = weightMem.read(weightAddress, readFire && io.in.bits.laneValid(0)).asSInt
-  val biasRead = biasMem.read(outputIndex, readFire && io.in.bits.first && io.in.bits.laneValid(0)).asSInt
+  weightMem.io.enable := readFire && io.in.bits.laneValid(0)
+  weightMem.io.address := weightAddress
+  biasMem.io.enable := readFire && io.in.bits.first && io.in.bits.laneValid(0)
+  biasMem.io.address := outputIndex
+  val weightRead = weightMem.io.data.asSInt
+  val biasRead = biasMem.io.data.asSInt
   val biasReg = RegInit(0.S(biasBitWidth.W))
 
   // Bias arrives one cycle after the first read request.

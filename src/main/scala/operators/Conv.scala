@@ -2,12 +2,11 @@ package operators
 
 import chisel3._
 import chisel3.util._
-import chisel3.util.experimental.loadMemoryFromFileInline
-import firrtl.annotations.MemoryLoadFileType
 import operators.common.MAC
 import interfaces.{TraversalOperatorIO, StreamChecks}
 import stream.TensorStream.counterWidth
 import config.HardwareConfig._
+import memory.ParameterMemory
 
 /** One reused MAC accepts one tap per clock when the destination is ready.
   * The input register aligns activation/flags with synchronous parameter reads.
@@ -31,10 +30,10 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
   private val tapIndex = RegInit(0.U(counterWidth(taps).W))
   private val outputChannel = outputIndex / planeSize.U
   private val weightAddress = outputChannel * taps.U + tapIndex
-  val weightMem = SyncReadMem(outChannels * taps, UInt(weightBitWidth.W))
-  val biasMem = SyncReadMem(outChannels, UInt(biasBitWidth.W))
-  loadMemoryFromFileInline(weightMem, weightFile, MemoryLoadFileType.Hex)
-  loadMemoryFromFileInline(biasMem, biasFile, MemoryLoadFileType.Hex)
+  val weightMem = Module(new ParameterMemory(weightBitWidth, outChannels * taps, weightFile))
+  val biasMem = Module(new ParameterMemory(biasBitWidth, outChannels, biasFile))
+  weightMem.io.clock := clock
+  biasMem.io.clock := clock
 
   private val operands = Reg(chiselTypeOf(io.in.bits))
   private val operandsValid = RegInit(false.B)
@@ -45,8 +44,12 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
   private val groupBias = RegInit(0.S(biasBitWidth.W))
   private val step = !resultValid || io.out.ready
   io.in.ready := step
-  val weightRead = weightMem.read(weightAddress, io.in.fire).asSInt
-  val biasRead = biasMem.read(outputChannel, io.in.fire && io.in.bits.first).asSInt
+  weightMem.io.enable := io.in.fire
+  weightMem.io.address := weightAddress
+  biasMem.io.enable := io.in.fire && io.in.bits.first
+  biasMem.io.address := outputChannel
+  val weightRead = weightMem.io.data.asSInt
+  val biasRead = biasMem.io.data.asSInt
 
   // Preserve a parameter response if output backpressure freezes its operand.
   private val parametersHeld = RegInit(false.B)
