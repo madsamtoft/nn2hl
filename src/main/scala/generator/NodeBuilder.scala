@@ -4,7 +4,8 @@ import chisel3._
 import interfaces.{TraversalStreamPort, TensorStreamPort}
 import model._
 import operators._
-import config.HardwareConfig._
+import config.{HardwareConfig, NumericalPrecision}
+import HardwareConfig._
 
 object NodeBuilder {
 
@@ -26,23 +27,25 @@ object NodeBuilder {
     StreamTensor(opOut, shape, bitWidth, input.lanes)
   }
 
-  def buildTraversalNode(model: QuantizedModel, node: ModelNode, input: TraversalTensor, parallelism: Int): StreamTensor = {
+  def buildTraversalNode(model: QuantizedModel, node: ModelNode, input: TraversalTensor,
+                         parallelism: Int, precision: NumericalPrecision): StreamTensor = {
     require(input.lanes == parallelism)
     node match {
       case n: ConvNode => buildConv(model, n, input)
       case n: LinearNode => buildLinear(model, n, input)
       case n: MaxPoolNode => buildMaxPool(n, input)
-      case n: SoftmaxNode => buildSoftMax(n, input)
+      case n: SoftmaxNode => buildSoftMax(n, input, precision)
       case other => throw new IllegalArgumentException(s"${other.nodeType} requires a stream input")
     }
   }
 
-  def buildStreamNode(node: ModelNode, input: StreamTensor, parallelism: Int): StreamTensor = {
+  def buildStreamNode(node: ModelNode, input: StreamTensor, parallelism: Int,
+                      precision: NumericalPrecision): StreamTensor = {
     require(input.lanes == parallelism)
     node match {
       case n: FlattenNode => buildFlatten(n, input)
       case n: ReLUNode => buildReLU(n, input)
-      case n: RequantizeNode => buildRequantize(n, input)
+      case n: RequantizeNode => buildRequantize(n, input, precision)
       case n: ReshapeNode => buildReshape(n, input)
       case n: TanhNode => buildTanh(n, input)
       case other => throw new IllegalArgumentException(s"${other.nodeType} requires a stored input tensor")
@@ -149,9 +152,10 @@ object NodeBuilder {
     connectScalarOperator(input, relu.io.in, relu.io.out, input.shape, input.bitWidth)
   }
 
-  private def buildRequantize(node: RequantizeNode, input: StreamTensor): StreamTensor = {
+  private def buildRequantize(node: RequantizeNode, input: StreamTensor,
+                              precision: NumericalPrecision): StreamTensor = {
     val requant = Module(new Requantize(input.bitWidth, node.output.bits, node.requantization.scale,
-      node.output.zeroPoint))
+      node.output.zeroPoint, precision.requantizeFractionalBits))
     connectScalarOperator(input, requant.io.in, requant.io.out, input.shape, node.output.bits)
   }
 
@@ -160,10 +164,12 @@ object NodeBuilder {
     StreamTensor(input.port, node.outputShape, input.bitWidth, input.lanes)
   }
 
-  private def buildSoftMax(node: SoftmaxNode, input: TraversalTensor): StreamTensor = {
+  private def buildSoftMax(node: SoftmaxNode, input: TraversalTensor,
+                            precision: NumericalPrecision): StreamTensor = {
     require(input.lanes == 1, "Current Softmax reduction width requires one execution lane")
     val softmax = Module(new Softmax(input.shape, node.attributes.axis, 1, input.bitWidth,
-      node.output.bits, node.input.scale, node.output.scale, node.output.zeroPoint))
+      node.output.bits, node.input.scale, node.output.scale, node.output.zeroPoint,
+      precision.softmaxFractionalBits))
     connectTraversalOperator(input, softmax.io.in, softmax.io.out, input.shape, node.output.bits)
   }
 

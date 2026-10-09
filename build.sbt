@@ -17,6 +17,8 @@ Compile / run / fork := true
 Compile / run / javaOptions ++= Seq(
   "-Xmx4G"
 ) ++ Seq(
+  sys.props.get("requantizeFractionalBits").map(v => s"-DrequantizeFractionalBits=$v"),
+  sys.props.get("softmaxFractionalBits").map(v => s"-DsoftmaxFractionalBits=$v"),
   sys.props.get("nn2hl.verify").map(v => s"-Dnn2hl.verify=$v")
 ).flatten
 

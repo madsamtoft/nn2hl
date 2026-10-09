@@ -2,6 +2,7 @@ package operators
 
 import chisel3._
 import chisel3.util._
+import config.NumericalPrecision
 import config.HardwareConfig._
 import control._
 import generator.MemoryHandler
@@ -55,7 +56,8 @@ object MemoryHarness {
   }
 
   class SoftmaxMemoryHarness(inputShape: Seq[Int], axis: Int, inputWidth: Int, outputWidth: Int,
-                             inputScale: Double, outputScale: Double, outputZeroPoint: Int, fractionalBits: Int = 24) extends Module {
+                             inputScale: Double, outputScale: Double, outputZeroPoint: Int,
+                             fractionalBits: Int = NumericalPrecision.Default.softmaxFractionalBits) extends Module {
     require(inputShape.nonEmpty)
     require(axis >= 0 && axis < inputShape.length)
 

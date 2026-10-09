@@ -4,6 +4,7 @@ import chisel3._
 import chiseltest._
 import org.scalatest.flatspec.AnyFlatSpec
 
+import config.NumericalPrecision
 import interfaces.TensorStreamPort
 import testutil.RandomTestUtils._
 import testutil.TestUtils._
@@ -33,7 +34,7 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
     (shape, inputWidth, outputWidth, scale, outputZeroPoint)
   }
 
-  private val fractionalBits = sys.props.get("requantizeFractionalBits").map(_.toInt).getOrElse(32)
+  private val fractionalBits = NumericalPrecision.fromSystemProperties.requantizeFractionalBits
 
   private def reference(value: BigInt, outputWidth: Int, scale: Double, outputZeroPoint: Int): BigInt = {
     val fixedOne = BigInt(1) << fractionalBits
@@ -102,7 +103,7 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
   for (((shape, inputWidth, outputWidth, scale, outputZeroPoint), testIndex)
          <- configurations.zipWithIndex) {
     it should s"requantize shape ${shape.mkString("[", ", ", "]")} - test $testIndex" in {
-      test(new Requantize(inputWidth, outputWidth, scale, outputZeroPoint)).withAnnotations(testutil.SimulationBackend.select(Seq(
+      test(new Requantize(inputWidth, outputWidth, scale, outputZeroPoint, fractionalBits)).withAnnotations(testutil.SimulationBackend.select(Seq(
         WriteVcdAnnotation,
         VerilatorBackendAnnotation
       ))) { dut =>
@@ -140,7 +141,7 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
     val scale = 0.5
     val outputZeroPoint = 0
 
-    test(new Requantize(inputWidth, outputWidth, scale, outputZeroPoint)).withAnnotations(testutil.SimulationBackend.select(Seq(
+    test(new Requantize(inputWidth, outputWidth, scale, outputZeroPoint, fractionalBits)).withAnnotations(testutil.SimulationBackend.select(Seq(
       WriteVcdAnnotation,
       VerilatorBackendAnnotation
     ))) { dut =>
@@ -167,7 +168,7 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
     val values = Seq(BigInt(-1000000), BigInt(-1), BigInt(0), BigInt(1), BigInt(1000000))
     val expected = values.map(reference(_, outputWidth, scale, outputZeroPoint))
 
-    test(new Requantize(inputWidth, outputWidth, scale, outputZeroPoint)).withAnnotations(
+    test(new Requantize(inputWidth, outputWidth, scale, outputZeroPoint, fractionalBits)).withAnnotations(
       testutil.SimulationBackend.select(Seq(VerilatorBackendAnnotation))) { dut =>
       dut.io.in.valid.poke(false.B)
       dut.io.out.ready.poke(false.B)

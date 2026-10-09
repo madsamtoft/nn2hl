@@ -6,11 +6,11 @@ not a requirements specification; use [architecture](../docs/architecture.md),
 
 ## Priority 0 — correctness and workflow blockers
 
-- [ ] **Validate model verification on Linux and macOS.** Run the simulator
+- [x] **Validate model verification on Linux and macOS.** Run the simulator
   regression plus `simple_mnist` and `mnist` model tests with
   `PARALLELISM=1`; record the compiler and Verilator versions and distinguish
   compilation success from exact vector comparison.
-- [ ] **Make supported defaults work without hidden overrides.** Align the
+- [x] **Make supported defaults work without hidden overrides.** Align the
   root model parallelism default with the implemented `PARALLELISM=1` path,
   set the FPGA out-of-context clock port to `FPGA_CLK`, and keep the configured
   model list consistent across Makefiles and documentation.

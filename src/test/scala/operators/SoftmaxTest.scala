@@ -3,6 +3,7 @@ package operators
 import chisel3._
 import chiseltest._
 
+import config.NumericalPrecision
 import org.scalatest.flatspec.AnyFlatSpec
 
 import testutil.TestUtils._
@@ -18,7 +19,7 @@ class SoftmaxTest extends AnyFlatSpec with ChiselScalatestTester {
 
   val inputWidth = 8
   val outputWidth = 8
-  val fractionalBits = 24
+  val fractionalBits = NumericalPrecision.fromSystemProperties.softmaxFractionalBits
 
   // numElements, inputScale, outputScale, outputZeroPoint
   val fixedConfigurations = Seq(

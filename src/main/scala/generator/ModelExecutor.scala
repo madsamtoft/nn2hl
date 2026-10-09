@@ -4,11 +4,13 @@ import chisel3._
 import chisel3.util._
 import interfaces._
 import control._
+import config.NumericalPrecision
 import model.QuantizedModel
 import config.Verification
 
 /** Scheduler: one shared memory handler and one shared convolution controller. */
-class ModelExecutor(model: QuantizedModel, parallelism: Int) extends Module {
+class ModelExecutor(model: QuantizedModel, parallelism: Int,
+                    precision: NumericalPrecision = NumericalPrecision.fromSystemProperties) extends Module {
   require(parallelism == 1, "Sequential execution supports one value per cycle")
   val plan = ExecutionPlan.build(model)
   val io = IO(new ModelExecutionIO(1, plan.input.bitWidth, plan.output.bitWidth, plan.stages.size))
@@ -100,7 +102,7 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int) extends Module {
   } else None
 
   val stages = plan.stages.map { entry =>
-    val stage = Module(new ExecutionStage(model, entry, 1))
+    val stage = Module(new ExecutionStage(model, entry, 1, precision))
     stage.suggestName(s"stage_${entry.index}")
     val selected = stageIndex === entry.index.U
     val running = state === execute && selected

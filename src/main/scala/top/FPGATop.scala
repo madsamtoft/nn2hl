@@ -2,12 +2,14 @@ package top
 
 import chisel3._
 import chisel3.stage.ChiselStage
-import config.HardwareConfig._
+import config.{HardwareConfig, NumericalPrecision}
+import HardwareConfig._
 import fpga.TensorUartBridge
 import model.ModelLoader
 import generator.ExecutionPlan
 
-class FPGATop(modelName: String, parallelism: Int, clockFrequencyHz: Int = 100000000, baudRate: Int = 115200) extends RawModule {
+class FPGATop(modelName: String, parallelism: Int, clockFrequencyHz: Int = 100000000, baudRate: Int = 115200,
+              precision: NumericalPrecision = NumericalPrecision.fromSystemProperties) extends RawModule {
   require(parallelism > 0, "Parallelism must be positive")
   require(activationBitWidth == 8, "The UART protocol uses one byte per int8 activation")
 
@@ -44,7 +46,7 @@ class FPGATop(modelName: String, parallelism: Int, clockFrequencyHz: Int = 10000
   }
 
   withClockAndReset(FPGA_CLK, modelReset) {
-    val network = Module(new ModelTop(modelName, parallelism))
+    val network = Module(new ModelTop(modelName, parallelism, precision))
     val bridge = Module(new TensorUartBridge(inputElements, outputElements, parallelism, clockFrequencyHz, baudRate))
     bridge.io.rx := UART1_RX
     UART1_TX := bridge.io.tx
@@ -61,5 +63,6 @@ object FPGATop extends App {
   val baudRate = args.lift(3).orElse(sys.props.get("baudRate")).map(_.toInt).getOrElse(115200)
   val targetDir = s"generated/fpga/$modelName/p$parallelism"
   println(s"Generating FPGATop: model=$modelName, parallelism=$parallelism, clock=$clockFrequencyHz Hz, baud=$baudRate")
-  (new ChiselStage).emitSystemVerilog(new FPGATop(modelName, parallelism, clockFrequencyHz, baudRate), Array("--target-dir", targetDir))
+  val precision = NumericalPrecision.fromSystemProperties
+  (new ChiselStage).emitSystemVerilog(new FPGATop(modelName, parallelism, clockFrequencyHz, baudRate, precision), Array("--target-dir", targetDir))
 }

@@ -3,6 +3,7 @@ package operators
 import chisel3._
 import chisel3.util._
 
+import config.NumericalPrecision
 import interfaces.{TraversalOperatorIO, StreamChecks}
 import stream.TensorStream._
 import operators.common.QuantizedMath._
@@ -11,7 +12,8 @@ import config.Verification
 
 /** Softmax over one logical vector; reductionWidth values contribute to each reduction beat. */
 class Softmax(inputShape: Seq[Int], axis: Int, reductionWidth: Int, inputWidth: Int, outputWidth: Int, inputScale: Double,
-              outputScale: Double, outputZeroPoint: Int, fractionalBits: Int = 24) extends Module {
+              outputScale: Double, outputZeroPoint: Int,
+              fractionalBits: Int = NumericalPrecision.Default.softmaxFractionalBits) extends Module {
   require(inputShape.nonEmpty)
   require(axis >= 0 && axis < inputShape.length)
   require(reductionWidth > 0)

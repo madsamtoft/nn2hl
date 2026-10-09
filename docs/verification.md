@@ -26,7 +26,7 @@ Current model and node tests require `PARALLELISM=1` and batch size 1; complete 
 
 ## Reference generation
 
-The entry point is [verification/generate_reference.py](../verification/generate_reference.py). `make reference-only` supplies the quantized name and precision settings from `config.mk`.
+The entry point is [verification/generate_reference.py](../verification/generate_reference.py). `make reference-only` supplies the quantized name and precision settings from `config.mk`; the same precision properties configure generated model hardware.
 
 | Python argument | Default | Make equivalent |
 | --- | --- | --- |
@@ -141,7 +141,7 @@ Requantization multiplies by a fixed-point scale constant, rounds the product to
 
 ### Precision and rounding discrepancies
 
-`config.mk` passes `REQUANTIZE_FRACTIONAL_BITS` and `SOFTMAX_FRACTIONAL_BITS` both to the Python CLI and as JVM properties. `build.sbt` forwards those properties to tests (the standalone `RequantizeTest` reads its precision property for expected arithmetic), but [NodeBuilder](../src/main/scala/generator/NodeBuilder.scala) does not read them. `Requantize` instantiates `RequantizeLane` at its default 32 fractional bits; generated Softmax uses its default 24. The FPGA run also does not forward those precision properties to its forked elaboration JVM. Overriding Make variables changes expected values without reconfiguring generated-model arithmetic. Keep **32 and 24** for model comparison; default matching alone does not eliminate all rounding differences.
+`config.mk` passes `REQUANTIZE_FRACTIONAL_BITS` and `SOFTMAX_FRACTIONAL_BITS` to Python reference generation and to sbt as JVM properties. [NumericalPrecision](../src/main/scala/config/HardwareConfig.scala) reads them once at each model/node construction boundary; [NodeBuilder](../src/main/scala/generator/NodeBuilder.scala) then explicitly passes them to Requantize and Softmax. `build.sbt` forwards the same properties to both forked test and `runMain` JVMs, so `ModelTop` and `FPGATop` use the selected precision. Standalone Scala use defaults to **32** and **24** when the properties are absent. For a Make workflow, regenerate reference vectors whenever either precision setting changes.
 
 There is a separate tie-breaking difference: Python uses NumPy `rint` (ties to even) for the requantization multiplier and exponential constants; Scala uses `Math.round`/`math.round` (half ties toward positive infinity). Tanh references quantize float32 results through ONNX Runtime QuantizeLinear, while the Scala lookup generator uses `math.round`; this is another distinct numerical path. Requantization's runtime product rounding is ties to even on both sides, but its constant construction can differ on exact half ties. Softmax's Python floating-point quotient rounding also differs in implementation from hardware integer division. Investigate boundary mismatches directly; do not replace exact checks with a tolerance or assume that precision flags synchronize the two paths. No behavioral fix is included in this documentation.
 

@@ -1,11 +1,13 @@
 package generator
 
 import chisel3._
+import config.NumericalPrecision
 import interfaces._
 import model.QuantizedModel
 
 /** One arithmetic operation; shared MemoryHandler supplies inputs and accepts results. */
-class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int) extends Module {
+class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
+                     precision: NumericalPrecision) extends Module {
   val io = IO(new Bundle {
     val control = new ExecutionControl
     val in = Flipped(new TraversalStreamPort(parallelism, plan.input.bitWidth))
@@ -27,7 +29,7 @@ class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int) e
     io.in.ready := inputPort.ready && active
     val input = TraversalTensor(inputPort, plan.input.shape, plan.input.bitWidth, parallelism)
     if (plan.hasMemoryOperator) {
-      NodeBuilder.buildTraversalNode(model, plan.nodes.head.node, input, parallelism)
+      NodeBuilder.buildTraversalNode(model, plan.nodes.head.node, input, parallelism, precision)
     } else {
       val port = Wire(new TensorStreamPort(parallelism, plan.input.bitWidth))
       port.valid := inputPort.valid
@@ -36,7 +38,7 @@ class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int) e
       port.bits.laneValid := inputPort.bits.laneValid
       port.bits.last := inputPort.bits.last
       NodeBuilder.buildStreamNode(plan.nodes.head.node,
-        StreamTensor(port, plan.input.shape, plan.input.bitWidth, parallelism), parallelism)
+        StreamTensor(port, plan.input.shape, plan.input.bitWidth, parallelism), parallelism, precision)
     }
   }
   io.out.bits := result.port.bits

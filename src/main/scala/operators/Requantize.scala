@@ -2,18 +2,20 @@ package operators
 
 import chisel3._
 
+import config.NumericalPrecision
 import operators.common.RequantizeLane
 import interfaces.TensorStreamIO
 
 /** Requantization with an elastic input register ahead of the DSP arithmetic. */
-class Requantize(inputWidth: Int, outputWidth: Int, scale: Double, outputZeroPoint: Int) extends Module {
+class Requantize(inputWidth: Int, outputWidth: Int, scale: Double, outputZeroPoint: Int,
+                 fractionalBits: Int = NumericalPrecision.Default.requantizeFractionalBits) extends Module {
   require(inputWidth > 0)
   require(outputWidth > 0)
   require(scale > 0.0)
 
   val io = IO(new TensorStreamIO(1, inputWidth, outputWidth))
 
-  val lane = Module(new RequantizeLane(inputWidth, outputWidth, scale, outputZeroPoint))
+  val lane = Module(new RequantizeLane(inputWidth, outputWidth, scale, outputZeroPoint, fractionalBits))
 
   // TensorMemory's SyncReadMem response is registered by the BRAM, but it used
   // to feed the multiplier in the same cycle.  This elastic register makes the
