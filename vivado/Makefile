@@ -22,7 +22,15 @@ BITSTREAM = $(FPGA_BUILD_ROOT)/board/$(FPGA_PROJECT).bit
 # $(call RUN_FLOW,stage,output-subdirectory,synthesis-mode)
 define RUN_FLOW
 	mkdir -p "$(FPGA_BUILD_ROOT)/$(2)"
-	$(VIVADO_COMMAND) -mode batch -log "$(FPGA_BUILD_ROOT)/$(2)/vivado.log" -nojournal -source "$(VIVADO_DIR)/scripts/flow.tcl" -tclargs FLOW="$(1)" MODE="$(3)" BUILD_DIR="$(FPGA_BUILD_ROOT)/$(2)" $(FLOW_ARGS)
+	@log="$(FPGA_BUILD_ROOT)/$(2)/vivado.log"; message_dir="$(VIVADO_DIR)/messages"; \
+	rm -f "$$log"; \
+	if $(VIVADO_COMMAND) -mode batch -log "$$log" -nojournal -source "$(VIVADO_DIR)/scripts/flow.tcl" -tclargs FLOW="$(1)" MODE="$(3)" BUILD_DIR="$(FPGA_BUILD_ROOT)/$(2)" $(FLOW_ARGS); then status=0; else status=$$?; fi; \
+	if "$(VIVADO_DIR)/scripts/collect_messages.sh" "$$log" "$$message_dir"; then :; else collector_status=$$?; \
+		printf 'Failed to collect Vivado messages from %s\n' "$$log" >&2; \
+		if [ "$$status" -eq 0 ]; then exit "$$collector_status"; fi; \
+	fi; \
+	printf 'Vivado messages: %s\n' "$$message_dir"; \
+	exit $$status
 endef
 
 .PHONY: project synth build program reports clean
@@ -51,6 +59,7 @@ endif
 reports:
 	if test -d "$(FPGA_BUILD_ROOT)"; then find "$(FPGA_BUILD_ROOT)" -type f \( -name '*.rpt' -o -name '*.log' \); else echo "No reports yet: $(FPGA_BUILD_ROOT)"; fi
 
-# Only this selected model/parallelism/part/top's Vivado output is removed.
+# Remove all Vivado flow outputs and the latest-run message files.
 clean:
-	rm -rf "$(FPGA_BUILD_ROOT)"
+	rm -rf "$(VIVADO_DIR)/build"
+	rm -rf "$(VIVADO_DIR)/messages"

@@ -15,7 +15,8 @@ endif
 # Model Configuration
 # ============================================================================
 
-# TODO: implement small_resnet
+# `small_resnet` remains available for training, but is excluded until residual
+# branches and Add are supported by the hardware execution path.
 MODELS := simple_mnist mnist mlp denoising_cnn gan 
 
 MODEL         ?= simple_mnist

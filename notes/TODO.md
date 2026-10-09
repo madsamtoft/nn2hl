@@ -5,11 +5,14 @@ not a requirements specification; use [architecture](../docs/architecture.md),
 [testing](../docs/testing.md), and the implementation as the source of truth.
 
 ## Priority 0 — correctness and workflow blockers
-
-- [ ] **Make supported defaults work without hidden overrides.** Align the
-  root model parallelism default with the implemented `PARALLELISM=1` path,
-  set the FPGA out-of-context clock port to `FPGA_CLK`, and keep the configured
-  model list consistent across Makefiles and documentation.
+- [ ] **Improve Vivado workflow robustness and diagnostics.** Streamline the
+  Tcl/Makefile synthesis and implementation workflows, ensuring consistent
+  configuration, reproducible execution, and clear failure handling. Generate
+  and preserve reports for all `ERROR`, `CRITICAL WARNING`, and `WARNING`
+  messages, including their sources and context. Ensure diagnostic reports
+  are written even when a flow fails prematurely, alongside the relevant logs
+  and any available utilization, timing, and constraint reports. Keep reports
+  organized by run and stage to support debugging and future comparisons.
 - [ ] **Validate and harden activation-memory handling.** Verify ping-pong
   ownership, capacity/length bounds, read-response timing, and final-write
   completion under backpressure; preserve these guarantees in focused memory
@@ -54,6 +57,9 @@ not a requirements specification; use [architecture](../docs/architecture.md),
   requantization and Softmax fractional-bit settings from Make through model
   elaboration and explicitly into both operators; Python reference generation
   consumes the same settings.
+- **Supported defaults without hidden overrides.** Model and FPGA workflows
+  default to `PARALLELISM=1`; out-of-context Vivado uses `FPGA_CLK`; and the
+  documented Make test set matches the five configured models.
 - JSON/HEX model loading, memory interfaces, ready/valid checks, and basic
   CI/operator testing are implemented. They remain subject to the regression
   and evidence tasks above.

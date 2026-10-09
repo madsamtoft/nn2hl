@@ -15,7 +15,7 @@ The primary goal is to make the hardware implementation reusable across differen
 
 The generated hardware uses integer arithmetic, with signed INT8 activations and weights and INT32 accumulation and bias values.
 
-Configured workloads are `simple_mnist`, `mnist`, `mlp`, `denoising_cnn`, `gan`, and `small_resnet`. Training/extraction support is broader than hardware support: `small_resnet` needs unsupported residual Add/branch execution. See [supported operators and constraints](docs/architecture.md).
+The Make test workflow configures `simple_mnist`, `mnist`, `mlp`, `denoising_cnn`, and `gan`. Training/extraction also supports `small_resnet`, which remains excluded because it needs unsupported residual Add/branch execution. See [supported operators and constraints](docs/architecture.md).
 
 Generated designs are verified against software reference outputs and can be evaluated through FPGA synthesis for functional correctness, timing, resource utilization, and inference performance.
 
@@ -37,7 +37,7 @@ FPGA synthesis and implementation are performed using Vivado.
 - [Model notes](notes/MODELS.md): training details for selected networks.
 - `Makefile` and `config.mk`: command definitions and defaults.
 
-Current model execution supports batch size 1, a single tensor chain, and `PARALLELISM=1`. The Make default is 4, so override it for model generation and verification.
+Current model execution supports batch size 1, a single tensor chain, and `PARALLELISM=1`, which is the Make default.
 
 ## Environment
 
@@ -186,7 +186,7 @@ Run coverage (cleans sbt outputs and runs every Scala suite; model suites need a
 make coverage
 ```
 
-Remove generated artifacts, references, and Scala/RTL build outputs (Vivado outputs are cleaned separately with `fpga-clean`):
+Remove generated artifacts, references, Scala/RTL build outputs, and all Vivado build outputs:
 
 ```bash
 make clean

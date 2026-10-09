@@ -147,6 +147,7 @@ clean:
 	$(RM) "$(VERIFICATION_DIR)"/*
 	$(RM) "$(TEST_MODELS_DIR)" "$(TEST_RUN_DIR)" \
 		$(foreach dir,$(BUILD_DIRS),"$(dir)")
+	$(MAKE) -f "$(VIVADO_DIR)/Makefile" clean QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)"
 
 clean-all: clean
 	$(RM) "$(DATA_DIR)"/*

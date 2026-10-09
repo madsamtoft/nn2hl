@@ -27,7 +27,7 @@ Paths below are relative to `src/main/scala/` unless stated otherwise.
 
 - `ExecutionPlan` requires one input/output, batch size 1, and a single live tensor chain. Branches and skip connections require tensor-lifetime allocation beyond the current two-buffer scheme.
 - Each stage contains one operation. `ModelExecutor` shares two activation tensor memories and switches ownership after the operation completes its writes.
-- Model execution currently requires `parallelism == 1`. `config.mk` defaults to 4; explicitly pass `PARALLELISM=1` for model generation and verification.
+- Model execution currently requires `parallelism == 1`; `config.mk` defaults to that supported value.
 - Convolution stages share a scalar `WindowControl` configured by the executor. Other access patterns are connected through `MemoryConnections`.
 - Default activations/weights are signed INT8; biases/accumulators are INT32. Preserve quantization, rounding, shapes, and stream handshake semantics across hardware and software references.
 

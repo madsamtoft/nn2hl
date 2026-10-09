@@ -17,7 +17,7 @@ FPGA_XDC_DIR ?= $(VIVADO_DIR)/constraints/
 FPGA_BUILD_ROOT ?= $(VIVADO_DIR)/build/$(QUANT_MODEL)/p$(PARALLELISM)/$(FPGA_PART)/$(FPGA_TOP)
 
 # Used only for the core's out-of-context synthesis. Board builds use their XDC.
-FPGA_CLOCK_PORT ?= clock
+FPGA_CLOCK_PORT ?= FPGA_CLK
 FPGA_CLOCK_PERIOD_NS ?= 10.0
 FPGA_CORE_XDC ?=
 FPGA_THREADS ?= 6

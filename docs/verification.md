@@ -22,7 +22,7 @@ ChiselTest elaborates hardware for functional simulation with Treadle or native 
 
 Run from the repository root. Reference generation needs `artifacts/<QUANT_MODEL>.onnx`, `artifacts/<QUANT_MODEL>/model.json`, and all referenced parameter files, plus Python dependencies. Scala model tests need extracted data and matching vectors; they do not need to execute ONNX Runtime themselves. Custom training directories are not automatically used by these fixed paths.
 
-Current model and node tests require `PARALLELISM=1` and batch size 1; complete execution also requires a single tensor chain. The Make default is 4. See [architecture](architecture.md) for operator/attribute restrictions. `small_resnet` is configured for training but its Add/branches are unsupported by the integer reference handlers and Scala executor. Passing extraction does not imply passing reference generation or hardware elaboration.
+Current model and node tests require `PARALLELISM=1` and batch size 1; complete execution also requires a single tensor chain. The Make default is the supported value of 1. See [architecture](architecture.md) for operator/attribute restrictions. `small_resnet` is available for training but excluded from the Make test workflow because its Add/branches are unsupported by the integer reference handlers and Scala executor. Passing extraction does not imply passing reference generation or hardware elaboration.
 
 ## Reference generation
 
@@ -100,7 +100,7 @@ The following targets are defined by the root Makefile. Python-only targets requ
 | `MODEL` | `simple_mnist` | Training/workflow name; `all` is special only for `test` |
 | `QUANT_MODEL` | `<MODEL>_int8`; `gan_generator_int8` for `gan` | Artifact/vector stem used by references and Scala tests |
 | `TEST_VECTORS` | 1 | Python generation count and Scala requested count |
-| `PARALLELISM` | 4 | Must be explicitly 1 for current node/model tests |
+| `PARALLELISM` | 1 | Required value for current node/model tests |
 | `SIMULATOR` | `verilator` | Simulator selection for suites using `SimulationBackend` |
 | Precision variables | 32 / 24 | Reference precision; see the discrepancy below |
 
@@ -118,7 +118,7 @@ To retrain and verify one model:
 make test-single MODEL=simple_mnist PARALLELISM=1 TEST_VECTORS=3
 ```
 
-`make test MODEL=all PARALLELISM=1` retrains the six configured models; it is not every Scala suite and is not guaranteed to pass unsupported workloads. Avoid `make all` for a single ordered preparation/verification run: its independent prerequisites can duplicate training or overlap writes under parallel Make.
+`make test MODEL=all` retrains the five configured models; it is not every Scala suite. Avoid `make all` for a single ordered preparation/verification run: its independent prerequisites can duplicate training or overlap writes under parallel Make.
 
 Tests are under `src/test/scala/`. `operators` covers arithmetic/activations and standalone operator behavior; `controller` covers traversal/layout/window addressing; `memory` covers tensor storage; `generator` contains planner, connection, shared-memory, and sequential-execution regressions as well as model-node verification. `model.ModelLoaderTest` depends on selected extracted data. Use [testing.md](testing.md) to select the narrowest affected suites. CI currently selects `operators.*` and the artifact-independent simulator compatibility regression.
 

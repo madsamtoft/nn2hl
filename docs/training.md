@@ -116,7 +116,7 @@ The explicit extraction example requires both named files. `QUANT_MODEL` selects
 make compile-model MODEL=simple_mnist QUANT_MODEL=simple_mnist_int8 PARALLELISM=1
 ```
 
-The Make default `PARALLELISM=4` conflicts with current execution; always override with 1 for model generation/testing. Training `BATCH_SIZE` is independent of hardware batch size 1. The command generates FPGA RTL but does not verify it; proceed to [verification](verification.md) and [FPGA workflows](fpga.md).
+The Make default `PARALLELISM=1` matches current execution. Training `BATCH_SIZE` is independent of hardware batch size 1. The command generates FPGA RTL but does not verify it; proceed to [verification](verification.md) and [FPGA workflows](fpga.md).
 
 ## Troubleshooting and extensions
 
