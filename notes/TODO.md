@@ -4,6 +4,14 @@ This is a prioritized planning list derived from the architecture review. It is
 not a requirements specification; use [architecture](../docs/architecture.md),
 [testing](../docs/testing.md), and the implementation as the source of truth.
 
+
+1	Conv parameter addressing	New worst path, −3.449 ns
+2	PoolControl address generation	Previously dominant; recheck in functional timing report
+3	Requantize → BRAM write pipeline	Multiple previously observed violations
+4	Softmax final rounding	Long combinational chain
+5	Reset distribution and FC1 MAC
+
+
 ## Priority 0 — correctness and workflow blockers
 - [ ] **Improve Vivado workflow robustness and diagnostics.** Streamline the
   Tcl/Makefile synthesis and implementation workflows, ensuring consistent

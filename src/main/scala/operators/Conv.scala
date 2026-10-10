@@ -21,15 +21,15 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
   val outputHeight = (height + 2 * padding - kernelSize) / stride + 1
   val outputWidth = (width + 2 * padding - kernelSize) / stride + 1
   private val planeSize = outputHeight * outputWidth
-  private val totalOutputs = outChannels * planeSize
   private val taps = inChannels * kernelSize * kernelSize
   val io = IO(new TraversalOperatorIO(1, activationBitWidth, accumulatorBitWidth))
 
   // These counters index parameters only. WindowControl owns activation addresses.
-  private val outputIndex = RegInit(0.U(counterWidth(totalOutputs).W))
+  private val outputChannel = RegInit(0.U(counterWidth(outChannels).W))
+  private val planePosition = RegInit(0.U(counterWidth(planeSize).W))
   private val tapIndex = RegInit(0.U(counterWidth(taps).W))
-  private val outputChannel = outputIndex / planeSize.U
-  private val weightAddress = outputChannel * taps.U + tapIndex
+  private val weightAddress = RegInit(0.U(counterWidth(outChannels * taps).W))
+  private val lastPosition = planePosition === (planeSize - 1).U
   val weightMem = Module(new ParameterMemory(weightBitWidth, outChannels * taps, weightFile))
   val biasMem = Module(new ParameterMemory(biasBitWidth, outChannels, biasFile))
   weightMem.io.clock := clock
@@ -100,11 +100,26 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
     assert(io.in.bits.laneValid(0), "Convolution tap must have one valid lane")
     assert(io.in.bits.first === (tapIndex === 0.U), "Incorrect first tap flag")
     assert(io.in.bits.endGroup === (tapIndex === (taps - 1).U), "Incorrect final tap flag")
-    assert(io.in.bits.last === (tapIndex === (taps - 1).U && outputIndex === (totalOutputs - 1).U), "Incorrect final tensor flag")
+    assert(io.in.bits.last === (tapIndex === (taps - 1).U && lastPosition && outputChannel === (outChannels - 1).U), "Incorrect final tensor flag")
+
+    // The current register value launches this read. Prepare the next address
+    // at the same edge: reuse the kernel within a plane, continue into the next
+    // channel, or restart the tensor. Constant arithmetic stays before the
+    // register, never between its output and the synchronous parameter memory.
+    when(io.in.bits.last) {
+      weightAddress := 0.U
+    }.elsewhen(io.in.bits.endGroup && !lastPosition) {
+      weightAddress := weightAddress - (taps - 1).U
+    }.otherwise {
+      weightAddress := weightAddress + 1.U
+    }
 
     when(io.in.bits.endGroup) {
       tapIndex := 0.U
-      outputIndex := Mux(io.in.bits.last, 0.U, outputIndex + 1.U)
+      planePosition := Mux(lastPosition, 0.U, planePosition + 1.U)
+      when(lastPosition) {
+        outputChannel := Mux(io.in.bits.last, 0.U, outputChannel + 1.U)
+      }
     }.otherwise {
       tapIndex := tapIndex + 1.U
     }

@@ -36,7 +36,21 @@ class Linear(inFeatures: Int, outFeatures: Int, weightFile: String, biasFile: St
   weightMem.io.clock := clock
   biasMem.io.clock := clock
 
-  val weightAddress = outputIndex * inFeatures.U + inFeature
+  val weightAddress = if (isPow2(inFeatures) || outFeatures == 1) {
+    // A power-of-two row stride reduces to disjoint channel/feature bits;
+    // a single row already has its address in inFeature. Keep those cases.
+    outputIndex * inFeatures.U + inFeature
+  } else {
+    // Other row strides synthesize a constant multiplier plus an adder.
+    // Advance with the existing feature counter after consuming the accepted
+    // operand. This prepares the next read without sharing the RAM read enable,
+    // which would let synthesis replicate the counter across the ROM banks.
+    val address = RegInit(0.U(counterWidth(outFeatures * inFeatures).W))
+    when(state === accumulate) {
+      address := Mux(finalOutputBeat, 0.U, address + 1.U)
+    }
+    address
+  }
   weightMem.io.enable := readFire && io.in.bits.laneValid(0)
   weightMem.io.address := weightAddress
   biasMem.io.enable := readFire && io.in.bits.first && io.in.bits.laneValid(0)

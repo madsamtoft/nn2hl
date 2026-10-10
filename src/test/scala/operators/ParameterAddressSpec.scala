@@ -1,0 +1,200 @@
+package operators
+
+import chisel3._
+import chisel3.util.log2Ceil
+import chiseltest._
+import interfaces.TraversalOperatorIO
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.security.MessageDigest
+import org.scalatest.flatspec.AnyFlatSpec
+import testutil.RandomTestUtils.writeHex
+
+/** Observe the actual synchronous memory requests without changing production IO. */
+class ParameterReadProbe(weights: Int, biases: Int) extends Bundle {
+  val weightAddress = UInt(math.max(1, log2Ceil(weights)).W)
+  val biasAddress = UInt(math.max(1, log2Ceil(biases)).W)
+  val weightEnable = Bool()
+  val biasEnable = Bool()
+}
+
+class ObservedConv(ic: Int, oc: Int, h: Int, w: Int, k: Int, stride: Int, padding: Int,
+                   weights: String, biases: String)
+    extends Conv(ic, oc, h, w, k, stride, padding, weights, biases) {
+  val reads = IO(Output(new ParameterReadProbe(oc * ic * k * k, oc)))
+  reads.weightAddress := weightMem.io.address
+  reads.biasAddress := biasMem.io.address
+  reads.weightEnable := weightMem.io.enable
+  reads.biasEnable := biasMem.io.enable
+}
+
+class ObservedLinear(inputs: Int, outputs: Int, weights: String, biases: String)
+    extends Linear(inputs, outputs, weights, biases) {
+  val reads = IO(Output(new ParameterReadProbe(inputs * outputs, outputs)))
+  reads.weightAddress := weightMem.io.address
+  reads.biasAddress := biasMem.io.address
+  reads.weightEnable := weightMem.io.enable
+  reads.biasEnable := biasMem.io.enable
+}
+
+class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
+  behavior of "parameter addressing and stream timing"
+
+  // This is the pre-optimization interface contract: Conv has one operand slot
+  // and one result slot with a shared enable; Linear reads, accumulates, then
+  // presents each completed result. Check every cycle, not just output values.
+  private def exercise(clock: Clock, io: TraversalOperatorIO, reads: ParameterReadProbe,
+                       taps: Int, channels: Int, plane: Int, convolution: Boolean,
+                       weights: Seq[BigInt], biases: Seq[BigInt], stalled: Boolean): Unit = {
+    val outputs = channels * plane
+    val beats = outputs * taps
+    val runs = 3
+    def activation(index: Int): Int = (index * 7 + index / beats * 3) % 23 - 11
+    def tap(index: Int): Int = index % taps
+    def channel(index: Int): Int = (index / taps % outputs) / plane
+    def last(index: Int): Boolean = index % beats == beats - 1
+    def expected(index: Int): BigInt = {
+      val start = index - tap(index)
+      biases(channel(index)) + (0 until taps).map { t =>
+        BigInt(activation(start + t)) * weights(channel(index) * taps + t)
+      }.sum
+    }
+
+    val digest = MessageDigest.getInstance("SHA-256")
+    var sent = 0
+    var received = 0
+    var cycle = 0
+    var operand = Option.empty[Int]
+    var result = Option.empty[Int]
+    var linearState = 0 // read, accumulate, output
+    var delayedBeat = -1
+    var delay = 0
+    var outputHold = 0
+    var blocked = Set.empty[String]
+    while (received < outputs * runs && cycle < beats * runs * 30 + 100) {
+      if (delayedBeat != sent) {
+        delayedBeat = sent
+        delay = if (!stalled || sent / beats % 2 == 0) 0
+                else if (tap(sent) == 0 || tap(sent) == taps - 1) 2 else 1
+      }
+      val inputValid = sent < beats * runs && delay == 0
+      val outputReady = !stalled || outputHold >= 4
+      val output = if (convolution) result else if (linearState == 2) operand else None
+      val ready = if (convolution) output.isEmpty || outputReady else linearState == 0
+      io.in.valid.poke(inputValid.B)
+      io.in.bits.data(0).poke(activation(sent).S)
+      io.in.bits.laneValid(0).poke(true.B)
+      io.in.bits.first.poke((tap(sent) == 0).B)
+      io.in.bits.endGroup.poke((tap(sent) == taps - 1).B)
+      io.in.bits.last.poke(last(sent).B)
+      io.out.ready.poke(outputReady.B)
+      io.in.ready.expect(ready.B)
+      io.out.valid.expect(output.nonEmpty.B)
+      output.foreach { index =>
+        io.out.bits.data(0).expect(expected(index).S)
+        io.out.bits.laneValid(0).expect(true.B)
+        io.out.bits.last.expect(last(index).B)
+        assert(index / taps == received, s"Output ordering changed at cycle $cycle")
+      }
+      val fire = inputValid && ready
+      reads.weightEnable.expect(fire.B)
+      reads.biasEnable.expect((fire && tap(sent) == 0).B)
+      if (fire) {
+        reads.weightAddress.expect((channel(sent) * taps + tap(sent)).U)
+        if (tap(sent) == 0) reads.biasAddress.expect(channel(sent).U)
+      }
+      if (inputValid && !ready) {
+        blocked += "input"
+        if (tap(sent) == 0) blocked += "position"
+        if (tap(sent) > 0) blocked += "kernel"
+        if (tap(sent) == taps - 1) blocked += "final tap"
+        if (sent % (plane * taps) == 0) blocked += "channel"
+        if (last(sent)) blocked += "tensor"
+      }
+      // Deterministic trace fingerprint allows a direct pre/post implementation
+      // comparison, including all valid/ready cycles and enabled memory reads.
+      val readTrace = if (fire) s"${reads.weightAddress.peek().litValue},${reads.biasAddress.peek().litValue}" else "-"
+      val outTrace = output.map(i => s"${io.out.bits.data(0).peek().litValue},${last(i)}").getOrElse("-")
+      digest.update(s"$cycle,$inputValid,$ready,$outputReady,${output.nonEmpty},$readTrace,$outTrace\n".getBytes(StandardCharsets.UTF_8))
+
+      if (output.nonEmpty) {
+        if (outputReady) { received += 1; outputHold = 0 }
+        else outputHold += 1
+      }
+      if (convolution) {
+        if (ready) {
+          result = operand.filter(i => tap(i) == taps - 1)
+          operand = if (fire) Some(sent) else None
+        }
+      } else {
+        linearState match {
+          case 0 => if (fire) { operand = Some(sent); linearState = 1 }
+          case 1 => linearState = if (tap(operand.get) == taps - 1) 2 else 0
+          case 2 => if (outputReady) linearState = 0
+        }
+      }
+      if (fire) sent += 1
+      if (delay > 0) delay -= 1
+      clock.step()
+      cycle += 1
+    }
+    assert(sent == beats * runs && received == outputs * runs, "Missing transfers or timeout")
+    if (stalled) {
+      assert(blocked.contains("input"), "The schedule must exercise backpressure")
+      if (taps <= 2 && plane > 1 && channels > 1) {
+        assert(Set("position", "channel", "final tap", "tensor").subsetOf(blocked), s"Missing boundary stalls: $blocked")
+        if (taps == 2) assert(blocked.contains("kernel"))
+      }
+    } else if (convolution) {
+      assert(cycle == beats * runs + 2, "Conv must accept one tap/clock and drain in two clocks")
+    }
+    io.in.valid.poke(false.B)
+    io.out.ready.poke(true.B)
+    for (_ <- 0 until 4) {
+      io.out.valid.expect(false.B)
+      io.in.ready.expect(true.B)
+      clock.step()
+    }
+    val hash = digest.digest().map(b => f"${b & 0xff}%02x").mkString
+    info(s"TRACE conv=$convolution taps=$taps channels=$channels plane=$plane stalled=$stalled cycles=$cycle sha256=$hash")
+  }
+
+  // Includes non-power-of-two planes/taps, singletons, padding and stride,
+  // and two-tap kernels that can stall on the final tap while a result is held.
+  for ((ic, oc, h, w, k, stride, padding) <- Seq(
+    (1, 1, 1, 1, 1, 1, 0), (1, 3, 1, 3, 1, 1, 0),
+    (2, 3, 1, 3, 1, 1, 0), (2, 3, 3, 4, 2, 1, 0),
+    (3, 2, 5, 7, 3, 2, 1), (2, 3, 3, 3, 3, 1, 0))) {
+    it should s"sequence Conv($ic,$oc,$h,$w,$k,$stride,$padding) across stalls and restarts" in {
+      val taps = ic * k * k
+      val plane = ((h + 2 * padding - k) / stride + 1) * ((w + 2 * padding - k) / stride + 1)
+      val weights = Seq.tabulate(oc * taps)(i => BigInt(i % 19 - 9))
+      val biases = Seq.tabulate(oc)(i => BigInt(i * 101 - 53))
+      val wf = writeHex(weights, 8)
+      val bf = writeHex(biases, 32)
+      try {
+        test(new ObservedConv(ic, oc, h, w, k, stride, padding, wf.toString, bf.toString))
+          .withAnnotations(testutil.SimulationBackend.select(Seq(VerilatorBackendAnnotation))) { dut =>
+            for (stalled <- Seq(false, true))
+              exercise(dut.clock, dut.io, dut.reads, taps, oc, plane, true, weights, biases, stalled)
+          }
+      } finally { Files.deleteIfExists(wf); Files.deleteIfExists(bf) }
+    }
+  }
+
+  for ((inputs, outputs) <- Seq((1, 1), (3, 1), (3, 5), (4, 3))) {
+    it should s"sequence Linear($inputs,$outputs) across stalls and restarts" in {
+      val weights = Seq.tabulate(inputs * outputs)(i => BigInt(i % 19 - 9))
+      val biases = Seq.tabulate(outputs)(i => BigInt(i * 101 - 53))
+      val wf = writeHex(weights, 8)
+      val bf = writeHex(biases, 32)
+      try {
+        test(new ObservedLinear(inputs, outputs, wf.toString, bf.toString))
+          .withAnnotations(testutil.SimulationBackend.select(Seq(VerilatorBackendAnnotation))) { dut =>
+            for (stalled <- Seq(false, true))
+              exercise(dut.clock, dut.io, dut.reads, inputs, outputs, 1, false, weights, biases, stalled)
+          }
+      } finally { Files.deleteIfExists(wf); Files.deleteIfExists(bf) }
+    }
+  }
+}
