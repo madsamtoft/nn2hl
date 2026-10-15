@@ -27,6 +27,7 @@
     "operators.ReshapeTest",
     "operators.SoftmaxTest",
     "operators.TanhTest",
+    "operators.common.DivideRoundEvenSpec",
     "operators.common.MACTest",
     "testutil.ReferenceSourceSpec",
     "testutil.SimulationBackendSpec"
