@@ -10,7 +10,7 @@ from unittest.mock import patch
 import onnx
 from onnx import TensorProto, helper
 
-from training import inspect_onnx
+from extract import inspect as inspect_onnx
 from training.export import write_manifest
 
 
@@ -33,8 +33,8 @@ def write_onnx(path, graph_name, qat=False, operation='Identity'):
 
 class InspectionTest(unittest.TestCase):
     def test_manifest_inspection_selects_current_inference_export(self):
-        for model, qat, custom_output in product(('gan', 'mlp'), (False, True), (False, True)):
-            with self.subTest(model=model, qat=qat, custom_output=custom_output), tempfile.TemporaryDirectory() as tmp:
+        for model, custom_output in product(('gan', 'mlp'), (False, True)):
+            with self.subTest(model=model, custom_output=custom_output), tempfile.TemporaryDirectory() as tmp:
                 artifacts = Path(tmp) / 'artifacts'
                 output = Path(tmp) / 'custom' if custom_output else artifacts
                 output.mkdir()
@@ -43,11 +43,11 @@ class InspectionTest(unittest.TestCase):
                 if model == 'gan':
                     networks['discriminator'] = SimpleNamespace(name='gan_discriminator', export=False)
                     write_onnx(output / 'gan_discriminator_int8.onnx', 'unexported_discriminator', qat=True)
-                write_manifest(model, networks, output, artifacts, qat)
-                target = output / f'{name}{"_int8" if qat else ""}.onnx'
-                write_onnx(target, 'current_inference_export', qat)
-                stale = output / f'{name}{"" if qat else "_int8"}.onnx'
-                write_onnx(stale, 'stale_export', not qat)
+                write_manifest(model, networks, output, artifacts)
+                target = output / f'{name}_int8.onnx'
+                write_onnx(target, 'current_inference_export', qat=True)
+                stale = output / f'{name}.onnx'
+                write_onnx(stale, 'stale_export', qat=False)
 
                 report = io.StringIO()
                 with patch.object(inspect_onnx, 'ARTIFACT_DIR', artifacts), \
@@ -59,7 +59,7 @@ class InspectionTest(unittest.TestCase):
                 self.assertIn('Graph name: current_inference_export', report.getvalue())
                 self.assertNotIn('stale_export', report.getvalue())
                 self.assertNotIn('unexported_discriminator', report.getvalue())
-                self.assertEqual('QuantizeLinear: 1' in report.getvalue(), qat)
+                self.assertIn('QuantizeLinear: 1', report.getvalue())
 
     def test_legacy_positional_artifact_name(self):
         with tempfile.TemporaryDirectory() as tmp:

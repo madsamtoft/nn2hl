@@ -1,80 +1,114 @@
-name: Scala Tests
+name: Regression tests
 
 on:
   push:
+    branches: [main]
   pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: regression-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CC: clang
+  CXX: clang++
+  CXXFLAGS: -Wno-unused-command-line-argument
+  PYTHONHASHSEED: '0'
+  OMP_NUM_THREADS: '1'
+  MKL_NUM_THREADS: '1'
 
 jobs:
-  test:
-    runs-on: ubuntu-latest
-
-    env:
-      VERILATOR_VERSION: "5.044"
-      VERILATOR_INSTALL: /home/runner/verilator-install
-      CC: clang
-      CXX: clang++
-
+  python:
+    name: Python regressions and deterministic fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
-
-      - name: Setup Java
-        uses: actions/setup-java@v5
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-python
         with:
-          distribution: temurin
-          java-version: "17"
-          cache: sbt
-
-      - name: Setup sbt
-        uses: sbt/setup-sbt@v1
-
-      - name: Cache Verilator
-        id: cache-verilator
-        uses: actions/cache@v4
+          training-tests: 'true'
+      - name: Discover and run all Python tests
+        run: python -m ci.run_python
+      - name: Generate synthetic ONNX artifacts and seeded references (no training)
+        run: |
+          python -m ci.generate_models
+          python -m ci.check_references | tee build/onnx-comparison.txt
+          tar -czf build/ci-fixtures.tar.gz artifacts/ci_* src/test/resources/models verification/vectors/ci_* verification/vectors/onnx/ci_*
+      - uses: actions/upload-artifact@v4
         with:
-          path: /home/runner/verilator-install
-          key: ${{ runner.os }}-${{ runner.arch }}-verilator-${{ env.VERILATOR_VERSION }}-clang
-
-      - name: Install Verilator
-        if: steps.cache-verilator.outputs.cache-hit != 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y git help2man perl make autoconf clang flex bison libfl-dev
-          git clone --depth 1 --branch v$VERILATOR_VERSION https://github.com/verilator/verilator.git /tmp/verilator
-          cd /tmp/verilator
-          autoconf
-          ./configure --prefix=$VERILATOR_INSTALL
-          make -j$(nproc)
-          make install
-
-      - name: Add Verilator to PATH
-        run: echo "$VERILATOR_INSTALL/bin" >> "$GITHUB_PATH"
-
-      - name: Check toolchain
-        run: |
-          which verilator
-          verilator --version
-          which g++
-          g++ --version
-          echo "CC=$CC"
-          echo "CXX=$CXX"
-
-      - name: Setup Python
-        uses: actions/setup-python@v6
+          name: deterministic-fixtures
+          path: build/ci-fixtures.tar.gz
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          python-version: "3.12"
-          cache: pip
-          cache-dependency-path: training/requirements.txt
+          name: python-numerical-report
+          path: build/onnx-comparison.txt
+          if-no-files-found: warn
 
-      - name: Create Python virtual environment
-        run: python -m venv .venv
-
-      - name: Install Python dependencies
-        run: make ensure-dependencies
-
-      - name: Run tests
-        env:
-          CXXFLAGS: "-Wno-unused-command-line-argument"
+  scala:
+    name: Scala and Chisel unit/integration tests
+    needs: python
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - uses: ./.github/actions/setup-hardware
+      - uses: actions/download-artifact@v4
+        with:
+          name: deterministic-fixtures
+          path: build
+      - name: Provision fixtures and run every non-model suite
         run: |
-          make test-operators
-          sbt -Dsimulator=verilator "testOnly testutil.SimulationBackendSpec"
+          tar -xzf build/ci-fixtures.tar.gz
+          python -m ci.run_scala unit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scala-test-results
+          path: |
+            build/ci-results/
+            target/test-reports/
+            target/ci-suites.txt
+
+  models:
+    name: Generated model and node verification
+    needs: python
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-python
+      - uses: ./.github/actions/setup-hardware
+      - uses: actions/download-artifact@v4
+        with:
+          name: deterministic-fixtures
+          path: build
+      - name: Verify exact integer hardware and intentional ONNX comparisons
+        run: |
+          tar -xzf build/ci-fixtures.tar.gz
+          python -m ci.check_references
+          python -m ci.run_scala model --model ci_chain_int8 --source integer
+          python -m ci.run_scala model --model ci_chain_int8 --source onnx
+          python -m ci.run_scala model --model ci_softmax_int8 --source integer
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: model-test-results
+          path: |
+            build/ci-results/
+            target/test-reports/
+            verification/vectors/ci_*/reference.json
+            verification/vectors/onnx/ci_*/reference.json

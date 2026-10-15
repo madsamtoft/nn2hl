@@ -1,7 +1,6 @@
 package model
 
 import java.nio.file.{Files, Paths}
-import scala.sys.process._
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -9,14 +8,10 @@ class ModelLoaderTest extends AnyFlatSpec with Matchers {
   behavior of "ModelLoader"
 
   private val modelName = sys.props.getOrElse("model", "simple_mnist_int8")
-  val baseModelName = modelName.stripSuffix("_int8")
 
   val modelPath = Paths.get("artifacts", modelName, "model.json")
 
-  if (!Files.exists(modelPath)) {
-    val result = Process(Seq("make", "all", s"MODEL=$baseModelName", "QAT=1")).!
-    require(result == 0, s"Failed to generate model '$baseModelName'")
-  }
+  require(Files.exists(modelPath), s"Missing model fixture: $modelPath. Prepare artifacts explicitly before testing; tests do not train models.")
 
   private val model = ModelLoader.load(modelName)
 

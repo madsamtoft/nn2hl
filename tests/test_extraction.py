@@ -9,7 +9,8 @@ from unittest.mock import patch
 import numpy as np
 import onnx
 from onnx import helper, numpy_helper, TensorProto
-from training import extract
+from extract import cli as extract, paths
+from extract.paths import validate_paths
 
 
 def fixture(operation='Tanh'):
@@ -40,19 +41,14 @@ class ExtractionTest(unittest.TestCase):
                 'exports': [{'name': 'gan_generator', 'onnx': '../custom/gan_generator_int8.onnx'}],
             }))
             output = path.with_suffix('')
-            resources = root / 'resources'
-            with patch.object(extract, 'ARTIFACT_DIR', artifacts), \
-                 patch.object(extract, 'TEST_MODEL_DIR', resources), \
-                 patch('sys.argv', ['extract', '--model', 'gan', '--skip-test-resources']), \
+            with patch.object(paths, 'ARTIFACT_DIR', artifacts), \
+                 patch('sys.argv', ['extract', '--model', 'gan']), \
                  contextlib.redirect_stdout(io.StringIO()):
                 extract.main()
             expected = {p.name: p.read_bytes() for p in output.iterdir()}
-            self.assertFalse(resources.exists())
-            with patch.object(extract, 'TEST_MODEL_DIR', resources), \
-                 patch('sys.argv', ['extract', str(path)]), contextlib.redirect_stdout(io.StringIO()):
+            with patch('sys.argv', ['extract', str(path)]), contextlib.redirect_stdout(io.StringIO()):
                 extract.main()
             self.assertEqual({p.name: p.read_bytes() for p in output.iterdir()}, expected)
-            self.assertEqual({p.name: p.read_bytes() for p in (resources / path.stem).iterdir()}, expected)
 
     def test_invalid_cli_inputs(self):
         for args in ([], ['--model', 'gan', 'model.onnx'], ['model.onnx', '--bits', '8']):
@@ -68,21 +64,20 @@ class ExtractionTest(unittest.TestCase):
             for path in paths:
                 onnx.save(fixture(), path)
             with self.assertRaisesRegex(ValueError, 'stems must be unique'):
-                extract.validate_paths([paths[0], paths[0]])
+                validate_paths([paths[0], paths[0]])
             with self.assertRaises(FileNotFoundError):
-                extract.validate_paths([root / 'missing.onnx'])
+                validate_paths([root / 'missing.onnx'])
             onnx.save(fixture('Sin'), paths[1])
-            with patch('sys.argv', ['extract', *map(str, paths), '--skip-test-resources']), contextlib.redirect_stdout(io.StringIO()):
+            with patch('sys.argv', ['extract', *map(str, paths)]), contextlib.redirect_stdout(io.StringIO()):
                 with self.assertRaisesRegex(ValueError, 'Unsupported ONNX operator'):
                     extract.main()
             self.assertFalse(paths[0].with_suffix('').exists())
             onnx.save(fixture(), paths[1])
-            with patch('sys.argv', ['extract', *map(str, paths)]), patch.object(extract, 'TEST_MODEL_DIR', root / 'resources'), contextlib.redirect_stdout(io.StringIO()):
+            with patch('sys.argv', ['extract', *map(str, paths)]), contextlib.redirect_stdout(io.StringIO()):
                 extract.main()
             for path in paths:
                 for filename in ('model.json', 'operators.txt'):
-                    self.assertEqual((path.with_suffix('') / filename).read_bytes(),
-                                     (root / 'resources' / path.stem / filename).read_bytes())
+                    self.assertTrue((path.with_suffix('') / filename).read_bytes())
 
 
 if __name__ == '__main__':

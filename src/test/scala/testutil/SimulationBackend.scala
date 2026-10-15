@@ -18,8 +18,11 @@ object SimulationBackend {
       case "verilator" =>
         val existingFlags = annotations.collectFirst { case VerilatorFlags(flags) => flags }.getOrElse(Seq.empty)
         // Last option wins, including over suites that explicitly request splitting.
-        annotations.filterNot(_.isInstanceOf[VerilatorFlags]) :+
-          VerilatorFlags(existingFlags ++ aggregateBuildFlags)
+        annotations.filterNot {
+          case VerilatorBackendAnnotation => true
+          case _: VerilatorFlags => true
+          case _ => false
+        } ++ Seq(VerilatorBackendAnnotation, VerilatorFlags(existingFlags ++ aggregateBuildFlags))
       case "treadle" => annotations.filterNot {
         case VerilatorBackendAnnotation => true
         case _: VerilatorFlags => true

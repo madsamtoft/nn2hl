@@ -21,10 +21,10 @@ class ConvThroughputSpec extends AnyFlatSpec with ChiselScalatestTester {
       test(new ConvChannelAddressHarness(
         weights.toString,
         biases.toString
-      )).withAnnotations(Seq(
+      )).withAnnotations(testutil.SimulationBackend.select(Seq(
         VerilatorBackendAnnotation,
         WriteVcdAnnotation
-      )) { dut =>
+      ))) { dut =>
         dut.clock.setTimeout(0)
 
         dut.io.in.valid.poke(false.B)

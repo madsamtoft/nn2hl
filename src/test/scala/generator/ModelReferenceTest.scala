@@ -27,6 +27,8 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
       val outputInfo = nodeOutputInfo(model, node)
       val vectorDirectory = nodeVectorDirectory(modelName, node)
       val vectors = referenceVectorPaths(vectorDirectory).take(repetitions)
+      require(vectors.size == repetitions,
+        s"Expected $repetitions node vectors in $vectorDirectory, found ${vectors.size}")
 
       println(s"Compiling node: ${node.name}")
 

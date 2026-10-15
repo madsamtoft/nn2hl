@@ -44,7 +44,9 @@ make test-model MODEL=simple_mnist PARALLELISM=1
 make test-nodes MODEL=simple_mnist PARALLELISM=1
 ```
 
-`make all` has independent `train-onnx` and `test` prerequisites and can train more than once; under `make -j` they can overlap. Use `train-onnx` followed by reference generation and testing, or the ordered `test-single` recipe. `verify` aliases `test-single`; `verify-model` and `verify-nodes` also retrain via `reference`. `coverage` invokes the `coverageTest` sbt alias, which cleans and runs all Scala suites, not only operators. CI runs `make test-operators` and the standalone simulator compatibility regression below.
+`make all` has independent `train-onnx` and `test` prerequisites and can train more than once; under `make -j` they can overlap. Use `train-onnx` followed by reference generation and testing, or the ordered `test-single` recipe. `verify` aliases `test-single`; `verify-model` and `verify-nodes` also retrain via `reference`. `coverage` invokes the `coverageTest` sbt alias, which cleans and runs all Scala suites, not only operators. CI uses the separate Python, Scala and generated-model jobs described in [CI regression coverage](ci.md); it does not invoke training Make targets.
+
+Explicit `simulator=verilator` now adds the backend annotation even when a suite supplies only tracing annotations or no annotations. Both direct Conv suites also use the shared selector. The default remains Treadle for local callers; BlackBox-dependent tests require Verilator. ModelLoaderTest fails on missing artifacts rather than launching training, and ModelReferenceTest requires the requested number of vectors for every node. CI additionally checks compiled suite discovery and nonempty successful JUnit reports, so unmatched suite names cannot produce a green job.
 
 ## Verilator split-build compatibility
 

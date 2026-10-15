@@ -52,10 +52,10 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
       padding = 0,
       weightFile = weightFile,
       biasFile = biasFile
-    )).withAnnotations(Seq(
+    )).withAnnotations(testutil.SimulationBackend.select(Seq(
       VerilatorBackendAnnotation,
       WriteVcdAnnotation
-    )) { dut =>
+    ))) { dut =>
       dut.io.in.valid.poke(false.B)
       dut.io.in.bits.data(0).poke(0.S(activationBitWidth.W))
       dut.io.in.bits.laneValid(0).poke(true.B)

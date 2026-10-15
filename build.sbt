@@ -40,6 +40,14 @@ libraryDependencies += "edu.berkeley.cs" %% "chiseltest" % "0.6.2" % Test
 
 name := "nn2hl"
 
+// CI checks the compiled discovery result against its reviewed suite inventory.
+lazy val ciDiscover = taskKey[Unit]("Write compiled test suite names for CI coverage checks")
+ciDiscover := {
+  val names = (Test / definedTests).value.map(_.name).sorted
+  require(names.nonEmpty, "No Scala test suites discovered")
+  IO.writeLines(target.value / "ci-suites.txt", names)
+}
+
 addCommandAlias(
   "coverageTest",
   ";clean;coverage;test;coverageReport;coverageOff"
