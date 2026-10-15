@@ -215,4 +215,124 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
       }
     }
   }
+
+  it should "preserve two elastic stages through fill, stalls, drain and reset" in {
+    test(new Requantize(8, 8, 1.5, -3, fractionalBits = 2, inputZeroPoint = 5))
+      .withAnnotations(testutil.SimulationBackend.select(Seq(VerilatorBackendAnnotation))) { dut =>
+        type Beat = (Int, Boolean)
+        def quantize(value: Int): BigInt =
+          clampSigned(divideRoundEven((BigInt(value) - 5) * 3, 2) - 3, 8)
+
+        // Expectations describe the external cycle contract, independent of registers/hierarchy.
+        def tick(input: Option[Beat], ready: Boolean, inputReady: Boolean, output: Option[Beat]): Unit = {
+          dut.io.in.valid.poke(input.nonEmpty.B)
+          dut.io.in.bits.data(0).poke(input.map(_._1).getOrElse(0).S)
+          dut.io.in.bits.laneValid(0).poke(true.B)
+          dut.io.in.bits.last.poke(input.exists(_._2).B)
+          dut.io.out.ready.poke(ready.B)
+          dut.io.in.ready.expect(inputReady.B)
+          dut.io.out.valid.expect(output.nonEmpty.B)
+          output.foreach { case (value, last) =>
+            dut.io.out.bits.data(0).expect(quantize(value).S)
+            dut.io.out.bits.laneValid(0).expect(true.B)
+            dut.io.out.bits.last.expect(last.B)
+          }
+          dut.clock.step()
+        }
+
+        def resetPipeline(): Unit = {
+          dut.io.in.valid.poke(false.B)
+          dut.io.out.ready.poke(false.B)
+          dut.reset.poke(true.B)
+          dut.clock.step()
+          dut.reset.poke(false.B)
+          dut.io.out.valid.expect(false.B)
+          dut.io.in.ready.expect(true.B)
+        }
+
+        resetPipeline()
+        tick(None, false, true, None)
+        tick(Some((4, false)), false, true, None) // First input transfer (E0).
+        tick(Some((6, true)), false, true, None) // First arithmetic capture (E1).
+        for (_ <- 0 until 4) {
+          tick(Some((-128, true)), false, false, Some((4, false))) // Full: exactly two beats.
+        }
+        tick(Some((-128, true)), true, true, Some((4, false))) // Drain/advance/refill together.
+        tick(Some((127, false)), true, true, Some((6, true)))
+        tick(None, true, true, Some((-128, true)))
+        tick(None, true, true, Some((127, false)))
+        tick(None, true, true, None)
+
+        // A single-beat tensor and input bubbles retain the E0/E1/E2 timing contract.
+        tick(Some((5, true)), true, true, None)
+        tick(None, true, true, None)
+        tick(None, false, true, Some((5, true)))
+        tick(None, false, true, Some((5, true)))
+        tick(None, true, true, Some((5, true)))
+        tick(None, true, true, None)
+
+        val stream = Vector.tabulate(12)(i => (i - 6, i % 3 == 2))
+        for (cycle <- 0 until stream.size + 2) {
+          tick(stream.lift(cycle), true, true, stream.lift(cycle - 2))
+        }
+        tick(None, true, true, None)
+
+        // Reset cancels both occupied slots, including a stalled final beat.
+        tick(Some((127, true)), false, true, None)
+        tick(Some((-128, true)), false, true, None)
+        tick(None, false, false, Some((127, true)))
+        resetPipeline()
+        tick(None, true, true, None)
+        tick(Some((7, true)), true, true, None)
+        tick(None, true, true, None)
+        tick(None, true, true, Some((7, true)))
+        tick(None, true, true, None)
+      }
+  }
+
+  // Exact binary scales give an independent integer oracle, including F=2,
+  // signed half ties, both clamp limits, centering growth and widened outputs.
+  for ((numerator, denominator, inputZero, outputZero, outputWidth, bits) <- Seq(
+    (1, 4, 5, -3, 8, 2),
+    (3, 2, -7, 5, 8, 2),
+    (5, 4, 127, -128, 16, 2),
+    (3, 8, -128, 127, 8, 8)
+  )) {
+    it should s"round centered signed inputs at F=$bits, scale=$numerator/$denominator, zp=$inputZero->$outputZero, width=$outputWidth" in {
+      val values = (-128 to 127).map(BigInt(_))
+      val expected = values.map(x => clampSigned(
+        divideRoundEven((x - inputZero) * numerator, denominator) + outputZero, outputWidth))
+      test(new Requantize(8, outputWidth, numerator.toDouble / denominator, outputZero, bits, inputZero))
+        .withAnnotations(testutil.SimulationBackend.select(Seq(VerilatorBackendAnnotation))) { dut =>
+          dut.io.in.valid.poke(false.B)
+          dut.io.out.ready.poke(false.B)
+          dut.clock.step()
+          var sent = 0
+          var received = 0
+          var cycle = 0
+          while (received < values.size && cycle < 1000) {
+            dut.io.in.valid.poke((sent < values.size).B)
+            dut.io.in.bits.data(0).poke(values(sent min (values.size - 1)).S)
+            dut.io.in.bits.laneValid(0).poke(true.B)
+            dut.io.in.bits.last.poke((sent % 7 == 6 || sent == values.size - 1).B)
+            dut.io.out.ready.poke((cycle % 5 >= 2).B)
+            val inputFire = dut.io.in.valid.peek().litToBoolean && dut.io.in.ready.peek().litToBoolean
+            val outputFire = dut.io.out.valid.peek().litToBoolean && dut.io.out.ready.peek().litToBoolean
+            if (dut.io.out.valid.peek().litToBoolean) {
+              dut.io.out.bits.data(0).expect(expected(received).S)
+              dut.io.out.bits.laneValid(0).expect(true.B)
+              dut.io.out.bits.last.expect((received % 7 == 6 || received == values.size - 1).B)
+            }
+            dut.clock.step()
+            if (inputFire) sent += 1
+            if (outputFire) received += 1
+            cycle += 1
+          }
+          assert(received == values.size, "Timed out draining centered signed inputs")
+          dut.io.in.valid.poke(false.B)
+          dut.io.out.ready.poke(true.B)
+          dut.io.out.valid.expect(false.B)
+        }
+    }
+  }
 }

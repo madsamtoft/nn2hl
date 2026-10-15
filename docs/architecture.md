@@ -33,6 +33,8 @@ Paths below are relative to `src/main/scala/` unless stated otherwise.
 
 Operators implement computation; scheduling, storage ownership, and traversal belong to their existing modules. When adding an operator, inspect extraction, model parsing, `NodeSemantics`, `NodeBuilder`, and software references for the required integration points. Use existing operator and generator tests as patterns.
 
+`Requantize` is a self-contained scalar operator with an elastic input buffer and an arithmetic register stage. It owns requantization arithmetic and aligned tensor metadata directly; any future parallel replication belongs above the scalar operator.
+
 ## Ping-pong execution
 
 `ModelExecutor` elaborates an `ExecutionStage` for every planned operation, but selects and activates only one stage at a time. The active stage reads the complete current tensor from one shared activation memory and writes its complete result to the other:
