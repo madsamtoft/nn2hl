@@ -219,9 +219,17 @@ object TestUtils {
     }
   }
 
-  def vectorDirectory(modelName: String): Path = {
-    val generated = Paths.get("verification", "vectors", modelName)
-    if (Files.isDirectory(generated)) generated else Paths.get("reference", "vectors", modelName)
+  def referenceSource: String = sys.props.getOrElse("referenceSource", "integer")
+
+  def vectorDirectory(modelName: String, source: String = referenceSource): Path = {
+    source match {
+      case "integer" =>
+        val generated = Paths.get("verification", "vectors", modelName)
+        if (Files.isDirectory(generated)) generated else Paths.get("reference", "vectors", modelName)
+      // Never fall back to integer vectors when ONNX references are missing.
+      case "onnx" => Paths.get("verification", "vectors", "onnx", modelName)
+      case other => throw new IllegalArgumentException(s"Unknown reference source: $other (expected integer or onnx)")
+    }
   }
 
   def nodeVectorDirectory(modelName: String, node: ModelNode): Path = {

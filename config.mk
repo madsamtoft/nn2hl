@@ -29,6 +29,8 @@ EPOCHS        ?= 5
 LEARNING_RATE ?= 1e-3
 
 TEST_VECTORS ?= 1
+REFERENCE_SOURCE ?= integer
+REFERENCE_SEED ?=
 PARALLELISM  ?= 1
 VERIFY       ?= false
 SIMULATOR    ?= verilator
@@ -56,6 +58,7 @@ SBT = sbt \
 	-Dtests=$(TEST_VECTORS) \
 	-Dparallelism=$(PARALLELISM) \
 	-Dsimulator=$(SIMULATOR) \
+	-DreferenceSource=$(REFERENCE_SOURCE) \
 	-DrequantizeFractionalBits=$(REQUANTIZE_FRACTIONAL_BITS) \
 	-DsoftmaxFractionalBits=$(SOFTMAX_FRACTIONAL_BITS) \
 	-Dnn2hl.verify=$(VERIFY)

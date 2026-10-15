@@ -18,6 +18,7 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
   require(parallelism == 1, "ModelReferenceTest measures the implemented P=1 execution; P>1 values are projections only")
 
   println(s"Testing model: $modelName")
+  println(s"Selected model reference source: $referenceSource; node references: integer")
   private val model = ModelLoader.load(modelName)
 
   model.nodes.foreach { node =>

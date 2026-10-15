@@ -44,6 +44,8 @@ reference-only:
 	$(PYTHON) verification/generate_reference.py \
 		--model $(QUANT_MODEL) \
 		--tests $(TEST_VECTORS) \
+		--reference-source $(REFERENCE_SOURCE) \
+		$(if $(strip $(REFERENCE_SEED)),--seed $(REFERENCE_SEED)) \
 		--requantize-fractional-bits $(REQUANTIZE_FRACTIONAL_BITS) \
 		--softmax-fractional-bits $(SOFTMAX_FRACTIONAL_BITS)
 

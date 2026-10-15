@@ -1,5 +1,6 @@
 import argparse
-import tempfile
+import hashlib
+import json
 from pathlib import Path
 
 import numpy as np
@@ -14,7 +15,6 @@ from reference.io import (
 )
 
 from reference.onnx_reference import (
-    create_debug_model,
     quantize_reference,
     dequantize,
     get_integer_range,
@@ -28,25 +28,36 @@ ROOT = Path(__file__).resolve().parent.parent
 ARTIFACTS = ROOT / "artifacts"
 VERIFICATION = ROOT / "verification"
 
-def parse_args():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser()
     model_group = parser.add_mutually_exclusive_group(required=True)
     model_group.add_argument("--model",help="Model name, e.g. simple_mnist_int8")
     model_group.add_argument("--all", action="store_true", help="Generate references for all compiled models")
     parser.add_argument("--tests", type=int, default=10)
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--reference-source", choices=("integer", "onnx"), default="integer")
     parser.add_argument("--requantize-fractional-bits", type=int, default=32)
     parser.add_argument("--softmax-fractional-bits", type=int, default=24)
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
-def generate_model(model_name, tests, seed, config):
+def generate_model(model_name, tests, seed, config, reference_source="integer"):
+    if reference_source not in {"integer", "onnx"}:
+        raise ValueError(f"Unknown reference source: {reference_source}")
     # Paths
     onnx_path = ARTIFACTS / f"{model_name}.onnx"
 
     if not onnx_path.exists():
         raise FileNotFoundError(f"ONNX model not found: {onnx_path}")
 
-    output_directory = (VERIFICATION / "vectors" / model_name)
+    vector_root = VERIFICATION / "vectors"
+    if reference_source == "onnx":
+        vector_root = vector_root / "onnx"
+    output_directory = vector_root / model_name
+    manifest_path = output_directory / "reference.json"
+    if manifest_path.exists():
+        previous = json.loads(manifest_path.read_text())
+        if previous.get("reference_source") != reference_source:
+            raise ValueError(f"Refusing to overwrite references from another source: {manifest_path}")
     output_directory.mkdir(parents=True, exist_ok=True)
 
     # Load model metadata
@@ -61,54 +72,97 @@ def generate_model(model_name, tests, seed, config):
     input_min, input_max, input_dtype = (get_integer_range(input_quant["type"]))
     input_name = (model_json["inputs"][0]["name"])
     output_tensor = (model_json["outputs"][0]["tensor"])
+    output_shape = tuple(model_json["outputs"][0]["shape"])
     rng = np.random.default_rng(seed)
 
-    # Create ONNX model exposing the final internal tensor
-    with tempfile.TemporaryDirectory() as temp_directory:
-        debug_onnx_path = (Path(temp_directory) / f"{model_name}_debug.onnx")
-        create_debug_model(onnx_path, debug_onnx_path, [output_tensor])
-        session = ort.InferenceSession(str(debug_onnx_path), providers=["CPUExecutionProvider"])
+    # Execute the original graph, including its final Q/DQ and shape operations.
+    session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+    if len(session.get_inputs()) != 1 or len(session.get_outputs()) != 1:
+        raise ValueError("Reference generation requires one ONNX input and output")
+    onnx_input = session.get_inputs()[0]
+    onnx_output = session.get_outputs()[0].name
 
-        onnx_input = session.get_inputs()[0]
+    print(f"Model:       {model_name}")
+    print(f"ONNX:        {onnx_path}")
+    print(f"Input:       {onnx_input.name}")
+    print(f"Input shape: {input_shape}")
+    print(f"Tests:       {tests}; seed: {seed}")
+    print(f"Model reference source: {reference_source}; node references: integer")
+    print(f"Vectors:     {output_directory}")
 
-        print(f"Model:       {model_name}")
-        print(f"ONNX:        {onnx_path}")
-        print(f"Input:       {onnx_input.name}")
-        print(f"Input shape: {input_shape}")
-        print(f"Tests:       {tests}")
-        print(f"Vectors:     {output_directory}")
+    comparisons = []
+    for test_index in range(tests):
+        # Generate quantized input identically in both modes.
+        quantized_input = rng.integers(input_min, input_max + 1,
+                                      size=input_shape, dtype=np.int16).astype(input_dtype)
+        quantized_tensors = {input_name: quantized_input}
 
-        for test_index in range(tests):
-            # Generate quantized input
-            quantized_input = rng.integers(input_min, input_max + 1,
-                                           size=input_shape, dtype=np.int16).astype(input_dtype)
-            quantized_tensors = { input_name: quantized_input }
-
-            # Convert to floating-point ONNX input
-            float_input = dequantize(quantized_input, scale=input_quant["scale"],
+        if onnx_input.type == "tensor(float)":
+            onnx_values = dequantize(quantized_input, scale=input_quant["scale"],
                                      zero_point=input_quant["zero_point"])
+        elif onnx_input.type == f"tensor({input_quant['type']})":
+            onnx_values = quantized_input
+        else:
+            raise ValueError(f"Unsupported ONNX input type: {onnx_input.type}")
 
-            # Full-model ONNX reference
-            reference_output = session.run([output_tensor], { onnx_input.name: float_input })[0]
+        reference_output = session.run([onnx_output], {onnx_input.name: onnx_values})[0]
+        if reference_output.shape != output_shape:
+            raise ValueError(f"ONNX output shape {reference_output.shape} differs from model shape {output_shape}")
+        quantized_output = quantize_reference(reference_output, output_quant).reshape(output_shape[1:])
 
-            quantized_output = quantize_reference(reference_output, output_quant)
+        # Node vectors always describe the extracted integer implementation.
+        hardware_values = generate_node_references(model_json, parameters, quantized_tensors, output_directory,
+                                                   test_index, config)
+        hardware_output = hardware_values[output_tensor]
+        # The Reshape reference can retain batch=1; HEX order is unchanged.
+        if hardware_output.shape == output_shape:
+            hardware_output = hardware_output.reshape(output_shape[1:])
+        if hardware_output.shape != quantized_output.shape:
+            raise ValueError(f"Integer output shape {hardware_output.shape} differs from ONNX shape {quantized_output.shape}")
+        difference = hardware_output.astype(np.int64) - quantized_output.astype(np.int64)
+        comparison = {
+            "index": test_index,
+            "different_elements": int(np.count_nonzero(difference)),
+            "max_absolute_difference": int(np.abs(difference).max()),
+        }
+        comparisons.append(comparison)
+        print(f"[{test_index:03d}] Integer vs ONNX: {comparison['different_elements']}/{difference.size} "
+              f"different elements; max absolute difference: {comparison['max_absolute_difference']}")
 
-            # Individual hardware-node references
-            hardware_values = generate_node_references(model_json, parameters, quantized_tensors, output_directory,
-                                                       test_index, config)
-            hardware_output = hardware_values[output_tensor]
+        model_input_path = output_directory / f"input_{test_index:03d}.hex"
+        model_output_path = output_directory / f"output_{test_index:03d}.hex"
+        write_hex(model_input_path, quantized_input)
+        expected = hardware_output if reference_source == "integer" else quantized_output
+        write_hex(model_output_path, expected)
+        print(f"[{test_index:03d}] {model_input_path.name} -> {model_output_path.name}")
 
-            # Full-model vectors
-            model_input_path = (output_directory / f"input_{test_index:03d}.hex")
+    def sha256(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
 
-            model_output_path = (output_directory / f"output_{test_index:03d}.hex")
-
-            write_hex(model_input_path, quantized_input)
-            write_hex(model_output_path, hardware_output)
-
-            print(f"[{test_index:03d}] "
-                  f"{model_input_path.name} -> "
-                  f"{model_output_path.name}")
+    manifest = {
+        "reference_source": reference_source,
+        "node_reference_source": "integer",
+        "model": model_name,
+        "tests": tests,
+        "seed": seed,
+        "precision": config,
+        "input_shape": input_shape,
+        "output_shape": output_shape,
+        "input_quantization": input_quant,
+        "output_quantization": output_quant,
+        "onnx_output": onnx_output,
+        "integer_output_tensor": output_tensor,
+        "onnxruntime_version": ort.__version__,
+        "numpy_version": np.__version__,
+        "integer_vs_onnx": comparisons,
+        "onnx_sha256": sha256(onnx_path),
+        "model_sha256": sha256(ARTIFACTS / model_name / "model.json"),
+        "parameter_sha256": {
+            p["file"]: sha256(ARTIFACTS / model_name / p["file"])
+            for p in model_json["parameters"].values()
+        },
+    }
+    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
 
 def main():
     args = parse_args()
@@ -119,7 +173,7 @@ def main():
     for model_name in models:
         print(f"Generating references for {model_name}")
         config = { "requantize_fractional_bits": args.requantize_fractional_bits, "softmax_fractional_bits": args.softmax_fractional_bits }
-        generate_model(model_name, args.tests, args.seed, config)
+        generate_model(model_name, args.tests, args.seed, config, args.reference_source)
 
 if __name__ == "__main__":
     main()

@@ -4,7 +4,7 @@
 
 | Level | Implementation | What it validates |
 | --- | --- | --- |
-| Software references | `verification/generate_reference.py`, `verification/reference/` | Generates integer expected values from extracted model data; also executes ONNX Runtime without comparing its result |
+| Software references | `verification/generate_reference.py`, `verification/reference/` | Selects integer or original-ONNX model expectations; node expectations remain integer; reports exact differences between sources |
 | Standalone operator/module tests | Scala suites in `operators`, `controller`, `memory`, and `generator` | Focused arithmetic, traversal, storage, scheduling, and handshake cases |
 | Extracted model nodes | `generator.ModelReferenceTest` | Elaborates each expanded node with `NodeTop` and compares against its saved node vectors |
 | Complete generated model | `top.ModelTopTest` | Elaborates `ModelTop`, executes its ping-pong stages and tensor streams, and compares final integer output |
@@ -33,7 +33,8 @@ The entry point is [verification/generate_reference.py](../verification/generate
 | `--model` | Required unless `--all` | `QUANT_MODEL`, derived from `MODEL` |
 | `--all` | Off; mutually exclusive with `--model` | No equivalent; discovers `artifacts/*/model.json` with a sibling root-level ONNX |
 | `--tests` | 10 when invoked directly | `TEST_VECTORS=1` |
-| `--seed` | `None` (nondeterministic) | Not forwarded by Make |
+| `--reference-source` | `integer`; alternative `onnx` | `REFERENCE_SOURCE=integer` |
+| `--seed` | `None` (nondeterministic) | `REFERENCE_SEED` (unset by default) |
 | `--requantize-fractional-bits` | 32 | `REQUANTIZE_FRACTIONAL_BITS=32` |
 | `--softmax-fractional-bits` | 24 | `SOFTMAX_FRACTIONAL_BITS=24` |
 
@@ -41,13 +42,17 @@ Use positive vector counts. The Python CLI accepts arbitrary integers without va
 
 Inputs are NumPy random integers uniformly sampled across the full quantized input range, shaped from JSON, then cast to the specified integer dtype. These are synthetic vectors, not MNIST evaluation samples. `--seed` makes input generation reproducible for the same shape/type and software environment; it does not seed training. With `--all`, each model initializes its own RNG using the supplied seed.
 
-The generator dequantizes inputs, builds a temporary ONNX exposing the final internal output tensor, and runs ONNX Runtime's CPU provider. It quantizes that result into `quantized_output`, but neither compares it nor writes it as the expected output. Instead, `generate_node_references` executes the extracted integer graph and writes its final `hardware_output` to the model output file. Consequently, successful reference generation and model simulation do not prove agreement with the original QDQ ONNX graph. ONNX execution can still fail and prevent reference generation.
+`integer` preserves the existing model expectations from the extracted integer graph. `onnx` runs the original ONNX graph with ONNX Runtime's CPU provider and uses its actual final graph output, including final Q/DQ and shape operations. Floating-point graph outputs are quantized into the extracted hardware output format through ONNX Runtime QuantizeLinear; integer outputs use that format directly. This does not expose a pre-quantization internal tensor as a substitute for the original graph output.
+
+Both modes use the same random-input algorithm, input quantization, shapes and HEX serialization. Use the same `REFERENCE_SEED`/`--seed` to obtain identical inputs across separate runs; omitting the seed retains the existing nondeterministic behavior. Both computations run for each vector, with exact mismatch counts and maximum absolute integer differences printed and recorded. Generation reports differences without rejecting them; hardware verification still compares exactly against the selected source and can fail in ONNX mode.
+
+All `nodes/` inputs and expectations remain based on the extracted integer implementation, including inside an ONNX run directory. They do not represent ONNX intermediate activations and cannot establish ONNX equivalence when they pass. Logs and `reference.json` identify model and node origins separately. No arithmetic or tolerance is changed.
 
 Integer handlers cover Conv, Linear, MaxPool, ReLU, Flatten, Reshape, Requantize, Softmax, and Tanh. Conv/Linear metadata is expanded into accumulator, optional activation, and optional requantization references. Handlers follow extracted node order, requiring each input to have been produced; extraction's broader operator support is not a promise of reference support.
 
 ### Vector layout and files
 
-Outputs live in `verification/vectors/<QUANT_MODEL>/`:
+Integer outputs retain `verification/vectors/<QUANT_MODEL>/`; ONNX outputs use `verification/vectors/onnx/<QUANT_MODEL>/`. Switching sources leaves the other source's vectors intact. Each directory contains:
 
 ```text
 input_000.hex
@@ -56,13 +61,16 @@ input_001.hex
 output_001.hex
 nodes/<sanitized-node-name>/input_000.hex
 nodes/<sanitized-node-name>/output_000.hex
+reference.json
 ```
 
 Indices have at least three decimal digits. Names replace characters outside letters, digits, `.`, `_`, and `-` with `_` and strip edge underscores. Expanded names such as `<layer>/Requantize` therefore have separate node directories.
 
 Each file contains one uppercase hexadecimal value per line, without headers or shape metadata. NumPy flattens in C order (channel, row, column for `[C,H,W]`). Signed values are encoded as two's complement; line width comes from the reference array dtype. INT8 typically uses two digits, INT32 accumulators eight. Some handlers retain wider intermediate dtypes. Scala derives the semantic width, signedness, and element count from model metadata, validates that encoded values fit that width, and decodes accordingly; do not infer the tensor shape solely from a file.
 
-Generation overwrites the indices requested but does not remove older vectors or obsolete node directories. It writes no seed/configuration provenance manifest. After changing models or precision, ensure that all vectors being consumed were regenerated for those settings; do not mix files from different runs.
+`reference.json` records model/node sources, seed, requested count, precision, shapes, quantization, original ONNX output name, software versions, ONNX/JSON/parameter hashes, and source-comparison results. Generation rejects a manifest declaring another source before overwriting vectors. Existing integer directories without a manifest remain supported.
+
+Generation overwrites the indices requested within the selected source, but does not remove older vectors or obsolete node directories. The manifest describes the requested indices only. After changing models or precision, ensure that all vectors being consumed were regenerated for those settings; do not mix files from different runs.
 
 For deterministic inputs:
 
@@ -72,7 +80,18 @@ make test-model MODEL=simple_mnist PARALLELISM=1 TEST_VECTORS=3
 make test-nodes MODEL=simple_mnist PARALLELISM=1 TEST_VECTORS=3
 ```
 
-`ModelTopTest` requires exact indices `000` through the requested count minus one. `ModelReferenceTest` lexically sorts available input/output pairs per node and takes up to the requested count; fewer available pairs can silently reduce coverage. Both default to three vectors in direct sbt runs, while Make defaults to one. The Scala path helper prefers `verification/vectors/<model>` and otherwise falls back to `reference/vectors/<model>`; the generator writes only the former.
+`ModelTopTest` requires exact indices `000` through the requested count minus one. `ModelReferenceTest` lexically sorts available input/output pairs per node and takes up to the requested count; fewer available pairs can silently reduce coverage. Both default to three vectors in direct sbt runs, while Make defaults to one. For integer mode, the Scala path helper retains its fallback from `verification/vectors/<model>` to `reference/vectors/<model>`. ONNX mode only reads `verification/vectors/onnx/<model>` and never falls back to integer vectors.
+
+To compare sources without retraining:
+
+```bash
+make reference-only MODEL=mnist REFERENCE_SOURCE=integer REFERENCE_SEED=42
+make reference-only MODEL=mnist REFERENCE_SOURCE=onnx REFERENCE_SEED=42
+make test-model MODEL=mnist REFERENCE_SOURCE=onnx PARALLELISM=1
+make test-nodes MODEL=mnist REFERENCE_SOURCE=onnx PARALLELISM=1
+```
+
+The last command checks integer node references stored alongside the ONNX model expectations. Source selection propagates through existing recursive reference/verification targets; targets that already train still train. Direct Python accepts `--reference-source onnx`; direct sbt uses `-DreferenceSource=onnx`, forwarded to the forked test JVM.
 
 ## Commands and test structure
 
@@ -100,6 +119,8 @@ The following targets are defined by the root Makefile. Python-only targets requ
 | `MODEL` | `simple_mnist` | Training/workflow name; `all` is special only for `test` |
 | `QUANT_MODEL` | `<MODEL>_int8`; `gan_generator_int8` for `gan` | Artifact/vector stem used by references and Scala tests |
 | `TEST_VECTORS` | 1 | Python generation count and Scala requested count |
+| `REFERENCE_SOURCE` | `integer` | Model expectation source and vector directory; nodes stay integer |
+| `REFERENCE_SEED` | Unset | Optional reproducible Python input seed |
 | `PARALLELISM` | 1 | Required value for current node/model tests |
 | `SIMULATOR` | `verilator` | Simulator selection for suites using `SimulationBackend` |
 | Precision variables | 32 / 24 | Reference precision; see the discrepancy below |
@@ -147,7 +168,7 @@ There is a separate tie-breaking difference: Python uses NumPy `rint` (ties to e
 
 ## Diagnose failures
 
-Preserve the failing input/output pair, extracted parameters, model name, count, precision, simulator, and source revision before regenerating anything. Make reference generation has no seed override and can replace the failure. The [reference-mismatch skill](../.agents/skills/debug-reference-mismatch/SKILL.md) provides the focused debugging workflow.
+Preserve the failing input/output pair, manifest, extracted parameters, model name, count, precision, simulator, and source revision before regenerating anything. Regeneration within one source can replace the failure; use `REFERENCE_SEED` to reproduce seeded inputs. The [reference-mismatch skill](../.agents/skills/debug-reference-mismatch/SKILL.md) provides the focused debugging workflow.
 
 1. Check prerequisites: matching model stem, JSON/parameter paths, positive counts, current vectors, batch size 1, and `PARALLELISM=1`. Missing files or simulator compile errors are not numerical mismatches.
 2. Run `test-nodes` against the preserved vectors to find the earliest failing expanded node. If nodes pass but the full model fails, inspect shared scheduling/storage and tensor ownership. A targeted ScalaTest `-z` name filter can narrow an individual node case after finding its test name.
@@ -156,10 +177,14 @@ Preserve the failing input/output pair, extracted parameters, model name, count,
 5. For shifted, missing, or repeated values, inspect traversal requests, RAM response timing, valid/ready acceptance, lane masks, `last`, and ping-pong ownership. Use the VCD and [architecture ownership map](architecture.md) to locate the responsible module.
 6. Re-run the narrow failing test after any separately authorized fix, then model verification for shared changes. A timeout warrants checking stalled handshakes and the watchdog estimate as well as arithmetic latency.
 
-A reference-handler bug is possible: software references intentionally mirror hardware and are not an independent proof of ONNX equivalence. Inspect the corresponding ONNX result when that distinction matters; the current generator does not report its difference from the integer result.
+A reference-handler or extraction bug is possible: integer references intentionally mirror hardware and are not an independent proof of ONNX equivalence. Use the source-comparison diagnostics and ONNX model expectations when that distinction matters.
+
+One identified MNIST discrepancy is an omitted quantization transition after Flatten: stored MaxPool values use scale approximately `0.0542522185`, while Linear consumes scale approximately `0.0535013154`. Flatten preserves bytes, but the original ONNX graph requantizes them. On the investigated saved input this changes 55/3,136 boundary values and four final values by one unit; inserting only that conversion in a diagnostic calculation removes the final differences. This is an omitted operation, not evidence that a one-unit rounding tolerance is acceptable. This reference-source option exposes the difference and does not fix extraction or hardware arithmetic. Other inputs may exhibit different counts; investigate genuine rounding differences separately using the precision notes above.
+
+For example, seed 42 with the existing MNIST artifacts gives four final differences with maximum magnitude nine in original-graph ONNX mode. A separate diagnostic exposing quantizer boundaries with graph optimizations disabled also shows earlier one-unit Conv/Pool differences; applying the missing Flatten conversion removes its final differences without removing those earlier deviations. Intermediate-output instrumentation and runtime optimization settings can change floating-point execution, so record them when comparing diagnostics with the unmodified graph. The focused tests separately cover an omitted exactly representable conversion and a one-unit difference caused by finite multiplier precision.
 
 ## Limits
 
-Random vectors test only sampled behavior, with one vector by Make default. No training quality/accuracy evaluation, exhaustive arithmetic proof, or automatic ONNX-versus-integer equivalence check is implemented by these commands. Node count truncation and stale files can reduce or invalidate coverage. Shared reference/hardware assumptions can hide errors.
+Random vectors test only sampled behavior, with one vector by Make default. No training quality/accuracy evaluation or exhaustive arithmetic proof is implemented by these commands. Generation reports ONNX-versus-integer differences but does not require equality; exact hardware checks use the selected source. Node count truncation and stale files can reduce or invalidate coverage. Shared reference/hardware assumptions can hide errors.
 
 Functional simulation does not establish synthesis success, board pin correctness, timing closure, power/resource suitability, or UART/physical FPGA correctness. The Vivado workflow provides reports and programming, but no automated host/board inference comparison. Use [fpga.md](fpga.md) for those separate stages.
