@@ -17,7 +17,7 @@ class Linear(inFeatures: Int, outFeatures: Int, weightFile: String, biasFile: St
 
   val io = IO(new TraversalOperatorIO(1, activationBitWidth, accumulatorBitWidth))
 
-  val readOperands :: accumulate :: waitMacResult :: Nil = Enum(3)
+  val readOperands :: accumulate :: drainMac :: waitMacResult :: Nil = Enum(4)
   val state = RegInit(readOperands)
 
   val outputIndex = RegInit(0.U(counterWidth(outFeatures).W))
@@ -65,10 +65,15 @@ class Linear(inFeatures: Int, outFeatures: Int, weightFile: String, biasFile: St
   }
 
   // Accepted stream values are registered alongside the synchronous parameter reads.
+  // Capture the ROM response on the alternate feature clock. The held operands
+  // remain available until the next acceptance, which may coincide with the MAC
+  // commit. Only the final feature needs a drain clock before exposing its sum.
+  private val weightReg = RegEnable(weightRead, state === accumulate)
+  private val macPending = RegNext(state === accumulate && operands.laneValid(0), false.B)
   val mac = Module(new MAC(activationBitWidth, accumulatorBitWidth))
   mac.io.xInput := operands.data(0)
-  mac.io.yInput := Mux(operands.laneValid(0), weightRead, 0.S)
-  mac.io.enable := state === accumulate && operands.laneValid(0)
+  mac.io.yInput := weightReg
+  mac.io.enable := macPending
   mac.io.first := firstAcc
 
   io.out.valid := state === waitMacResult
@@ -91,11 +96,15 @@ class Linear(inFeatures: Int, outFeatures: Int, weightFile: String, biasFile: St
       assert(lastAcc === (inFeature === (inFeatures - 1).U), "Parameter sequence must end with its input group")
       when(lastAcc) {
         inFeature := 0.U
-        state := waitMacResult
+        state := drainMac
       }.otherwise {
         inFeature := inFeature + 1.U
         state := readOperands
       }
+    }
+
+    is(drainMac) {
+      state := waitMacResult
     }
 
     // Hold completed outputs until downstream accepts them.

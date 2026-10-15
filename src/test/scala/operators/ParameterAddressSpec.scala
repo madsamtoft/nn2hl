@@ -42,7 +42,8 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
 
   // This is the pre-optimization interface contract: Conv has one operand slot
   // and one result slot with a shared enable; Linear reads, accumulates, then
-  // presents each completed result. Check every cycle, not just output values.
+  // captures the parameter response, commits on the next read clock, then
+  // drains the final MAC before presenting a result. Check every cycle.
   private def exercise(clock: Clock, io: TraversalOperatorIO, reads: ParameterReadProbe,
                        taps: Int, channels: Int, plane: Int, convolution: Boolean,
                        weights: Seq[BigInt], biases: Seq[BigInt], stalled: Boolean): Unit = {
@@ -66,7 +67,7 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
     var cycle = 0
     var operand = Option.empty[Int]
     var result = Option.empty[Int]
-    var linearState = 0 // read, accumulate, output
+    var linearState = 0 // read, capture response, output, final MAC drain
     var delayedBeat = -1
     var delay = 0
     var outputHold = 0
@@ -129,8 +130,9 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
       } else {
         linearState match {
           case 0 => if (fire) { operand = Some(sent); linearState = 1 }
-          case 1 => linearState = if (tap(operand.get) == taps - 1) 2 else 0
+          case 1 => linearState = if (tap(operand.get) == taps - 1) 3 else 0
           case 2 => if (outputReady) linearState = 0
+          case 3 => linearState = 2
         }
       }
       if (fire) sent += 1
@@ -193,6 +195,42 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
           .withAnnotations(testutil.SimulationBackend.select(Seq(VerilatorBackendAnnotation))) { dut =>
             for (stalled <- Seq(false, true))
               exercise(dut.clock, dut.io, dut.reads, inputs, outputs, 1, false, weights, biases, stalled)
+          }
+      } finally { Files.deleteIfExists(wf); Files.deleteIfExists(bf) }
+    }
+  }
+
+  it should "cancel Linear parameter responses and pending final commits on reset" in {
+    for ((inputs, outputs) <- Seq((1, 1), (3, 2))) {
+      val weights = Seq.tabulate(inputs * outputs)(i => BigInt(i - 3))
+      val biases = Seq.tabulate(outputs)(i => BigInt(101 * i - 53))
+      val wf = writeHex(weights, 8)
+      val bf = writeHex(biases, 32)
+      try {
+        test(new ObservedLinear(inputs, outputs, wf.toString, bf.toString))
+          .withAnnotations(testutil.SimulationBackend.select(Seq(VerilatorBackendAnnotation))) { dut =>
+            for (elapsed <- 0 to 2) {
+              dut.io.in.valid.poke(true.B)
+              dut.io.in.bits.data(0).poke((-128).S)
+              dut.io.in.bits.laneValid(0).poke(true.B)
+              dut.io.in.bits.first.poke(true.B)
+              dut.io.in.bits.endGroup.poke((inputs == 1).B)
+              dut.io.in.bits.last.poke((inputs == 1 && outputs == 1).B)
+              dut.io.out.ready.poke(false.B)
+              dut.io.in.ready.expect(true.B)
+              dut.clock.step()
+              dut.io.in.valid.poke(false.B)
+              dut.clock.step(elapsed)
+              dut.reset.poke(true.B)
+              dut.clock.step()
+              dut.reset.poke(false.B)
+              for (_ <- 0 until 4) {
+                dut.io.in.ready.expect(true.B)
+                dut.io.out.valid.expect(false.B)
+                dut.clock.step()
+              }
+              exercise(dut.clock, dut.io, dut.reads, inputs, outputs, 1, false, weights, biases, true)
+            }
           }
       } finally { Files.deleteIfExists(wf); Files.deleteIfExists(bf) }
     }
