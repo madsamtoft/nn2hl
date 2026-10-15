@@ -8,6 +8,7 @@
     "controller.WindowControlSpec",
     "generator.DirectMemoryReadSpec",
     "generator.ExecutionPlanSpec",
+    "model.TensorViewSpec",
     "generator.MemoryHandlerSpec",
     "generator.SharedConvSpec",
     "generator.StoredConvSpec",

@@ -11,9 +11,10 @@ import config.Verification
 /** Scheduler: one shared memory handler and one shared convolution controller. */
 class ModelExecutor(model: QuantizedModel, parallelism: Int,
                     precision: NumericalPrecision = NumericalPrecision.fromSystemProperties,
-                    chainOperators: Boolean = ExecutionPlan.chainingEnabled) extends Module {
+                    chainOperators: Boolean = ExecutionPlan.chainingEnabled,
+                    eliminateViews: Boolean = ExecutionPlan.viewsEnabled) extends Module {
   require(parallelism == 1, "Sequential execution supports one value per cycle")
-  val plan = ExecutionPlan.build(model, chainOperators)
+  val plan = ExecutionPlan.build(model, chainOperators, eliminateViews)
   val io = IO(new ModelExecutionIO(1, plan.input.bitWidth, plan.output.bitWidth, plan.stages.size))
   private val load :: launch :: execute :: launchDrain :: drain :: Nil = Enum(5)
   private val state = RegInit(load)
@@ -36,47 +37,12 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int,
   handler.io.read.out.ready := false.B
   handler.io.resetTensor := false.B
 
-  // Layout belongs to the stored tensors, independently of the active operator.
-  private val layouts = Seq.fill(2)(RegInit(0.U.asTypeOf(new ReadLayout(plan.capacity))))
-  private val inputLayout = Mux(handler.io.status.sourceIsB, layouts(1), layouts(0))
-  private val outputLayout = Wire(new ReadLayout(plan.capacity))
-  outputLayout.spaced := false.B
-  outputLayout.channelElements := 1.U
-  outputLayout.channelStride := 1.U
-  for ((layout, index) <- layouts.zipWithIndex) {
-    when(state === launch && handler.io.status.sourceIsB =/= (index == 1).B) { layout := outputLayout }
-    when(handler.io.resetTensor) { layout := 0.U.asTypeOf(layout) }
-  }
-
-  /** Convolution is the only stage that writes a physically spaced tensor.
-    * The following stage's shape fixes the logical plane size, and the prior
-    * stage fixes its physical stride.  Keep that information in the execution
-    * plan instead of selecting a generic runtime divider on every read.
-    */
-  private def inputChannelStride(stage: Int, shape: Seq[Int]): Option[Int] = {
-    if (stage == 0) None
-    else plan.stages(stage - 1).accessPattern match {
-      case window: Window =>
-        require(shape.length > 1 && shape.head == window.outChannels &&
-          shape.tail.product == window.outputHeight * window.outputWidth,
-          "Convolution output layout does not match the following stage input")
-        Some(math.max(window.height * window.width, window.outputHeight * window.outputWidth))
-      case _ => None
-    }
-  }
-
   /** The source layout is fixed by the preceding planned stage.  Give each
     * shared-window row its physical channel stride at elaboration time, rather
     * than selecting it in the per-read address cone.
     */
-  private def windowReadStride(stage: Int, window: Window): Int = {
-    if (stage == 0) window.height * window.width
-    else plan.stages(stage - 1).accessPattern match {
-      case previous: Window => math.max(previous.height * previous.width,
-        previous.outputHeight * previous.outputWidth)
-      case _ => window.height * window.width
-    }
-  }
+  private def windowReadStride(stage: StagePlan, window: Window): Int =
+    stage.inputStorage.channelStride(stage.head.input.shape).getOrElse(window.height * window.width)
 
   val windows = plan.stages.flatMap(_.accessPattern match {
     case p: Window => Some(p)
@@ -89,7 +55,7 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int,
     val rows = VecInit(plan.stages.map { entry =>
       val row = Wire(new WindowConfig(limits))
       entry.accessPattern match {
-        case p: Window => WindowConfig.assign(row, p, windowReadStride(entry.index, p))
+        case p: Window => WindowConfig.assign(row, p, windowReadStride(entry, p))
         case _ => WindowConfig.assign(row, windows.head)
       }
       row
@@ -129,19 +95,16 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int,
         }
         when(starting) {
           handler.io.writeConfig.addressed := true.B
-          outputLayout.spaced := true.B
-          outputLayout.channelElements := (p.outputHeight * p.outputWidth).U
-          outputLayout.channelStride := math.max(p.height * p.width, p.outputHeight * p.outputWidth).U
         }
       case p: PoolWindow =>
         val controller = Module(new PoolControl(p, plan.capacity, plan.storageWidth,
-          inputChannelStride(entry.index, p.shape)))
+          entry.inputStorage.channelStride(p.shape)))
         controller.io.start := starting
         controller.io.advance := handler.io.read.advance && running
         tap := controller.io.request
       case p: Sequential =>
         val controller = Module(new SequentialTraversal(p, 1, plan.capacity, plan.storageWidth,
-          staticChannelStride = inputChannelStride(entry.index, p.shape)))
+          staticLayout = entry.inputStorage))
         controller.io.start := starting
         controller.io.advance := handler.io.read.advance && running
         tap := controller.io.request
@@ -164,7 +127,7 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int,
   }
   val outputController = Module(new SequentialTraversal(Sequential(plan.output.shape),
     1, plan.capacity, plan.storageWidth,
-    staticChannelStride = inputChannelStride(plan.stages.size, plan.output.shape)))
+    staticLayout = plan.outputStorage))
   outputController.io.start := state === launchDrain
   outputController.io.advance := handler.io.read.advance && state === drain
   when(state === drain) {

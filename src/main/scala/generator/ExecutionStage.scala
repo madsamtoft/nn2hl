@@ -27,9 +27,9 @@ class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
     inputPort.valid := io.in.valid && active
     inputPort.bits := io.in.bits
     io.in.ready := inputPort.ready && active
-    val input = TraversalTensor(inputPort, plan.input.shape, plan.input.bitWidth, parallelism)
+    val input = TraversalTensor(inputPort, plan.head.input.shape, plan.input.bitWidth, parallelism)
     val first = if (plan.hasMemoryOperator) {
-      NodeBuilder.buildTraversalNode(model, plan.nodes.head.node, input, parallelism, precision)
+      NodeBuilder.buildTraversalNode(model, plan.head.node, input, parallelism, precision)
     } else {
       val port = Wire(new TensorStreamPort(parallelism, plan.input.bitWidth))
       port.valid := inputPort.valid
@@ -37,10 +37,10 @@ class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
       port.bits.data := inputPort.bits.data
       port.bits.laneValid := inputPort.bits.laneValid
       port.bits.last := inputPort.bits.last
-      NodeBuilder.buildStreamNode(plan.nodes.head.node,
-        StreamTensor(port, plan.input.shape, plan.input.bitWidth, parallelism), parallelism, precision)
+      NodeBuilder.buildStreamNode(plan.head.node,
+        StreamTensor(port, plan.head.input.shape, plan.input.bitWidth, parallelism), parallelism, precision)
     }
-    plan.nodes.tail.foldLeft(first) { (stream, entry) =>
+    plan.streamNodes.tail.foldLeft(first) { (stream, entry) =>
       require(stream.shape == entry.input.shape && stream.bitWidth == entry.input.bitWidth,
         "Chained stream must match its planned tensor layout")
       StreamChecks.assertStable(stream.port)

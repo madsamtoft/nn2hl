@@ -1,7 +1,7 @@
 package generator
 
 import model._
-import control.{AccessPattern, Sequential, Window, PoolWindow}
+import control.{AccessPattern, Sequential, Window, PoolWindow, StorageLayout}
 
 /** Input access and stream-composition contract, used only during elaboration. */
 sealed trait OperatorCapability
@@ -9,7 +9,7 @@ object OperatorCapability {
   case object MemoryBacked extends OperatorCapability
   // One row-major output per input, preserving laneValid/last and tensor shape.
   case object Elementwise extends OperatorCapability
-  // Materialize in logical order before changing the stored tensor's shape.
+  // A logical view; materialize only when storage/consumer compatibility requires it.
   case object LayoutBoundary extends OperatorCapability
 }
 
@@ -24,6 +24,19 @@ object NodeSemantics {
   }
 
   def requiresMemory(node: ModelNode): Boolean = capability(node) == OperatorCapability.MemoryBacked
+
+  /** Prove that the next stored consumer can retain the original physical blocks.
+    * Flat readers can skip gaps incrementally. Window/grouped readers retain the
+    * narrower one-block-per-channel contract; incompatible views compact first.
+    */
+  def acceptsStorage(node: ModelNode, input: TensorLayout, storage: StorageLayout): Boolean = storage match {
+    case StorageLayout.Packed => true
+    case StorageLayout.ChannelSpaced(elements, _) =>
+      accessPattern(node, input) match {
+        case p: Sequential if p.axis.isEmpty => true
+        case _ => input.shape.length > 1 && input.shape.tail.product == elements
+      }
+  }
 
   def outputLayout(node: ModelNode, input: TensorLayout): TensorLayout = {
     def check(spec: QuantizedTensorSpec): Unit = require(spec.signed && spec.bits == input.bitWidth, s"${node.name}: incompatible signed input format")

@@ -1,7 +1,7 @@
 package generator
 
 import java.nio.file.Paths
-import control.{PoolWindow, Window}
+import control.{PoolWindow, Window, StorageLayout}
 import model._
 import org.scalatest.flatspec.AnyFlatSpec
 
@@ -14,7 +14,7 @@ class ExecutionPlanSpec extends AnyFlatSpec {
     val nodes = planned(model.nodes, input.shape)
     val plan = ExecutionPlan(input, nodes.last.output, ExecutionPlan.group(nodes))
     assert(plan.stages.map(_.nodes.map(_.node.nodeType)) == Vector(
-      Vector("Conv", "ReLU", "Requantize"), Vector("Flatten"), Vector("Linear", "Requantize")))
+      Vector("Conv", "ReLU", "Requantize", "Flatten"), Vector("Linear", "Requantize")))
     val stored = ExecutionPlan(input, nodes.last.output, ExecutionPlan.group(nodes, chainOperators = false))
     assert(stored.stages.size == model.nodes.size)
     assert(stored.stages.forall(_.nodes.size == 1))
@@ -66,16 +66,52 @@ class ExecutionPlanSpec extends AnyFlatSpec {
     assert(stages(1).accessPattern.asInstanceOf[control.Sequential].passes == 3)
   }
 
-  it should "materialize Flatten and Reshape and keep element-wise tails on each side separate" in {
+  it should "chain across packed Flatten and Reshape while retaining stored comparison stages" in {
     val nodes = planned(Seq(
       ReLUNode("r", "input", "r"),
       FlattenNode("flat", "r", "flat", Seq(12), FlattenAttributes(1)),
       ReLUNode("r2", "flat", "r2"),
       ReshapeNode("shape", "r2", "shape", Seq(1, 3, 4), Seq(3, 4), 0),
       ReLUNode("r3", "shape", "r3")))
-    assert(ExecutionPlan.group(nodes).map(_.nodes.size) == Vector.fill(5)(1))
-    intercept[IllegalArgumentException] { StagePlan(0, nodes.take(2)) }
+    assert(ExecutionPlan.group(nodes).map(_.nodes.size) == Vector(5))
+    assert(ExecutionPlan.group(nodes, eliminateViews = false).map(_.nodes.size) == Vector.fill(5)(1))
     assert(ExecutionPlan.group(Vector.empty).isEmpty)
+  }
+
+  it should "eliminate consecutive packed input and output views without a stored stage" in {
+    val nodes = planned(Seq(
+      FlattenNode("flat", "input", "flat", Seq(12), FlattenAttributes(1)),
+      ReshapeNode("reshape", "flat", "output", Seq(1, 3, 4), Seq(3, 4), 0)))
+    assert(ExecutionPlan.group(nodes).isEmpty)
+    val operation = ReLUNode("relu", "output", "relu")
+    val stages = ExecutionPlan.group(nodes :+ PlannedNode(operation, nodes.last.output, nodes.last.output))
+    assert(stages.size == 1 && stages.head.head.node == operation)
+    assert(stages.head.accessPattern == control.Sequential(Seq(3, 4)))
+  }
+
+  it should "retain original physical blocks across flattened aliases and decide window fallback statically" in {
+    val base = ModelLoader.loadFrom(Paths.get("src/test/resources/models/channel_address_int8/model.json"))
+    val flat = FlattenNode("flat", "conv", "flat", Seq(18), FlattenAttributes(1))
+    def entries(shape: Seq[Int]): Vector[PlannedNode] = {
+      val view = ReshapeNode("shape", "flat", "shape", 1 +: shape, shape, 0)
+      val positive = ReLUNode("positive", "shape", "positive")
+      val format = q.copy(tensor = "positive")
+      val pool = MaxPoolNode("pool", format, format.copy(tensor = "pool"), shape,
+        MaxPoolAttributes(Seq(1, 1), Seq(0, 0, 0, 0), Seq(1, 1)))
+      planned(base.nodes ++ Seq(flat, view, positive, pool), Seq(1, 4, 4))
+    }
+    val compatible = entries(Seq(2, 1, 9))
+    val stages = ExecutionPlan.group(compatible)
+    assert(stages.size == 2)
+    assert(stages.head.output.shape == Seq(2, 1, 9))
+    assert(stages.last.inputStorage == StorageLayout.ChannelSpaced(9, 16))
+    assert(stages.last.inputStorage.channelStride(stages.last.head.input.shape).contains(16))
+    assert(ExecutionPlan.group(compatible) == stages)
+    val fallback = ExecutionPlan.group(entries(Seq(1, 3, 6)))
+    assert(fallback.size == 4)
+    assert(fallback(1).head.node == flat)
+    assert(fallback(1).outputStorage == StorageLayout.Packed)
+    assert(fallback.last.inputStorage == StorageLayout.Packed)
   }
 
   it should "reject a stream tail that reads a different tensor or changes shape" in {

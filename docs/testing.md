@@ -26,6 +26,19 @@ Automatic chaining is enabled by default. For a comparison with one stored stage
 
 ## Configuration and prerequisites
 
+Tensor view elimination is enabled with operator chaining. Use
+`-Dnn2hl.eliminateViews=false` to compare against the retained chained implementation
+with stored Flatten/Reshape stages. `-Dnn2hl.chainOperators=false` retains every
+stored operator, including shape operations. The view switch is forwarded to
+forked tests and FPGA generators.
+
+`sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly generator.ExecutionPlanSpec model.TensorViewSpec controller.ReadLayoutSpec model.QuantizationTransitionSpec"`
+checks deterministic view planning, packed input/output aliases, spaced Linear
+sweeps, compaction fallback, ownership, stalls, reset/restart and quantization
+boundaries. Include the shared execution/memory suites above and saved-vector
+model/node comparisons when changing this behavior. Results and the matching
+100 MHz FPGA comparison are recorded in [tensor views](tensor-views.md).
+
 - `config.mk` defines model names and defaults: `MODEL=simple_mnist`, `TEST_VECTORS=1`, `PARALLELISM=1`, requantization fractional bits 32, and softmax fractional bits 24.
 - `QUANT_MODEL` defaults to `<MODEL>_int8`, except `gan` uses `gan_generator_int8`. `ModelLoader` reads `artifacts/<QUANT_MODEL>/model.json`.
 - Make passes model, vector count, parallelism, precision, and verification flags to sbt. The immutable Scala `NumericalPrecision` configuration reads the precision properties once at each model/node construction boundary and passes them to Requantize and Softmax. Direct Scala runs default to 32/24; use `-DrequantizeFractionalBits=<n> -DsoftmaxFractionalBits=<n>` when overriding them.
