@@ -1,5 +1,5 @@
 package operators
-
+import firrtl.options.TargetDirAnnotation
 import chisel3._
 import chiseltest._
 import org.scalatest.flatspec.AnyFlatSpec
@@ -28,10 +28,17 @@ class FlattenTest extends AnyFlatSpec with ChiselScalatestTester {
 
   for (((channels, height, width), testIndex) <- configurations.zipWithIndex) {
     it should s"preserve ${channels}x${height}x$width row-major order - test $testIndex" in {
-      test(new Flatten(activationBitWidth)).withAnnotations(testutil.SimulationBackend.select(Seq(
-        WriteVcdAnnotation,
-        VerilatorBackendAnnotation
-      ))) { dut =>
+      test(new Flatten(activationBitWidth))
+        .withAnnotations(
+          testutil.SimulationBackend.select(Seq(
+            WriteVcdAnnotation,
+            VerilatorBackendAnnotation
+          )) ++ Seq(
+            TargetDirAnnotation(
+              s"test_run_dir/Flatten/test_${testIndex}_${channels}x${height}x${width}"
+            )
+          )
+        ) { dut =>
         dut.io.in.valid.poke(false.B)
         dut.io.out.ready.poke(false.B)
         dut.clock.step()

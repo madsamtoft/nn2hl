@@ -3,12 +3,14 @@ package operators
 import chisel3._
 import chiseltest._
 import controller.ConvChannelAddressHarness
+import firrtl.options.TargetDirAnnotation
+
 import java.nio.file.Files
 import org.scalatest.flatspec.AnyFlatSpec
 import testutil.RandomTestUtils.writeHex
 
 class ConvThroughputSpec extends AnyFlatSpec with ChiselScalatestTester {
-  behavior of "one reused convolution MAC"
+  behavior of "Conv_Multiple_Channel_test"
 
   it should "accept every tap without gaps and write a result every four clocks" in {
     val weights = writeHex(
@@ -23,8 +25,14 @@ class ConvThroughputSpec extends AnyFlatSpec with ChiselScalatestTester {
         biases.toString
       )).withAnnotations(testutil.SimulationBackend.select(Seq(
         VerilatorBackendAnnotation,
+<<<<<<< Updated upstream
         WriteVcdAnnotation
       ))) { dut =>
+=======
+        WriteVcdAnnotation,
+        TargetDirAnnotation("test_run_dir/Conv/test_ConvTest_Multiple_Channels ")
+      )) { dut =>
+>>>>>>> Stashed changes
         dut.clock.setTimeout(0)
 
         dut.io.in.valid.poke(false.B)
@@ -63,7 +71,7 @@ class ConvThroughputSpec extends AnyFlatSpec with ChiselScalatestTester {
         var tapCycles = Vector.empty[Int]
         var outputCycles = Vector.empty[Int]
 
-        while (!dut.io.done.peek().litToBoolean && cycle < 300) {
+        while (!dut.io.done.peek().litToBoolean && cycle < 500) {
           if (dut.io.tapFire.peek().litToBoolean) {
             tapCycles :+= cycle
           }

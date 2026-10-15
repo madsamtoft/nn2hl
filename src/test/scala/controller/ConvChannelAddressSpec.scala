@@ -1,5 +1,7 @@
 package controller
 
+import firrtl.options.TargetDirAnnotation
+
 import chisel3._
 import chisel3.util.RegEnable
 import chiseltest._
