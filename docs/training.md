@@ -4,7 +4,9 @@
 
 Training prepares model data for the reusable Chisel generator. The implemented flow is CPU quantization-aware training (QAT) → ONNX with quantization metadata → extracted JSON and parameter HEX files → Scala model loading. Training and extraction do not execute hardware or establish numerical equivalence; continue with [verification](verification.md) after preparing artifacts.
 
-Run commands from the repository root. Install the Python environment as described in [README](../README.md) and [requirements](../notes/REQUIREMENTS.md). Dependencies are listed in [training/requirements.txt](../training/requirements.txt), without version pins. Scala generation and simulation require the separate hardware toolchain.
+The examples use root commands. [training/Makefile](../training/Makefile) owns training/export and shared Python dependency setup; [extract/Makefile](../extract/Makefile) owns extraction/inspection. The root Makefile delegates to them. Both include the same [config.mk](../config.mk), and command-line overrides propagate through recursive Make. Python runs from the repository root even with `make -C`, preserving imports and root-relative interpreter/input paths.
+
+Install the Python environment as described in [README](../README.md) and [requirements](../notes/REQUIREMENTS.md). Dependencies are listed in [training/requirements.txt](../training/requirements.txt), without version pins. Installation is explicit, never a training/extraction prerequisite. Scala generation and simulation require the separate hardware toolchain.
 
 ## Models and datasets
 
@@ -52,6 +54,10 @@ Training support exceeds hardware support. In particular, `small_resnet` needs u
 | `train-onnx` | Run `train`, then `extract` in sequential recursive recipes |
 | `inspect` | Validate and print the manifest-selected ONNX model |
 | `compile-model` | Elaborate `top.FPGATop` from existing extracted artifacts; no training |
+
+Standalone equivalents are `make -C training [train]`, `make -C extract [extract]`, and `make -C extract inspect`. Omitted targets select training/export or extraction respectively. Use `make -C training ensure-dependencies` for shared Python setup. Each Makefile has a `help` target.
+
+`train-onnx` waits for training/export to succeed before extraction, including under `make -j`. Extraction alone never trains: missing manifests or ONNX files fail through the existing Python validation. Both workflows are phony and always execute when selected; there is no timestamp cache that could reuse stale quantization metadata. QAT/export remain a single Python operation, with no separate QAT or quantization Make switches. Extracted outputs stay beside the selected ONNX, and reference/hardware/test recipes remain at the root.
 
 `make all` has independent `train-onnx` and `test` prerequisites. Testing retrains through `test-single`, so this can duplicate training and overlap artifact writes under `make -j`. Use `train-onnx` for preparation or the ordered `test-single` workflow in [verification](verification.md).
 

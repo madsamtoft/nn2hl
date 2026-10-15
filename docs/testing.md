@@ -34,6 +34,8 @@ For shared scheduling/storage changes, include affected `generator`, `controller
 
 Use `make -n <target> ...` to inspect commands without executing recipes. Report the checks run and any failures or prerequisites that prevented validation.
 
+For Makefile changes, run `python3 -B -m unittest discover -s tests -p test_makefile.py -v`. These tests use temporary Makefile trees and command stubs to check recursive overrides, standalone defaults, working directories, ordered preparation, failure propagation, and verification-only selection without training or installing dependencies.
+
 Prepare references before testing existing models:
 
 ```bash

@@ -26,19 +26,13 @@ reference:
 .PHONY: train extract inspect reference-only compile-model
 
 train:
-	$(PYTHON) -m training.train \
-		--model $(MODEL) \
-		--dataset $(DATASET) \
-		--batch-size $(BATCH_SIZE) \
-		--epochs $(EPOCHS) \
-		--learning-rate $(LEARNING_RATE)
+	$(MAKE) -C training train
 
 extract:
-	$(PYTHON) -m training.extract \
-		$(if $(strip $(ONNX_FILES)),$(ONNX_FILES),--model $(MODEL))
+	$(MAKE) -C extract extract
 
 inspect:
-	$(PYTHON) -m training.inspect_onnx --model $(MODEL)
+	$(MAKE) -C extract inspect
 
 reference-only:
 	$(PYTHON) verification/generate_reference.py \
@@ -136,7 +130,34 @@ coverage:
 .PHONY: ensure-dependencies
 
 ensure-dependencies:
-	$(PYTHON) -m pip install -r training/requirements.txt
+	$(MAKE) -C training ensure-dependencies
+
+# ============================================================================
+# Discoverability
+# ============================================================================
+
+.PHONY: help
+
+help:
+	@echo "Project workflows (make <target> [VARIABLE=value ...])"
+	@echo "  train / extract / inspect  Train/export, extract existing ONNX, or inspect"
+	@echo "  train-onnx                 Train/export, then extract (ordered)"
+	@echo "  reference                  Train/extract, then generate reference vectors"
+	@echo "  reference-only             Generate references from existing artifacts"
+	@echo "  compile-model              Generate FPGA RTL from existing artifacts"
+	@echo "  test-model / test-nodes     Verify existing artifacts and reference vectors"
+	@echo "  test-operators             Run operator suites without training"
+	@echo "  test / test-single / verify  Train/extract/reference and verify a model"
+	@echo "  test-all                   Operator suites, then all configured models"
+	@echo "  verify-model / verify-nodes  Retrain and verify only model or nodes"
+	@echo "  all (default)              train-onnx + test (may repeat training)"
+	@echo "  coverage                   Run the sbt coverageTest alias"
+	@echo "  fpga-project / fpga-synth / fpga-build / fpga-program"
+	@echo "  fpga-program-only / fpga-reports / fpga-clean"
+	@echo "  ensure-dependencies        Install shared Python requirements explicitly"
+	@echo "  clean / clean-all          Remove generated outputs / also datasets"
+	@echo "  Configuration: config.mk; REFERENCE_SOURCE=integer|onnx, REFERENCE_SEED=<n>"
+	@echo "  Details: make -C training help; make -C extract help; docs/testing.md"
 
 # ============================================================================
 # Cleanup

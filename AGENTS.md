@@ -7,10 +7,10 @@ Generate reusable Chisel hardware from quantized PyTorch/ONNX models using suppo
 - `src/main/scala/`: hardware and generator; see `docs/architecture.md` for boundaries.
 - `src/main/resources/`: BlackBox resources.
 - `src/test/scala/`: Scala/Chisel tests; see `docs/testing.md` for test selection.
-- `training/`: training, ONNX export, quantization, and extraction entry points.
-- `extract/`: ONNX extraction and inspection implementation.
+- `training/`: training, ONNX export, quantization, and compatibility entry points; `training/Makefile` owns training/export recipes and shared Python dependency setup.
+- `extract/`: ONNX extraction and inspection implementation; `extract/Makefile` owns extraction/inspection recipes.
 - `verification/`: software references and comparison data.
-- `Makefile`, `config.mk`: commands, defaults, and model naming.
+- `Makefile`, `config.mk`: public workflow orchestration, shared defaults, and model naming. Keep subsystem recipes in their sub-Makefiles; run Python from the repository root to preserve relative paths/imports.
 - `vivado/`: FPGA automation; see `docs/fpga.md`.
 
 ## Working rules

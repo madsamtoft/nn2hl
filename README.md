@@ -35,7 +35,8 @@ FPGA synthesis and implementation are performed using Vivado.
 - [Testing](docs/testing.md): targeted tests, prerequisites, and command side effects.
 - [FPGA workflow](docs/fpga.md): Vivado synthesis, board builds, and programming.
 - [Model notes](notes/MODELS.md): training details for selected networks.
-- `Makefile` and `config.mk`: command definitions and defaults.
+- [Makefile](Makefile): public workflows; [config.mk](config.mk): shared defaults.
+- [training/Makefile](training/Makefile) and [extract/Makefile](extract/Makefile): training/export and extraction/inspection recipes.
 
 Current model execution supports batch size 1, a single tensor chain, and `PARALLELISM=1`, which is the Make default.
 
@@ -75,7 +76,17 @@ Train with CPU quantization-aware training (QAT), export, and extract a model:
 make train-onnx MODEL=simple_mnist
 ```
 
-The training configuration, including dataset, batch size, epochs, learning rate, and other defaults, is defined through the Makefile configuration.
+Shared defaults are defined in `config.mk`. Override them on the command line, for example `EPOCHS=2 LEARNING_RATE=0.0005`. Training always uses QAT.
+
+The root commands delegate to subsystem Makefiles, which also work independently:
+
+```bash
+make -C training MODEL=simple_mnist  # Train and export only
+make -C extract MODEL=simple_mnist   # Extract existing exports; never trains
+make -C extract ONNX_FILES="artifacts/simple_mnist_int8.onnx"
+```
+
+Relative paths (including `PYTHON` and `ONNX_FILES`) are interpreted from the repository root in both forms. Dependency installation remains an explicit `make ensure-dependencies` step. Run `make help`, `make -C training help`, or `make -C extract help` for workflow details.
 
 Inspect the exported ONNX model with:
 
