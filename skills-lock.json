@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "skills": {
+    "vivado-analysis": {
+      "source": "Shinei-Nouzen-Arch/FPGA-Agent",
+      "sourceType": "github",
+      "skillPath": "vivado-analysis/SKILL.md",
+      "computedHash": "9dc0014d9b078db86e572f4e984d5c09cde66757a3e2d6f18bd4e939ae58cec5"
+    },
+    "vivado-impl": {
+      "source": "Shinei-Nouzen-Arch/FPGA-Agent",
+      "sourceType": "github",
+      "skillPath": "vivado-impl/SKILL.md",
+      "computedHash": "30ee0423ccb3191171425abcebd45cfb7a53b78cde8449c1da681fa95b2c01f5"
+    },
+    "vivado-synth": {
+      "source": "Shinei-Nouzen-Arch/FPGA-Agent",
+      "sourceType": "github",
+      "skillPath": "vivado-synth/SKILL.md",
+      "computedHash": "64818e8c3272cb7a5743de71da7139e1cde508383947a1aebba26ce5e2ee6c3d"
+    },
+    "vivado-timing-closure": {
+      "source": "Shinei-Nouzen-Arch/FPGA-Agent",
+      "sourceType": "github",
+      "skillPath": "vivado-timing-closure/SKILL.md",
+      "computedHash": "9b3f7050221ee8a84a4beada9c8e84ab54f88a279407ce495132d31458a4afb8"
+    }
+  }
+}

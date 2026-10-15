@@ -41,6 +41,16 @@ Command side effects, broader checks, and configuration are documented in `docs/
 
 ## Skills
 
-- Use `$analyze-timing` when investigating Vivado timing, critical paths, WNS, or timing regressions.
-- Use `$debug-reference-mismatch` when hardware outputs differ from software reference values.
-- Use `$add-operator` when adding support for a new neural-network operator.
+Load the matching `SKILL.md` only for the current task; read supporting references/examples only as needed. Start with one skill and add another only when the investigation crosses its boundary. Project constraints and measured tool outputs take precedence over generic skill advice.
+
+| Task | Skill |
+| --- | --- |
+| Add a supported neural-network operator | [`add-operator`](.agents/skills/add-operator/SKILL.md) |
+| Hardware/software numerical mismatch | [`debug-reference-mismatch`](.agents/skills/debug-reference-mismatch/SKILL.md) |
+| Trace a reported critical path or timing regression back to Chisel | [`analyze-timing`](.agents/skills/analyze-timing/SKILL.md) |
+| Interpret Vivado timing, utilization, methodology, or QoR reports | [`vivado-analysis`](.agents/skills/vivado-analysis/SKILL.md) |
+| Synthesis strategy, RTL structure, or RAM/ROM/DSP inference | [`vivado-synth`](.agents/skills/vivado-synth/SKILL.md) |
+| Placement, routing, congestion, or physical optimization | [`vivado-impl`](.agents/skills/vivado-impl/SKILL.md) |
+| Iterative FPGA timing closure across constraints and implementation | [`vivado-timing-closure`](.agents/skills/vivado-timing-closure/SKILL.md) |
+
+Report interpretation alone does not require implementation or a full FPGA build. See `src/main/AGENTS.md`, `src/test/AGENTS.md`, and `vivado/AGENTS.md` for workflow-specific guidance. Skills mentioned by another skill are not necessarily installed; check availability before invoking them and do not install dependencies automatically.
