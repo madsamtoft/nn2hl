@@ -3,7 +3,7 @@ package operators
 import chisel3._
 import chisel3.util.log2Ceil
 import chiseltest._
-import interfaces.TraversalOperatorIO
+import interfaces.{TraversalOperatorIO, ScalarParameterResponse}
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.security.MessageDigest
@@ -16,29 +16,154 @@ class ParameterReadProbe(weights: Int, biases: Int) extends Bundle {
   val biasAddress = UInt(math.max(1, log2Ceil(biases)).W)
   val weightEnable = Bool()
   val biasEnable = Bool()
+  val weightResponse = SInt(8.W)
+  val biasResponse = SInt(32.W)
 }
 
 class ObservedConv(ic: Int, oc: Int, h: Int, w: Int, k: Int, stride: Int, padding: Int,
                    weights: String, biases: String)
-    extends Conv(ic, oc, h, w, k, stride, padding, weights, biases) {
+    extends generator.StoredConv(ic, oc, h, w, k, stride, padding, weights, biases) {
   val reads = IO(Output(new ParameterReadProbe(oc * ic * k * k, oc)))
   reads.weightAddress := weightMem.io.address
   reads.biasAddress := biasMem.io.address
   reads.weightEnable := weightMem.io.enable
   reads.biasEnable := biasMem.io.enable
+  reads.weightResponse := weightMem.io.data.asSInt
+  reads.biasResponse := biasMem.io.data.asSInt
 }
 
 class ObservedLinear(inputs: Int, outputs: Int, weights: String, biases: String)
-    extends Linear(inputs, outputs, weights, biases) {
+    extends generator.StoredLinear(inputs, outputs, weights, biases) {
   val reads = IO(Output(new ParameterReadProbe(inputs * outputs, outputs)))
   reads.weightAddress := weightMem.io.address
   reads.biasAddress := biasMem.io.address
   reads.weightEnable := weightMem.io.enable
   reads.biasEnable := biasMem.io.enable
+  reads.weightResponse := weightMem.io.data.asSInt
+  reads.biasResponse := biasMem.io.data.asSInt
+}
+
+/** No ROM or output traversal: parameters can describe arbitrary assigned work. */
+class ExternalParameterHarness(taps: Int, convolution: Boolean) extends Module {
+  val io = IO(new TraversalOperatorIO(1, 8, 32))
+  val parameters = IO(Input(new ScalarParameterResponse(8, 32)))
+  if (convolution) {
+    val core = Module(new Conv(taps))
+    core.io <> io
+    core.parameters := parameters
+  } else {
+    val core = Module(new Linear(taps))
+    core.io <> io
+    core.parameters := parameters
+  }
 }
 
 class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "parameter addressing and stream timing"
+
+  private val originalTraces = {
+    val source = scala.io.Source.fromResource("parameter-address-traces.txt")
+    try source.getLines().filterNot(_.startsWith("#")).filter(_.nonEmpty).map { line =>
+      val Array(key, hash) = line.split(" ")
+      key -> hash
+    }.toMap finally source.close()
+  }
+
+  for (convolution <- Seq(true, false); taps <- Seq(1, 3)) {
+    it should s"accept externally assigned scalar work with exact response timing (conv=$convolution, taps=$taps)" in {
+      test(new ExternalParameterHarness(taps, convolution))
+        .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+          val jobs = Seq(4, 1, 7, 0, 9) // deliberately not a full tensor/channel sweep
+          val beats = jobs.size * taps
+          def activation(i: Int): BigInt = Seq(-128, 127, -3, 11)(i % 4)
+          def weight(i: Int): BigInt = Seq(127, -128, 3, -7)((jobs(i / taps) + i % taps) % 4)
+          def bias(i: Int): BigInt = (BigInt(1) << 31) - 1 - jobs(i / taps)
+          def expected(i: Int): BigInt = {
+            val start = i / taps * taps
+            val sum = bias(i) + (0 until taps).map(t => activation(start + t) * weight(start + t)).sum
+            ((sum + (BigInt(1) << 31)) & ((BigInt(1) << 32) - 1)) - (BigInt(1) << 31)
+          }
+          def run(): Unit = {
+            var sent = 0
+            var received = 0
+            var cycle = 0
+            var pending = Option.empty[Int]
+            var operand = Option.empty[Int]
+            var result = Option.empty[Int]
+            var linearState = 0
+            var inputHeld = false
+            while (received < jobs.size && cycle < 1000) {
+              val outputReady = cycle % 11 >= 4
+              val output = if (convolution) result else if (linearState == 2) operand else None
+              val ready = if (convolution) output.isEmpty || outputReady else linearState == 0
+              val valid = sent < beats && (inputHeld || cycle % 7 != 2)
+              dut.io.in.valid.poke(valid.B)
+              dut.io.in.bits.data(0).poke(activation(sent).S)
+              dut.io.in.bits.laneValid(0).poke(true.B)
+              dut.io.in.bits.first.poke((sent % taps == 0).B)
+              dut.io.in.bits.endGroup.poke((sent % taps == taps - 1).B)
+              dut.io.in.bits.last.poke((sent == beats - 1).B)
+              dut.io.out.ready.poke(outputReady.B)
+              // Only the response immediately after acceptance is guaranteed.
+              // Poison later cycles to verify the core's existing hold/capture.
+              dut.parameters.weight.poke(pending.map(weight).getOrElse(BigInt(42)).S)
+              dut.parameters.bias.poke(pending.map(bias).getOrElse(BigInt(-98765)).S)
+              dut.io.in.ready.expect(ready.B)
+              dut.io.out.valid.expect(output.nonEmpty.B)
+              output.foreach { i =>
+                dut.io.out.bits.data(0).expect(expected(i).S)
+                dut.io.out.bits.last.expect((i == beats - 1).B)
+                dut.io.out.bits.laneValid(0).expect(true.B)
+                assert(i / taps == received)
+              }
+              val fire = valid && ready
+              if (output.nonEmpty && outputReady) received += 1
+              if (convolution) {
+                if (ready) {
+                  result = operand.filter(_ % taps == taps - 1)
+                  operand = if (fire) Some(sent) else None
+                }
+              } else linearState match {
+                case 0 => if (fire) { operand = Some(sent); linearState = 1 }
+                case 1 => linearState = if (operand.get % taps == taps - 1) 3 else 0
+                case 2 => if (outputReady) linearState = 0
+                case 3 => linearState = 2
+              }
+              pending = if (fire) Some(sent) else None
+              inputHeld = valid && !ready
+              if (fire) sent += 1
+              dut.clock.step()
+              cycle += 1
+            }
+            assert(sent == beats && received == jobs.size)
+            dut.io.in.valid.poke(false.B)
+            dut.io.out.ready.poke(true.B)
+            dut.clock.step(4)
+            dut.io.out.valid.expect(false.B)
+          }
+          run()
+          run() // lane-local final and restart without global output traversal
+          for (elapsed <- 0 to 2) {
+            dut.io.in.valid.poke(true.B)
+            dut.io.in.bits.data(0).poke((-128).S)
+            dut.io.in.bits.laneValid(0).poke(true.B)
+            dut.io.in.bits.first.poke(true.B)
+            dut.io.in.bits.endGroup.poke((taps == 1).B)
+            dut.io.in.bits.last.poke((taps == 1).B)
+            dut.io.out.ready.poke(false.B)
+            dut.parameters.weight.poke(127.S)
+            dut.parameters.bias.poke(17.S)
+            dut.clock.step()
+            dut.io.in.valid.poke(false.B)
+            dut.clock.step(elapsed)
+            dut.reset.poke(true.B)
+            dut.clock.step()
+            dut.reset.poke(false.B)
+            run()
+          }
+        }
+    }
+  }
 
   // This is the pre-optimization interface contract: Conv has one operand slot
   // and one result slot with a shared enable; Linear reads, accumulates, then
@@ -72,6 +197,8 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
     var delay = 0
     var outputHold = 0
     var blocked = Set.empty[String]
+    var weightResponse = Option.empty[BigInt]
+    var biasResponse = Option.empty[BigInt]
     while (received < outputs * runs && cycle < beats * runs * 30 + 100) {
       if (delayedBeat != sent) {
         delayedBeat = sent
@@ -135,9 +262,15 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
           case 3 => linearState = 2
         }
       }
-      if (fire) sent += 1
+      if (fire) {
+        weightResponse = Some(weights(channel(sent) * taps + tap(sent)))
+        if (tap(sent) == 0) biasResponse = Some(biases(channel(sent)))
+        sent += 1
+      }
       if (delay > 0) delay -= 1
       clock.step()
+      weightResponse.foreach(value => reads.weightResponse.expect(value.S))
+      biasResponse.foreach(value => reads.biasResponse.expect(value.S))
       cycle += 1
     }
     assert(sent == beats * runs && received == outputs * runs, "Missing transfers or timeout")
@@ -158,6 +291,10 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
       clock.step()
     }
     val hash = digest.digest().map(b => f"${b & 0xff}%02x").mkString
+    val parameterBytes = s"${weights.mkString(",")};${biases.mkString(",")}".getBytes(StandardCharsets.UTF_8)
+    val signature = MessageDigest.getInstance("SHA-256").digest(parameterBytes).map(b => f"${b & 0xff}%02x").mkString
+    assert(originalTraces(s"$convolution,$taps,$channels,$plane,$stalled,$signature") == hash,
+      "Cycle/address/output trace changed from the original P=1 implementation")
     info(s"TRACE conv=$convolution taps=$taps channels=$channels plane=$plane stalled=$stalled cycles=$cycle sha256=$hash")
   }
 

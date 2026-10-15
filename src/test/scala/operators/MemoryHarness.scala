@@ -15,7 +15,7 @@ object MemoryHarness {
 
     val pattern = Window(inChannels, outChannels, height, width, kernelSize, stride, padding)
     val storage = Module(new OperatorStorage(pattern, pattern.outputs, activationBitWidth, accumulatorBitWidth))
-    val conv = Module(new Conv(inChannels, outChannels, height, width, kernelSize, stride, padding, weightFile, biasFile))
+    val conv = Module(new generator.StoredConv(inChannels, outChannels, height, width, kernelSize, stride, padding, weightFile, biasFile))
 
     storage.io.in <> io.in
     val taps = Wire(new TraversalStreamPort(1, activationBitWidth))
@@ -33,7 +33,7 @@ object MemoryHarness {
     val io = IO(new TensorStreamIO(1, activationBitWidth, accumulatorBitWidth))
 
     val storage = Module(new OperatorStorage(Sequential(Seq(inFeatures), broadcastOutputs = Some(outFeatures)), outFeatures, activationBitWidth, accumulatorBitWidth))
-    val linear = Module(new Linear(inFeatures, outFeatures, weightFile, biasFile))
+    val linear = Module(new generator.StoredLinear(inFeatures, outFeatures, weightFile, biasFile))
     storage.io.in <> io.in
     linear.io.in <> storage.io.taps
     storage.io.results <> linear.io.out

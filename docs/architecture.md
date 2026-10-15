@@ -33,6 +33,24 @@ Paths below are relative to `src/main/scala/` unless stated otherwise.
 
 Operators implement computation; scheduling, storage ownership, and traversal belong to their existing modules. When adding an operator, inspect extraction, model parsing, `NodeSemantics`, `NodeBuilder`, and software references for the required integration points. Use existing operator and generator tests as patterns.
 
+`operators.Conv(taps)` and `operators.Linear(inFeatures)` are independently usable
+scalar arithmetic cores with external `ScalarParameterResponse` inputs. A matching
+weight, and bias for a first operand, must arrive one cycle after input acceptance.
+Conv retains its response-hold registers; Linear retains its capture/commit/drain
+pipeline and exports its local feature/consume event as `LinearParameterProgress`.
+`generator.StoredConv` and `StoredLinear` own the original P=1 parameter ROMs and
+global parameter traversal without adding registers or changing enabled addresses.
+`NodeBuilder` uses those compatibility adapters. Future scalar lanes must share
+external parameter delivery rather than replicate these full-ROM adapters.
+
+`generator.LaneWork`, `LaneOutput`, `LaneOutstanding`, and `LaneCompletion` are
+elaboration/reference contract descriptions only. They distinguish logical output
+identity from physical destination, lane-local final from tensor final, and write
+enqueue from commit. Their completion barrier requires every lane's chain and
+transactions to drain and every expected output to commit. They do not instantiate
+controllers or alter today's P=1 stage scheduling. See
+[scalar parameter delivery](scalar-parameter-delivery.md) for verification evidence.
+
 `Requantize` is a self-contained scalar operator with an elastic input buffer and an arithmetic register stage. It owns requantization arithmetic and aligned tensor metadata directly; any future parallel replication belongs above the scalar operator.
 
 ## Ping-pong execution

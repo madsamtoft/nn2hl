@@ -6,6 +6,31 @@ import model._
 import org.scalatest.flatspec.AnyFlatSpec
 
 class ExecutionPlanSpec extends AnyFlatSpec {
+  it should "describe complete lane assignments and distinguish enqueue from commit" in {
+    for (lanes <- Seq(1, 2, 4); elements <- Seq(1, 3, 5, 9)) {
+      val work = (0 until lanes).map { lane =>
+        val count = if (lane >= elements) 0 else (elements - 1 - lane) / lanes + 1
+        LaneWork(lane, lanes, count)
+      }
+      val results = work.flatMap(w => (0 until w.outputs).map(i => w.result(i, i * 16)))
+      assert(results.map(_.logicalOutput).sorted == (0 until elements))
+      assert(results.count(_.laneLast) == work.count(_.outputs > 0))
+      assert(results.forall(r => r.destinationAddress % 16 == 0))
+      val complete = work.map(w => LaneCompletion(w.outputs, w.outputs, w.outputs, chainDrained = true))
+      assert(LaneCompletion.stageComplete(complete))
+      val active = work.indexWhere(_.outputs > 0)
+      def blocked(snapshot: LaneCompletion): Unit =
+        assert(!LaneCompletion.stageComplete(complete.updated(active, snapshot)))
+      val n = work(active).outputs
+      blocked(LaneCompletion(n, n, n - 1, chainDrained = true))
+      blocked(LaneCompletion(n, n, n, chainDrained = false))
+      blocked(LaneCompletion(n, n, n, chainDrained = true, outstanding = LaneOutstanding(activations = 1)))
+      blocked(LaneCompletion(n, n, n, chainDrained = true, outstanding = LaneOutstanding(parameters = 1)))
+    }
+    intercept[IllegalArgumentException] { LaneCompletion(1, 0, 1, chainDrained = true) }
+    intercept[IllegalArgumentException] { LaneWork(Int.MaxValue - 1, 2, 2) }
+  }
+
   behavior of "ExecutionPlan"
 
   it should "group the supplied MNIST operator layouts without constructing hardware" in {

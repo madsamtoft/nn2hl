@@ -92,7 +92,7 @@ object NodeBuilder {
     val weightData = model.parameter(node.weight.name).file.toString
     val biasData = model.parameter(node.bias.name).file.toString
     require(input.lanes == 1, "Sequential convolution requires one execution lane")
-    val conv = Module(new Conv(inChannels, outChannels, inputHeight, inputWidth, kernelSize, stride, padding,
+    val conv = Module(new StoredConv(inChannels, outChannels, inputHeight, inputWidth, kernelSize, stride, padding,
       weightData, biasData))
 
     connectTraversalOperator(input, conv.io.in, conv.io.out, outputShape, node.accumulator.bits)
@@ -125,7 +125,7 @@ object NodeBuilder {
     val weightData = model.parameter(node.weight.name).file.toString
     val biasData = model.parameter(node.bias.name).file.toString
     require(input.lanes == 1, "Sequential linear requires one execution lane")
-    val linear = Module(new Linear(inFeatures, outFeatures, weightData, biasData))
+    val linear = Module(new StoredLinear(inFeatures, outFeatures, weightData, biasData))
 
     connectTraversalOperator(input, linear.io.in, linear.io.out, Seq(outFeatures), node.accumulator.bits)
   }

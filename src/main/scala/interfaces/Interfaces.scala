@@ -167,6 +167,27 @@ class TraversalOperatorIO(parallelism: Int, inputWidth: Int, outputWidth: Int) e
   val out = new TensorStreamPort(parallelism, outputWidth)
 }
 
+/** Scalar ROM-response boundary, not a request queue. For each accepted active
+  * operand, supply its weight in the following cycle and its bias when first.
+  * Responses need not survive stalls: Conv captures them when frozen; Linear
+  * captures them on its consume clock. A feeder must reserve/fetch parameters
+  * before presenting an operand if it cannot guarantee this response timing.
+  */
+class ScalarParameterResponse(weightWidth: Int, biasWidth: Int) extends Bundle {
+  val weight = SInt(weightWidth.W)
+  val bias = SInt(biasWidth.W)
+}
+
+/** Linear's existing local consume event. Address generation stays outside the
+  * arithmetic operator; feature is a reduction position, not an output identity.
+  * last is meaningful on valid and denotes the lane-local final reduction.
+  */
+class LinearParameterProgress(features: Int) extends Bundle {
+  val valid = Bool()
+  val feature = UInt(math.max(1, log2Ceil(features)).W)
+  val last = Bool()
+}
+
 /** Legacy raw-memory adapter IO, retained for independently usable TensorReader. */
 class MemoryOperatorIO(parallelism: Int, elements: Int, inputWidth: Int, outputWidth: Int) extends Bundle {
   val in = new TensorReadPort(parallelism, elements, inputWidth)
