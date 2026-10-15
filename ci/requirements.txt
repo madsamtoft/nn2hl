@@ -1,0 +1,6 @@
+# CI oracle/tool versions. Keep developer dependency policy in training/ unchanged.
+numpy==2.3.4
+onnx==1.22.0
+onnxruntime==1.29.0
+onnxscript==0.7.1
+PyYAML==6.0.3

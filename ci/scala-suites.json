@@ -1,0 +1,38 @@
+{
+  "unit": [
+    "controller.ConvChannelAddressSpec",
+    "controller.LayerMemorySpec",
+    "controller.ReadLayoutSpec",
+    "controller.SharedWindowControlSpec",
+    "controller.WindowControlSpec",
+    "generator.DirectMemoryReadSpec",
+    "generator.ExecutionPlanSpec",
+    "generator.MemoryHandlerSpec",
+    "generator.SharedConvSpec",
+    "generator.StoredConvSpec",
+    "memory.TensorMemoryTest",
+    "model.MemoryHandlerOperatorsSpec",
+    "model.QuantizationTransitionSpec",
+    "model.SequentialExecutionSpec",
+    "operators.ConvSerialSpec",
+    "operators.ConvTest",
+    "operators.ConvThroughputSpec",
+    "operators.FlattenTest",
+    "operators.LinearTest",
+    "operators.MaxPoolTest",
+    "operators.ParameterAddressSpec",
+    "operators.ReLUTest",
+    "operators.RequantizeTest",
+    "operators.ReshapeTest",
+    "operators.SoftmaxTest",
+    "operators.TanhTest",
+    "operators.common.MACTest",
+    "testutil.ReferenceSourceSpec",
+    "testutil.SimulationBackendSpec"
+  ],
+  "model": [
+    "model.ModelLoaderTest",
+    "generator.ModelReferenceTest",
+    "top.ModelTopTest"
+  ]
+}

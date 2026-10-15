@@ -1,0 +1,3 @@
+# Installed from the CPU wheel index for the Python training-functionality tests.
+torch==2.13.0
+torchvision==0.28.0
