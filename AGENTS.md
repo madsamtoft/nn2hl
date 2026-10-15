@@ -47,6 +47,7 @@ Load the matching `SKILL.md` only for the current task; read supporting referenc
 | --- | --- |
 | Add a supported neural-network operator | [`add-operator`](.agents/skills/add-operator/SKILL.md) |
 | Hardware/software numerical mismatch | [`debug-reference-mismatch`](.agents/skills/debug-reference-mismatch/SKILL.md) |
+| Review Chisel elaboration, inferred hardware structure, or obsolete module boundaries | [`review-chisel-inference`](.agents/skills/review-chisel-inference/SKILL.md) |
 | Trace a reported critical path or timing regression back to Chisel | [`analyze-timing`](.agents/skills/analyze-timing/SKILL.md) |
 | Interpret Vivado timing, utilization, methodology, or QoR reports | [`vivado-analysis`](.agents/skills/vivado-analysis/SKILL.md) |
 | Synthesis strategy, RTL structure, or RAM/ROM/DSP inference | [`vivado-synth`](.agents/skills/vivado-synth/SKILL.md) |
