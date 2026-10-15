@@ -2,6 +2,7 @@
   "unit": [
     "controller.ConvChannelAddressSpec",
     "controller.LayerMemorySpec",
+    "controller.PoolAddressSpec",
     "controller.ReadLayoutSpec",
     "controller.SharedWindowControlSpec",
     "controller.WindowControlSpec",
