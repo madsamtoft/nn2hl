@@ -8,15 +8,84 @@ import org.scalatest.flatspec.AnyFlatSpec
 class ExecutionPlanSpec extends AnyFlatSpec {
   behavior of "ExecutionPlan"
 
-  it should "plan the supplied MNIST convolution and linear chain" in {
+  it should "group the supplied MNIST operator layouts without constructing hardware" in {
     val model = ModelLoader.loadFrom(Paths.get("src/test/resources/models/simple_mnist_int8/model.json"))
-    val plan = ExecutionPlan.build(model)
-    assert(plan.stages.size == model.nodes.size)
-    assert(plan.stages.forall(_.nodes.size == 1))
+    val input = ExecutionPlan.inputLayout(model)
+    val nodes = planned(model.nodes, input.shape)
+    val plan = ExecutionPlan(input, nodes.last.output, ExecutionPlan.group(nodes))
+    assert(plan.stages.map(_.nodes.map(_.node.nodeType)) == Vector(
+      Vector("Conv", "ReLU", "Requantize"), Vector("Flatten"), Vector("Linear", "Requantize")))
+    val stored = ExecutionPlan(input, nodes.last.output, ExecutionPlan.group(nodes, chainOperators = false))
+    assert(stored.stages.size == model.nodes.size)
+    assert(stored.stages.forall(_.nodes.size == 1))
+    assert(stored.input == plan.input && stored.output == plan.output)
+    assert(plan.storageWidth == 8 && stored.storageWidth == 32)
     assert(plan.input.shape == Seq(1, 28, 28))
     assert(plan.output.shape == Seq(10))
     assert(plan.stages.exists(_.accessPattern.isInstanceOf[Window]))
     assert(plan.stages.flatMap(_.nodes).map(_.node.name) == model.nodes.map(_.name))
+  }
+
+  private val q = QuantizedTensorSpec("input", "int8", 8, true, 0.1, 0)
+  private def planned(nodes: Seq[ModelNode], shape: Seq[Int] = Seq(2, 2, 3)): Vector[PlannedNode] = {
+    var layout = TensorLayout(shape, 8)
+    nodes.map { node =>
+      val next = NodeSemantics.outputLayout(node, layout)
+      val entry = PlannedNode(node, layout, next)
+      layout = next
+      entry
+    }.toVector
+  }
+
+  it should "group arbitrary element-wise sequences and retain ordered quantization transitions" in {
+    val nodes = planned(Seq(
+      ReLUNode("r", "input", "r"),
+      RequantizeNode("wide", "r", q.copy(tensor = "wide", bits = 16), RequantizationParams(0.5), 3),
+      RequantizeNode("narrow", "wide", q.copy(tensor = "narrow"), RequantizationParams(2.0), -7),
+      TanhNode("t", q.copy(tensor = "narrow"), q.copy(tensor = "t"), Seq(2, 2, 3)),
+      ReLUNode("last", "t", "last")))
+    val stages = ExecutionPlan.group(nodes)
+    assert(stages.size == 1 && !stages.head.hasMemoryOperator)
+    assert(stages.head.nodes == nodes)
+    assert(stages.head.nodes.map(_.output.bitWidth) == Vector(8, 16, 8, 8, 8))
+    assert(ExecutionPlan.group(nodes) == stages)
+    assert(ExecutionPlan.group(nodes, chainOperators = false).size == nodes.size)
+  }
+
+  it should "start a stage at every memory-backed input including Softmax's repeated passes" in {
+    val shape = Seq(2, 2, 3)
+    val nodes = planned(Seq(
+      ReLUNode("r", "input", "r"),
+      SoftmaxNode("s1", q.copy(tensor = "r"), q.copy(tensor = "s1"), shape, SoftmaxAttributes(0)),
+      SoftmaxNode("s2", q.copy(tensor = "s1"), q.copy(tensor = "s2"), shape, SoftmaxAttributes(1)),
+      TanhNode("t", q.copy(tensor = "s2"), q.copy(tensor = "t"), shape)))
+    val stages = ExecutionPlan.group(nodes)
+    assert(stages.map(_.nodes.size) == Vector(1, 1, 2))
+    assert(stages.map(_.index) == Vector(0, 1, 2))
+    assert(stages.tail.forall(_.hasMemoryOperator))
+    assert(stages(1).accessPattern.asInstanceOf[control.Sequential].passes == 3)
+  }
+
+  it should "materialize Flatten and Reshape and keep element-wise tails on each side separate" in {
+    val nodes = planned(Seq(
+      ReLUNode("r", "input", "r"),
+      FlattenNode("flat", "r", "flat", Seq(12), FlattenAttributes(1)),
+      ReLUNode("r2", "flat", "r2"),
+      ReshapeNode("shape", "r2", "shape", Seq(1, 3, 4), Seq(3, 4), 0),
+      ReLUNode("r3", "shape", "r3")))
+    assert(ExecutionPlan.group(nodes).map(_.nodes.size) == Vector.fill(5)(1))
+    intercept[IllegalArgumentException] { StagePlan(0, nodes.take(2)) }
+    assert(ExecutionPlan.group(Vector.empty).isEmpty)
+  }
+
+  it should "reject a stream tail that reads a different tensor or changes shape" in {
+    val entries = planned(Seq(ReLUNode("r", "input", "r"), ReLUNode("s", "r", "s")))
+    intercept[IllegalArgumentException] {
+      StagePlan(0, entries.updated(1, entries(1).copy(node = ReLUNode("s", "other", "s"))))
+    }
+    intercept[IllegalArgumentException] {
+      StagePlan(0, entries.updated(1, entries(1).copy(output = TensorLayout(Seq(12), 8))))
+    }
   }
 
   it should "plan the supplied tiny convolution without constructing hardware" in {

@@ -10,9 +10,10 @@ import config.Verification
 
 /** Scheduler: one shared memory handler and one shared convolution controller. */
 class ModelExecutor(model: QuantizedModel, parallelism: Int,
-                    precision: NumericalPrecision = NumericalPrecision.fromSystemProperties) extends Module {
+                    precision: NumericalPrecision = NumericalPrecision.fromSystemProperties,
+                    chainOperators: Boolean = ExecutionPlan.chainingEnabled) extends Module {
   require(parallelism == 1, "Sequential execution supports one value per cycle")
-  val plan = ExecutionPlan.build(model)
+  val plan = ExecutionPlan.build(model, chainOperators)
   val io = IO(new ModelExecutionIO(1, plan.input.bitWidth, plan.output.bitWidth, plan.stages.size))
   private val load :: launch :: execute :: launchDrain :: drain :: Nil = Enum(5)
   private val state = RegInit(load)
@@ -159,7 +160,7 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int,
   }
   if (stages.nonEmpty) {
     assert(PopCount(VecInit(stages.map(_.io.control.busy))) <= 1.U,
-      "Only one operation may be active")
+      "Only one memory-to-memory stage may be active")
   }
   val outputController = Module(new SequentialTraversal(Sequential(plan.output.shape),
     1, plan.capacity, plan.storageWidth,

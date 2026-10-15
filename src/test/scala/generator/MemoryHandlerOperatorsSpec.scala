@@ -1,7 +1,7 @@
 package model
 import chisel3._
 import chiseltest._
-import generator.ModelExecutor
+import generator.{ExecutionPlan, ModelExecutor}
 import model._
 
 import java.nio.file.Files
@@ -25,7 +25,9 @@ class MemoryHandlerOperatorsSpec extends AnyFlatSpec with ChiselScalatestTester 
         AccumulatorSpec("int32", 32, true, 1.0), "sums", Seq(2), LinearAttributes(1.0, 1.0, 1))
       val requant = RequantizeNode("requant", "sums", q.copy(tensor = "scaled"), RequantizationParams(1.0))
       val softmax = SoftmaxNode("softmax", q.copy(tensor = "scaled"),
-        q.copy(tensor = "output", scale = 1.0 / 127.0), Seq(2), SoftmaxAttributes(0))
+        q.copy(tensor = "probability", scale = 1.0 / 127.0), Seq(2), SoftmaxAttributes(0))
+      val positive = ReLUNode("positive", "probability", "positive")
+      val tail = RequantizeNode("tail", "positive", q.copy(tensor = "output"), RequantizationParams(0.5))
       val parameters = Map(
         "w" -> ParameterData("w", weightFile, Seq(2, 3), 8, true, 1.0, 0, weights),
         "b" -> ParameterData("b", biasFile, Seq(2), 32, true, 1.0, 0, biases))
@@ -36,8 +38,9 @@ class MemoryHandlerOperatorsSpec extends AnyFlatSpec with ChiselScalatestTester 
           Map("input" -> QuantizationParams(1.0, 0, "int8")), parameters)
       // First verify the linear result independently, then its multi-pass consumer.
       for (withSoftmax <- Seq(false, true)) {
-        val model = if (withSoftmax) fixture(Seq(linear, requant, softmax), "output", 8)
+        val model = if (withSoftmax) fixture(Seq(linear, requant, softmax, positive, tail), "output", 8)
                     else fixture(Seq(linear), "sums", 32)
+        if (withSoftmax) assert(ExecutionPlan.build(model).stages.map(_.nodes.size) == Vector(2, 3))
         test(new ModelExecutor(model, 1)).withAnnotations(testutil.SimulationBackend.select(Seq(WriteVcdAnnotation, VerilatorBackendAnnotation))) { dut =>
           dut.clock.setTimeout(0)
           dut.io.in.valid.poke(false.B)
@@ -46,7 +49,7 @@ class MemoryHandlerOperatorsSpec extends AnyFlatSpec with ChiselScalatestTester 
           for (run <- 0 until 2) {
             val input = if (withSoftmax) Seq[BigInt](2 + run, 2 + run, 3 + run)
                         else Seq[BigInt](-3 + run, 7 + run, 4)
-            val expected = if (withSoftmax) Seq[BigInt](64, 64) else input.take(2)
+            val expected = if (withSoftmax) Seq[BigInt](32, 32) else input.take(2)
             sendTensor(dut.clock, dut.io.in, input)
             receiveTensor(dut.clock, dut.io.out, expected, 5000L, "Shared handler operator routing")
             dut.io.in.ready.expect(true.B)

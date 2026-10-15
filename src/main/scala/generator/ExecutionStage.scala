@@ -5,7 +5,7 @@ import config.NumericalPrecision
 import interfaces._
 import model.QuantizedModel
 
-/** One arithmetic operation; shared MemoryHandler supplies inputs and accepts results. */
+/** One memory-to-memory stage, with direct streams between its operators. */
 class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
                      precision: NumericalPrecision) extends Module {
   val io = IO(new Bundle {
@@ -17,7 +17,7 @@ class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
   io.control.busy := active
   io.control.done := active && io.out.fire && io.out.bits.last
   when(io.control.start) {
-    assert(!active, "Cannot start a busy operation")
+    assert(!active, "Cannot start a busy stage")
     active := true.B
   }
   when(io.control.done) { active := false.B }
@@ -28,7 +28,7 @@ class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
     inputPort.bits := io.in.bits
     io.in.ready := inputPort.ready && active
     val input = TraversalTensor(inputPort, plan.input.shape, plan.input.bitWidth, parallelism)
-    if (plan.hasMemoryOperator) {
+    val first = if (plan.hasMemoryOperator) {
       NodeBuilder.buildTraversalNode(model, plan.nodes.head.node, input, parallelism, precision)
     } else {
       val port = Wire(new TensorStreamPort(parallelism, plan.input.bitWidth))
@@ -40,7 +40,14 @@ class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
       NodeBuilder.buildStreamNode(plan.nodes.head.node,
         StreamTensor(port, plan.input.shape, plan.input.bitWidth, parallelism), parallelism, precision)
     }
+    plan.nodes.tail.foldLeft(first) { (stream, entry) =>
+      require(stream.shape == entry.input.shape && stream.bitWidth == entry.input.bitWidth,
+        "Chained stream must match its planned tensor layout")
+      StreamChecks.assertStable(stream.port)
+      NodeBuilder.buildStreamNode(entry.node, stream, parallelism, precision)
+    }
   }
+  require(result.shape == plan.output.shape && result.bitWidth == plan.output.bitWidth)
   io.out.bits := result.port.bits
   io.out.valid := result.port.valid && active
   result.port.ready := io.out.ready && active

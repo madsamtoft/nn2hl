@@ -10,6 +10,7 @@ Run commands from the repository root. Standalone Scala tests usually do not nee
 | --- | --- | --- |
 | One standalone suite | `sbt "testOnly controller.ConvChannelAddressSpec"` | Substitute the fully qualified suite from its package/class declaration |
 | Planner or memory connection | `sbt "testOnly generator.ExecutionPlanSpec generator.DirectMemoryReadSpec"` | Standalone generator regression tests |
+| Chained execution and fallback | `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly model.SequentialExecutionSpec model.MemoryHandlerOperatorsSpec generator.SharedConvSpec generator.StoredConvSpec"` | Standalone stream stalls, quantization, ownership, reset/restart, spaced convolution writes and the original stored path |
 | Tensor memory | `sbt "testOnly memory.TensorMemoryTest"` | Standalone memory regression tests |
 | All operator suites | `make test-operators` | Selects `operators.*` only |
 | Scala compilation | `sbt compile` | Compiles production Scala; does not generate FPGA RTL |
@@ -20,6 +21,8 @@ Run commands from the repository root. Standalone Scala tests usually do not nee
 | Every Scala suite | `sbt test` | Model-dependent suites need matching artifacts, references, and JVM properties |
 
 For shared scheduling/storage changes, include affected `generator`, `controller`, and `memory` suites: `make test-operators` does not cover them. Broaden to model verification when integration behavior changes. Configured models may encounter current graph/operator constraints; see [architecture](architecture.md).
+
+Automatic chaining is enabled by default. For a comparison with one stored stage per operator, use `sbt -Dnn2hl.chainOperators=false -Dmodel=mnist_int8 -Dtests=1 -Dsimulator=verilator "testOnly top.ModelTopTest"`. The property is forwarded to forked tests and generators; `sbt -Dnn2hl.chainOperators=false "runMain top.FPGATop mnist_int8 1"` emits the fallback FPGA implementation. Keep baseline/candidate RTL and reports in separate directories when comparing. The cycle comparison and routed evidence for this change are recorded in [operator chaining](operator-chaining.md).
 
 ## Configuration and prerequisites
 

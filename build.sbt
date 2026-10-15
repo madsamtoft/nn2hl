@@ -11,7 +11,8 @@ Test / javaOptions ++= Seq(
   sys.props.get("referenceSource").map(v => s"-DreferenceSource=$v"),
   sys.props.get("requantizeFractionalBits").map(v => s"-DrequantizeFractionalBits=$v"),
   sys.props.get("softmaxFractionalBits").map(v => s"-DsoftmaxFractionalBits=$v"),
-  sys.props.get("nn2hl.verify").map(v => s"-Dnn2hl.verify=$v")
+  sys.props.get("nn2hl.verify").map(v => s"-Dnn2hl.verify=$v"),
+  sys.props.get("nn2hl.chainOperators").map(v => s"-Dnn2hl.chainOperators=$v")
 ).flatten
 
 Compile / run / fork := true
@@ -20,7 +21,8 @@ Compile / run / javaOptions ++= Seq(
 ) ++ Seq(
   sys.props.get("requantizeFractionalBits").map(v => s"-DrequantizeFractionalBits=$v"),
   sys.props.get("softmaxFractionalBits").map(v => s"-DsoftmaxFractionalBits=$v"),
-  sys.props.get("nn2hl.verify").map(v => s"-Dnn2hl.verify=$v")
+  sys.props.get("nn2hl.verify").map(v => s"-Dnn2hl.verify=$v"),
+  sys.props.get("nn2hl.chainOperators").map(v => s"-Dnn2hl.chainOperators=$v")
 ).flatten
 
 scalacOptions ++= Seq(

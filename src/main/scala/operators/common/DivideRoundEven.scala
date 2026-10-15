@@ -49,12 +49,15 @@ class DivideRoundEven(numeratorWidth: Int, denominatorWidth: Int, quotientWidth:
   }
 
   when(busy) {
-    val shiftedRemainder = Cat(remainderReg(remainderWidth - 2, 0), numeratorReg(bitIndex))
+    // Consume the numerator MSB first. Shift the existing registers instead of
+    // selecting a numerator bit and decoding a quotient write on every cycle.
+    val shiftedRemainder = Cat(remainderReg(remainderWidth - 2, 0), numeratorReg(numeratorWidth - 1))
     val subtract = shiftedRemainder >= denominatorReg
     val nextRemainder = Mux(subtract, shiftedRemainder - denominatorReg, shiftedRemainder)
     val nextQuotient = Wire(UInt(internalQuotientWidth.W))
-    nextQuotient := quotientReg.bitSet(bitIndex, subtract)
+    nextQuotient := (quotientReg << 1) | subtract.asUInt
 
+    numeratorReg := numeratorReg << 1
     remainderReg := nextRemainder
     quotientReg := nextQuotient
 

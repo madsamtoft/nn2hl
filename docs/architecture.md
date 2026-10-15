@@ -14,7 +14,7 @@ Paths below are relative to `src/main/scala/` unless stated otherwise.
 | Parse model data, infer shapes, resolve parameters | `model/ModelLoader.scala`, `ModelInference.scala`, `ModelNode.scala`, `QuantizedModel.scala` |
 | Derive tensor layouts, access patterns, stages, storage capacity | `generator/ExecutionPlan.scala`, `NodeSemantics.scala` |
 | Schedule stages and own shared tensor lifetimes | `generator/ModelExecutor.scala` |
-| Connect one operation to traversal and output streams | `generator/ExecutionStage.scala`, `MemoryConnections.scala`, `HardwareTensor.scala` |
+| Connect a stage's operators to traversal and output streams | `generator/ExecutionStage.scala`, `HardwareTensor.scala` |
 | Instantiate supported operators and validate their attributes | `generator/NodeBuilder.scala` |
 | Computation and fixed-point arithmetic | `operators/`, `operators/common/`, `config/HardwareConfig.scala` |
 | Tensor storage and RAM resources | `memory/`, `src/main/resources/` (repository root) |
@@ -26,7 +26,7 @@ Paths below are relative to `src/main/scala/` unless stated otherwise.
 ## Current execution constraints
 
 - `ExecutionPlan` requires one input/output, batch size 1, and a single live tensor chain. Branches and skip connections require tensor-lifetime allocation beyond the current two-buffer scheme.
-- Each stage contains one operation. `ModelExecutor` shares two activation tensor memories and switches ownership after the operation completes its writes.
+- Each stage contains a memory-backed or sequential operator followed by compatible element-wise operators. `ModelExecutor` shares two activation tensor memories and switches ownership after the stage completes its final write.
 - Model execution currently requires `parallelism == 1`; `config.mk` defaults to that supported value.
 - Convolution stages share a scalar `WindowControl` configured by the executor. Other access patterns are connected through `MemoryConnections`.
 - Default activations/weights are signed INT8; biases/accumulators are INT32. Preserve quantization, rounding, shapes, and stream handshake semantics across hardware and software references.
@@ -37,19 +37,31 @@ Operators implement computation; scheduling, storage ownership, and traversal be
 
 ## Ping-pong execution
 
-`ModelExecutor` elaborates an `ExecutionStage` for every planned operation, but selects and activates only one stage at a time. The active stage reads the complete current tensor from one shared activation memory and writes its complete result to the other:
+`ExecutionPlan` groups operators during elaboration. `ModelExecutor` elaborates an `ExecutionStage` for every group and activates one stage at a time. The active stage traverses the current source tensor and writes only the final operator's complete result to the destination:
 
 ```
-MemA -> Stage 0 -> MemB
-MemB -> Stage 1 -> MemA
-MemA -> Stage 2 -> MemB
+MemA -> Conv -> ReLU -> Requantize -> MemB
+MemB -> MaxPool -> MemA
+MemA -> Flatten -> MemB
 ```
 
-`MemoryHandler` changes the source-memory selection only when it accepts the active stage's final output write. The next stage is launched after that completion, so consecutive stages have a complete-tensor memory boundary; they do not form a direct operator-to-operator streaming pipeline. Operators may still use streaming and pipelined logic internally.
+`MemoryHandler` changes source-memory selection only when it accepts the final chained output write. The next stage launches after that completion. Operators within a stage connect directly through `TensorStreamPort`; existing arithmetic, rounding, saturation, registers and backpressure remain inside their operators. Requantize retains its elastic input and arithmetic registers. A stage resets its operators while inactive and waits for pipeline drain and final write acceptance before completing. Convolution's destination address counter advances on the final stream's accepted writes, so its channel spacing remains aligned through an element-wise tail.
 
 At the shared-memory boundary, a stage's destination-storage configuration is separate from its per-beat traversal-read and output-write transactions. `MemoryHandler` owns ping-pong selection, storage clearing, and RAM response handling; traversal produces requests and execution stages produce output beats.
 
-Every model node is a stage, including shape-only `Flatten` and `Reshape` nodes. They pass values through their local stage logic, but their complete outputs are still stored in the destination activation memory before the next stage starts. After the final stage, the executor drains the current source memory through the model output interface.
+`NodeSemantics.capability` is the central composition contract:
+
+| Capability | Operators | Planning rule |
+| --- | --- | --- |
+| Memory-backed | Conv, Linear, MaxPool, Softmax | Start a new stage; supply the operator's traversal. Softmax needs three source passes. |
+| Element-wise | ReLU, Requantize, Tanh | Append to a preceding non-layout stage, or start a sequential-only stage. Preserve row-major element order, shape, `laneValid` and `last`; bit width may change. |
+| Layout boundary | Flatten, Reshape | Keep a standalone stored stage, with boundaries on both sides. |
+
+Grouping greedily preserves every node and quantization transition in model order; it does not fuse arithmetic or move it across shape changes. Shape nodes read the prior physical channel layout in logical order and write contiguous storage before changing the tensor description. This also handles convolution outputs whose physical channel stride exceeds their logical plane. Eliminating these stored shape stages would require a separate proof and representation of compatible physical layouts.
+
+Only model input and stage outputs contribute to activation storage width. Internal accumulators retain their original widths even when all stored tensors are INT8. Capacity still includes convolution channel spacing. Chaining can therefore reduce storage width, but BRAM savings depend on actual synthesis mapping; it does not change memory banking or parameter storage.
+
+Set the elaboration property `-Dnn2hl.chainOperators=false` to retain one stored stage per operator. `ExecutionPlan.build` and `ModelExecutor` also accept an explicit `chainOperators` argument for tests. Incompatible capabilities always retain a stored boundary under the default planner. No runtime chain selection is generated. After the final stage, the executor drains the current source memory through the model output interface.
 
 ## Supported operators and FPGA interface
 
