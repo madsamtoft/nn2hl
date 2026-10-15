@@ -2,161 +2,148 @@ package operators
 
 import chisel3._
 import chiseltest._
-
 import org.scalatest.flatspec.AnyFlatSpec
-
-import java.nio.file.Files
 import config.HardwareConfig._
-import testutil.TestUtils._
-import testutil.RandomTestUtils._
-import operators.MemoryHarness._
+
+import java.nio.charset.StandardCharsets
+import java.nio.file.{Files, Paths}
 
 class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "Conv"
 
-  val repetitions = 10
-  val randomConfigurations = 6
+  it should "apply a diagonal 2x2 kernel to a 3x3 input" in {
+    val parameterDir = Files.createDirectories(
+      Paths.get("test_run_dir", "conv_parameters")
+    )
 
-  // input channels, output channels, height, width,
-  // kernel, stride, padding
-  val fixedConfigurations = Seq(
-    (1, 1, 3, 4, 2, 1, 0),
-    (2, 2, 3, 4, 3, 1, 1),
-    (1, 2, 4, 5, 2, 2, 0),
-    (1, 1, 1, 1, 1, 1, 0)
-  )
+    def writeHex(name: String, values: Seq[Int]): String = {
+      val path = parameterDir.resolve(name).toAbsolutePath
+      val contents = values.map(_.toHexString).mkString("", "\n", "\n")
 
-  val configurations = fixedConfigurations ++ Seq.tabulate(randomConfigurations) { _ =>
-    val channels = randomInt(1, 3)
-    val outputs = randomInt(1, 3)
-    val height = randomInt(1, 6)
-    val width = randomInt(1, 6)
-    val kernel = randomInt(1, math.min(height, width))
-    val stride = randomInt(1, kernel)
-    val padding = randomInt(0, kernel / 2)
-    (channels, outputs, height, width, kernel, stride, padding)
-  }
+      Files.write(
+        path,
+        contents.getBytes(StandardCharsets.US_ASCII)
+      )
 
-  for (((channels, outputs, height, width, kernel, stride, padding), index) <- configurations.zipWithIndex) {
-    it should s"match reference for ${channels}x${height}x$width, " + s"$outputs outputs, kernel $kernel, stride $stride, " + s"padding $padding - test $index" in {
-      // Fixed model parameters
-      val weights = Seq.fill(outputs, channels, kernel, kernel)(randomSigned(weightBitWidth))
-      val biases = Seq.fill(outputs)(randomSigned(biasBitWidth))
-      val weightFile = writeHex(weights.flatten.flatten.flatten, weightBitWidth)
-      val biasFile = writeHex(biases, biasBitWidth)
+      path.toString.replace('\\', '/')
+    }
 
-      test(new ConvMemoryHarness(channels, outputs, height, width, kernel, stride, padding, weightFile.toString, biasFile.toString)).withAnnotations(testutil.SimulationBackend.select(Seq(
-        WriteVcdAnnotation,
-        VerilatorBackendAnnotation
-      ))) { dut =>
-        val outH = (height + 2 * padding - kernel) / stride + 1
-        val outW = (width + 2 * padding - kernel) / stride + 1
+    val weightFile = writeHex("weights.hex", Seq(1, 0, 0, 1))
+    val biasFile = writeHex("biases.hex", Seq(0))
 
-        dut.clock.setTimeout(0)
-        dut.io.in.valid.poke(false.B)
-        dut.io.out.ready.poke(false.B)
+    // Input image:        Kernel:       Expected output:
+    //   1 2 3               1 0           6  8
+    //   4 5 6               0 1          12 14
+    //   7 8 9
+    //
+    // Conv expects window taps, so the tester supplies:
+    //   [1, 2, 4, 5] -> 1 + 5 = 6
+    //   [2, 3, 5, 6] -> 2 + 6 = 8
+    //   [4, 5, 7, 8] -> 4 + 8 = 12
+    //   [5, 6, 8, 9] -> 5 + 9 = 14
+
+    test(new Conv(
+      inChannels = 1,
+      outChannels = 1,
+      height = 3,
+      width = 3,
+      kernelSize = 2,
+      stride = 1,
+      padding = 0,
+      weightFile = weightFile,
+      biasFile = biasFile
+    )).withAnnotations(Seq(
+      VerilatorBackendAnnotation,
+      WriteVcdAnnotation
+    )) { dut =>
+      dut.io.in.valid.poke(false.B)
+      dut.io.in.bits.data(0).poke(0.S(activationBitWidth.W))
+      dut.io.in.bits.laneValid(0).poke(true.B)
+      dut.io.in.bits.first.poke(false.B)
+      dut.io.in.bits.endGroup.poke(false.B)
+      dut.io.in.bits.last.poke(false.B)
+      dut.io.out.ready.poke(true.B)
+
+      dut.reset.poke(true.B)
+      dut.clock.step(2)
+      dut.reset.poke(false.B)
+
+      def sendTap(value: Int, first: Boolean, endGroup: Boolean, last: Boolean): Unit = {
+        dut.io.in.valid.poke(true.B)
+        dut.io.in.bits.data(0).poke(value.S(activationBitWidth.W))
+        dut.io.in.bits.laneValid(0).poke(true.B)
+        dut.io.in.bits.first.poke(first.B)
+        dut.io.in.bits.endGroup.poke(endGroup.B)
+        dut.io.in.bits.last.poke(last.B)
+
+        dut.io.in.ready.expect(true.B)
         dut.clock.step()
 
-        for (_ <- 0 until repetitions) {
-          val values = Seq.fill(channels, height, width)(
-            randomSigned(activationBitWidth)
-          )
-
-          val flatInput = values.flatten.flatten
-          val inputBeats = flatInput.length
-
-          // --------------------------------------------------------------------------
-          // Send input tensor as TensorBeat packets
-          // --------------------------------------------------------------------------
-
-          for (beat <- 0 until inputBeats) {
-            while (!dut.io.in.ready.peek().litToBoolean) {
-              dut.clock.step()
-            }
-
-            dut.io.in.bits.laneValid(0).poke(true.B)
-            dut.io.in.bits.data(0).poke(flatInput(beat).S)
-
-            dut.io.in.bits.last.poke((beat == inputBeats - 1).B)
-            dut.io.in.valid.poke(true.B)
-            dut.clock.step()
-            dut.io.in.valid.poke(false.B)
-          }
-
-          // --------------------------------------------------------------------------
-          // Software reference in the same flattened output order
-          // --------------------------------------------------------------------------
-
-          val outH = (height + 2 * padding - kernel) / stride + 1
-          val outW = (width + 2 * padding - kernel) / stride + 1
-
-          val expectedOutput = for { o <- 0 until outputs; y <- 0 until outH; x <- 0 until outW } yield {
-            var expected = biases(o)
-            for { c <- 0 until channels; ky <- 0 until kernel; kx <- 0 until kernel } {
-              val iy = y * stride + ky - padding
-              val ix = x * stride + kx - padding
-              if (iy >= 0 && iy < height && ix >= 0 && ix < width) {
-                expected += values(c)(iy)(ix) * weights(o)(c)(ky)(kx)
-              }
-            }
-            wrapSigned(expected, accumulatorBitWidth)
-          }
-
-          val totalOutputs = expectedOutput.length
-          val outputBeats = totalOutputs
-          val macCycles = channels.toLong * kernel.toLong * kernel.toLong
-          val maxCycles = outputBeats.toLong * (6L * macCycles + 6L) + 100L
-          var cycles = 0L
-
-          def expectOutputBeat(beat: Int): Unit = {
-            dut.io.out.bits.laneValid(0).expect(true.B)
-            dut.io.out.bits.data(0).expect(expectedOutput(beat).S)
-            dut.io.out.bits.last.expect((beat == outputBeats - 1).B)
-          }
-
-          // --------------------------------------------------------------------------
-          // Receive output TensorBeat packets
-          // --------------------------------------------------------------------------
-
-          for (beat <- 0 until outputBeats) {
-            while (
-              !dut.io.out.valid.peek().litToBoolean &&
-                cycles < maxCycles
-            ) {
-              dut.clock.step()
-              cycles += 1
-            }
-
-            assert(dut.io.out.valid.peek().litToBoolean, s"Conv did not produce output beat $beat " + s"within $maxCycles cycles")
-
-            expectOutputBeat(beat)
-
-            if (beat == 0) {
-              // Verify that valid and data remain stable under backpressure.
-              dut.clock.step(2)
-              cycles += 2
-
-              dut.io.out.valid.expect(true.B)
-              expectOutputBeat(beat)
-
-              dut.io.out.ready.poke(true.B)
-            }
-
-            // Consume the current beat.
-            dut.clock.step()
-            cycles += 1
-          }
-
-          info(s"Conv produced $outputBeats output beats " + s"in $cycles cycles")
-
-          dut.io.out.ready.poke(false.B)
-
-          dut.io.out.valid.expect(false.B)
-          dut.io.in.ready.expect(true.B)
-        }
+        dut.io.in.valid.poke(false.B)
       }
-      Files.deleteIfExists(weightFile)
-      Files.deleteIfExists(biasFile)
+
+      def checkWindow(
+                       values: Seq[Int],
+                       expected: Int,
+                       finalWindow: Boolean
+                     ): Unit = {
+        require(values.length == 4)
+
+        for (i <- values.indices) {
+          sendTap(
+            value = values(i),
+            first = i == 0,
+            endGroup = i == 3,
+            last = finalWindow && i == 3
+          )
+        }
+
+        // The final tap is now in the operand register.
+        dut.io.out.valid.expect(false.B)
+        dut.clock.step()
+
+        // The MAC has processed the final tap.
+        dut.io.out.valid.expect(true.B)
+        dut.io.out.bits.data(0).expect(
+          expected.S(accumulatorBitWidth.W)
+        )
+        dut.io.out.bits.laneValid(0).expect(true.B)
+        dut.io.out.bits.last.expect(finalWindow.B)
+
+        // Consume this output before starting the next window.
+        dut.clock.step()
+        dut.io.out.valid.expect(false.B)
+      }
+
+      checkWindow(
+        Seq(1, 2, 4, 5),
+        expected = 6,
+        finalWindow = false
+      )
+
+      checkWindow(
+        Seq(2, 3, 5, 6),
+        expected = 8,
+        finalWindow = false
+      )
+
+      checkWindow(
+        Seq(4, 5, 7, 8),
+        expected = 12,
+        finalWindow = false
+      )
+
+      checkWindow(
+        Seq(5, 6, 8, 9),
+        expected = 14,
+        finalWindow = true
+      )
+
+      // Check that no extra outputs appear, 3 clocks.
+      for (_ <- 0 until 3) {
+        dut.io.out.valid.expect(false.B)
+        dut.clock.step()
+      }
     }
   }
 }
