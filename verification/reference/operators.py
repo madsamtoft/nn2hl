@@ -115,7 +115,8 @@ def maxpool_reference(values, node, parameters, config):
 def requantize_node_reference(values, node, parameters, config):
     source = node["source"]
     return requantize_reference(values, source["requantization"]["scale"], source["output"]["zero_point"],
-                                config["requantize_fractional_bits"])
+                                config["requantize_fractional_bits"],
+                                source["input"]["zero_point"] if source["type"] == "Requantize" else 0)
 
 def softmax_reference(values, node, parameters, config):
     source = node["source"]

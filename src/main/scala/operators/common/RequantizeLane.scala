@@ -7,7 +7,8 @@ import interfaces.StreamPort
 import operators.common.QuantizedMath._
 
 class RequantizeLane(inputWidth: Int, outputWidth: Int, scale: Double, outputZeroPoint: Int,
-                     fractionalBits: Int = NumericalPrecision.Default.requantizeFractionalBits) extends Module {
+                     fractionalBits: Int = NumericalPrecision.Default.requantizeFractionalBits,
+                     inputZeroPoint: Int = 0) extends Module {
   require(inputWidth > 0)
   require(outputWidth > 0)
   require(scale > 0.0)
@@ -23,7 +24,8 @@ class RequantizeLane(inputWidth: Int, outputWidth: Int, scale: Double, outputZer
     val out = new StreamPort(SInt(outputWidth.W))
   })
 
-  val product = io.in.bits * multiplier.S(multiplierWidth.W)
+  private val centered = if (inputZeroPoint == 0) io.in.bits else io.in.bits -& inputZeroPoint.S
+  val product = centered * multiplier.S(multiplierWidth.W)
 
   // Retain the integer part and the exact rounding decisions only
   private val extendedProduct = product.pad(math.max(product.getWidth, fractionalBits + 1))

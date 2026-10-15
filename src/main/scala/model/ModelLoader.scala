@@ -114,6 +114,13 @@ object ModelLoader {
       case "Linear" => parseLinearNodes(json, inputShape)
       case "MaxPool" => Seq(parseMaxPoolNode(json, inputShape))
       case "Reshape" => Seq(parseReshapeNode(json, inputShape))
+      case "Requantize" =>
+        val input = parseQuantizedTensor(json \ "input")
+        val output = parseQuantizedTensor(json \ "output")
+        require(input.signed && output.signed && input.bits == 8 && output.bits == 8,
+          "Explicit quantization transitions require signed INT8")
+        Seq(RequantizeNode(string(json, "name"), input.tensor, output,
+          RequantizationParams(double(json \ "requantization", "scale")), input.zeroPoint))
       case "Softmax" => Seq(parseSoftmaxNode(json, inputShape))
       case "Tanh" => Seq(parseTanhNode(json, inputShape))
       case other => throw new IllegalArgumentException(s"Unsupported model node type: '$other'")

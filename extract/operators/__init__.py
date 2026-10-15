@@ -7,6 +7,7 @@ from .layers import extract_layer
 from .pooling import extract_max_pool
 from .shapes import extract_flatten, extract_reshape
 from ..graph import extract_inputs, get_consumer_map, get_producer_map, resolve_hardware_source
+from ..quantization import make_quantization_description, quantization_parameters
 
 IGNORED_OPERATOR_TYPES = {"Identity", "Constant", "QuantizeLinear", "DequantizeLinear"}
 
@@ -29,7 +30,7 @@ def _input_tensors(node):
         values = [node["input"]]
     return [_tensor_name(value) for value in values]
 
-def validate_connections(model, nodes):
+def validate_connections(model, nodes, aliases=None):
     available = {item["name"] for item in extract_inputs(model)}
     for node in nodes:
         for source in _input_tensors(node):
@@ -39,11 +40,11 @@ def validate_connections(model, nodes):
 
     producers = get_producer_map(model)
     for output in model.graph.output:
-        source = resolve_hardware_source(output.name, producers)
+        source = (aliases or {}).get(output.name, resolve_hardware_source(output.name, producers))
         if source not in available:
             raise ValueError(f"Unresolved graph output '{output.name}' from '{source}'")
 
-def extract_hardware_nodes(model, quantization, parameters):
+def extract_hardware_nodes(model, quantization, parameters, output_aliases=None):
     producers = get_producer_map(model)
     consumers = get_consumer_map(model)
     context = ExtractionContext(model, producers, consumers, quantization, parameters)
@@ -55,8 +56,36 @@ def extract_hardware_nodes(model, quantization, parameters):
         and consumers[node.output[0]][0].op_type == "Relu"
     }
 
+    # Hardware tensors carry integer formats, including through shape-only nodes.
+    # Track each Q/DQ in order: collapsing several conversions loses rounding.
+    aliases = {item["name"]: item["name"] for item in extract_inputs(model)}
+    formats = {name: dict(quantization[name]) for name in aliases}
     nodes = []
     for node in model.graph.node:
+        if node.op_type in {"Identity", "DequantizeLinear"}:
+            if node.input[0] in aliases:
+                aliases[node.output[0]] = aliases[node.input[0]]
+            continue
+        if node.op_type == "QuantizeLinear" and node.input[0] in aliases:
+            source = aliases[node.input[0]]
+            target = quantization_parameters(node, model)
+            if formats[source] == target:
+                aliases[node.output[0]] = source
+                continue
+            if formats[source]["type"] != "int8" or target["type"] != "int8":
+                raise ValueError(f"Requantization at '{node.name}' currently requires signed INT8")
+            output = node.output[0]
+            formats[output] = target
+            nodes.append({
+                "index": len(nodes),
+                "name": node.name or output,
+                "type": "Requantize",
+                "input": make_quantization_description(source, formats),
+                "output": make_quantization_description(output, formats),
+                "requantization": {"scale": formats[source]["scale"] / target["scale"]},
+            })
+            aliases[output] = output
+            continue
         if node.op_type in IGNORED_OPERATOR_TYPES:
             continue
         if node.op_type == "Relu" and node.output[0] in fused_relus:
@@ -67,9 +96,28 @@ def extract_hardware_nodes(model, quantization, parameters):
             raise ValueError(f"Unsupported ONNX operator '{node.op_type}' at '{node.name}'")
 
         description = extractor(node, context)
+        input_alias = aliases.get(node.input[0])
+        if "inputs" in description:
+            description["inputs"] = [make_quantization_description(aliases[name], formats)
+                                     for name in node.input]
+        elif input_alias is not None:
+            description["input"] = (make_quantization_description(input_alias, formats)
+                                    if isinstance(description["input"], dict) else input_alias)
+        output = _tensor_name(description["output"])
+        if node.op_type in {"Flatten", "Reshape", "MaxPool", "Relu"}:
+            formats[output] = dict(formats[input_alias])
+            if isinstance(description["output"], dict):
+                description["output"] = make_quantization_description(output, formats)
+        else:
+            formats[output] = {key: description["output"][key] for key in ("scale", "zero_point", "type")}
+        aliases[output] = output
         nodes.append({"index": len(nodes), **description})
 
-    validate_connections(model, nodes)
+    # Publish physical formats rather than the desired format of a later Q node.
+    quantization.update(formats)
+    if output_aliases is not None:
+        output_aliases.update(aliases)
+    validate_connections(model, nodes, aliases)
     return nodes
 
 __all__ = [

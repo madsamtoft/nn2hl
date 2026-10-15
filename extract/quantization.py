@@ -10,6 +10,18 @@ from .graph import (
     scalar_value,
 )
 
+def quantization_parameters(node, model):
+    initializers = get_initializer_map(model)
+    identities = get_identity_map(model)
+    scale = resolve_initializer(node.input[1], initializers, identities)
+    zero = resolve_initializer(node.input[2], initializers, identities)
+    if scale is None or zero is None or scale.size != 1 or zero.size != 1:
+        raise ValueError(f"Quantizer '{node.name}' requires static per-tensor parameters")
+    value = scalar_value(scale)
+    if not np.isfinite(value) or value <= 0:
+        raise ValueError(f"Quantizer '{node.name}' requires a positive finite scale")
+    return {"scale": value, "zero_point": scalar_value(zero), "type": str(zero.dtype)}
+
 def extract_quantization(model):
     initializers = get_initializer_map(model)
     identities = get_identity_map(model)

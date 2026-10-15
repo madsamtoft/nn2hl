@@ -155,7 +155,7 @@ object NodeBuilder {
   private def buildRequantize(node: RequantizeNode, input: StreamTensor,
                               precision: NumericalPrecision): StreamTensor = {
     val requant = Module(new Requantize(input.bitWidth, node.output.bits, node.requantization.scale,
-      node.output.zeroPoint, precision.requantizeFractionalBits))
+      node.output.zeroPoint, precision.requantizeFractionalBits, node.inputZeroPoint))
     connectScalarOperator(input, requant.io.in, requant.io.out, input.shape, node.output.bits)
   }
 

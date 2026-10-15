@@ -29,6 +29,10 @@ def expand_nodes(model_json):
         name = node["name"]
         input_tensor = get_node_tensor(node, "input",)
         output_tensor = get_node_tensor(node, "output",)
+        if node["type"] == "Requantize":
+            nodes.append({"name": name, "type": "Requantize", "input_tensor": input_tensor,
+                          "output_tensor": output_tensor, "source": node})
+            continue
         activation = node.get("activation")
         requantization = node.get("requantization")
         has_post_processing = (activation is not None or requantization is not None)

@@ -15,6 +15,7 @@ from reference.io import (
 )
 
 from reference.onnx_reference import (
+    create_model_session,
     quantize_reference,
     dequantize,
     get_integer_range,
@@ -76,7 +77,7 @@ def generate_model(model_name, tests, seed, config, reference_source="integer"):
     rng = np.random.default_rng(seed)
 
     # Execute the original graph, including its final Q/DQ and shape operations.
-    session = ort.InferenceSession(str(onnx_path), providers=["CPUExecutionProvider"])
+    session = create_model_session(onnx_path)
     if len(session.get_inputs()) != 1 or len(session.get_outputs()) != 1:
         raise ValueError("Reference generation requires one ONNX input and output")
     onnx_input = session.get_inputs()[0]
@@ -84,6 +85,7 @@ def generate_model(model_name, tests, seed, config, reference_source="integer"):
 
     print(f"Model:       {model_name}")
     print(f"ONNX:        {onnx_path}")
+    print(f"ONNX graph optimization: {session.get_session_options().graph_optimization_level.name}")
     print(f"Input:       {onnx_input.name}")
     print(f"Input shape: {input_shape}")
     print(f"Tests:       {tests}; seed: {seed}")
@@ -153,6 +155,7 @@ def generate_model(model_name, tests, seed, config, reference_source="integer"):
         "onnx_output": onnx_output,
         "integer_output_tensor": output_tensor,
         "onnxruntime_version": ort.__version__,
+        "onnxruntime_graph_optimization": session.get_session_options().graph_optimization_level.name,
         "numpy_version": np.__version__,
         "integer_vs_onnx": comparisons,
         "onnx_sha256": sha256(onnx_path),

@@ -52,7 +52,8 @@ def extract_model(onnx_path, output_dir):
 
     parameters = export_parameters(model, output_dir)
     export_biases(model, initializers, quantization, output_dir, parameters)
-    hardware_nodes = extract_hardware_nodes(model, quantization, parameters)
+    output_aliases = {}
+    hardware_nodes = extract_hardware_nodes(model, quantization, parameters, output_aliases)
     export_operators(hardware_nodes, output_dir)
 
     description = {
@@ -68,7 +69,7 @@ def extract_model(onnx_path, output_dir):
 
     producers = get_producer_map(model)
     for output in description["outputs"]:
-        output["tensor"] = resolve_hardware_source(output["name"], producers)
+        output["tensor"] = output_aliases.get(output["name"], resolve_hardware_source(output["name"], producers))
 
     json_path = output_dir / "model.json"
     with json_path.open("w") as file:

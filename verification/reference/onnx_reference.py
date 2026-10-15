@@ -4,6 +4,13 @@ import onnxruntime as ort
 
 from .io import write_hex
 
+def create_model_session(source_path):
+    # Preserve original operator semantics: QDQ fusion can substitute approximate
+    # kernels (e.g. QLinearSoftmax floors the reciprocal output scale).
+    options = ort.SessionOptions()
+    options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_DISABLE_ALL
+    return ort.InferenceSession(str(source_path), sess_options=options, providers=["CPUExecutionProvider"])
+
 def get_integer_range(data_type):
     if data_type == "int8": return -128, 127, np.int8
     if data_type == "uint8": return 0, 255, np.uint8
@@ -147,7 +154,7 @@ def divide_round_even_signed(numerator, denominator):
     return -quotient if negative else quotient
 
 
-def requantize_reference(values, scale, zero_point, fractional_bits):
+def requantize_reference(values, scale, zero_point, fractional_bits, input_zero_point=0):
     # Reproduces the hardware fixed-point calculation
     fixed_one = 1 << fractional_bits
 
@@ -159,7 +166,7 @@ def requantize_reference(values, scale, zero_point, fractional_bits):
     output = np.empty(values.shape, dtype=np.int8)
 
     for index in np.ndindex(values.shape):
-        product = int(values[index]) * fixed_scale
+        product = (int(values[index]) - input_zero_point) * fixed_scale
         rounded = divide_round_even_signed(product, fixed_one)
         shifted = rounded + zero_point
         output[index] = np.clip(shifted, output_minimum, output_maximum)

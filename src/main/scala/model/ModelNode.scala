@@ -51,7 +51,7 @@ case class ReLUNode(name: String, input: String, output: String) extends ModelNo
 }
 
 case class RequantizeNode(name: String, input: String, output: QuantizedTensorSpec,
-                          requantization: RequantizationParams) extends ModelNode {
+                          requantization: RequantizationParams, inputZeroPoint: Int = 0) extends ModelNode {
   override val nodeType: String = "Requantize"
   override def inputTensor: String = input
   override def outputTensor: String = output.tensor

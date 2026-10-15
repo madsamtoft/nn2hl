@@ -11,7 +11,9 @@ def extract_reshape(node, context):
 
     input_name, quantization_source = resolve_quantized_source(node.input[0], context.producers)
     output_name = node.output[0]
-    if quantization_source in context.quantization:
+    if output_name in context.quantization:
+        pass
+    elif quantization_source in context.quantization:
         context.quantization[output_name] = dict(context.quantization[quantization_source])
     elif input_name in context.quantization:
         context.quantization[output_name] = dict(context.quantization[input_name])

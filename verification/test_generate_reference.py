@@ -160,6 +160,7 @@ class ReferenceSourceTest(unittest.TestCase):
             self.assertEqual(manifest["tests"], 2)
             self.assertEqual(manifest["precision"], self.config)
             self.assertEqual(manifest["onnx_output"], "output")
+            self.assertEqual(manifest["onnxruntime_graph_optimization"], "ORT_DISABLE_ALL")
             self.assertEqual(manifest["onnx_sha256"], hashlib.sha256(self.onnx_path.read_bytes()).hexdigest())
             self.assertGreater(manifest["integer_vs_onnx"][0]["different_elements"], 0)
 
