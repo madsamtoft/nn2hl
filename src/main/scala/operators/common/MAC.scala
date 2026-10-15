@@ -1,7 +1,9 @@
 package operators.common
 
 import chisel3._
+import chisel3.experimental.{ChiselAnnotation, annotate}
 import config.HardwareConfig._
+import firrtl.AttributeAnnotation
 
 class MAC(dataWidth: Int = activationBitWidth, accWidth: Int = accumulatorBitWidth) extends Module {
   require(dataWidth > 0)
@@ -17,6 +19,12 @@ class MAC(dataWidth: Int = activationBitWidth, accWidth: Int = accumulatorBitWid
 
   val product = io.xInput * io.yInput
   val accumulator = RegInit(0.S(accWidth.W))
+
+  // Prefer DSP arithmetic without changing the product/accumulator boundaries.
+  Seq(product, accumulator).foreach { signal =>
+    annotate(new ChiselAnnotation { override def toFirrtl: AttributeAnnotation =
+      AttributeAnnotation(signal.toTarget, "use_dsp = \"yes\"") })
+  }
 
   when(io.enable) {
     when(io.first) {

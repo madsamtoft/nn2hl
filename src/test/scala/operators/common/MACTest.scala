@@ -11,6 +11,48 @@ class MACTest extends AnyFlatSpec with ChiselScalatestTester {
   private val dataWidth = activationBitWidth
   private val accWidth = accumulatorBitWidth
 
+  for ((operandBits, sumBits) <- Seq((8, 16), (8, 32), (16, 32))) {
+    it should s"preserve signed extremes, wrapping, enable and reset for $operandBits/$sumBits" in {
+      test(new MAC(operandBits, sumBits)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        val minimum = -(BigInt(1) << (operandBits - 1))
+        val maximum = -minimum - 1
+        val modulus = BigInt(1) << sumBits
+        def signed(value: BigInt): BigInt = {
+          val bits = value & (modulus - 1)
+          if (bits.testBit(sumBits - 1)) bits - modulus else bits
+        }
+        var expected = BigInt(0)
+        def beat(x: BigInt, y: BigInt, first: Boolean, enable: Boolean): Unit = {
+          dut.io.xInput.poke(x.S)
+          dut.io.yInput.poke(y.S)
+          dut.io.first.poke(first.B)
+          dut.io.enable.poke(enable.B)
+          dut.clock.step()
+          if (enable) expected = signed((if (first) BigInt(0) else expected) + x * y)
+          dut.io.result.expect(expected.S)
+        }
+        beat(minimum, minimum, first = true, enable = true)
+        for (_ <- 0 until 4) beat(minimum, minimum, first = false, enable = true)
+        beat(maximum, minimum, first = true, enable = false)
+        beat(minimum, maximum, first = false, enable = true)
+        beat(maximum, maximum, first = false, enable = true)
+        beat(maximum, minimum, first = true, enable = true)
+        beat(minimum, minimum, first = false, enable = false)
+        // Synchronous reset must override an enabled product and clear history.
+        dut.reset.poke(true.B)
+        dut.io.xInput.poke(maximum.S)
+        dut.io.yInput.poke(maximum.S)
+        dut.io.enable.poke(true.B)
+        dut.clock.step()
+        expected = 0
+        dut.io.result.expect(0.S)
+        dut.reset.poke(false.B)
+        beat(minimum, maximum, first = false, enable = true)
+        beat(0, minimum, first = true, enable = true)
+      }
+    }
+  }
+
   it should "compute MAC operation correctly" in {
     test(new MAC(dataWidth, accWidth)).withAnnotations(testutil.SimulationBackend.select(Seq(
       WriteVcdAnnotation,
