@@ -137,16 +137,22 @@ utilization, route status, CDC and DRC reports are retained with the evidence.
 
 ## Remaining acceptance and banked-memory dependencies
 
-The requested MNIST artifacts and vectors are absent (`artifacts/mnist_int8` and
-`verification/vectors/mnist_int8`), as are its saved routed reports/checkpoints.
-The requested node/model commands stop at the missing model JSON. Older temporary
-MNIST metadata was not substituted. Therefore the 4,701,797-cycle,
-1,576-LUT/1,249-FF, 131-BRAM/19-DSP, +0.560-ns MNIST baseline is not yet revalidated
-and full MNIST acceptance remains pending the original artifacts.
+At scalar-milestone validation, the requested MNIST artifacts and vectors were
+absent (`artifacts/mnist_int8` and `verification/vectors/mnist_int8`), as were its
+saved routed reports/checkpoints. The node/model commands stopped at the missing
+model JSON. Older temporary MNIST metadata was not substituted. Therefore the
+4,701,797-cycle, 1,576-LUT/1,249-FF, 131-BRAM/19-DSP, +0.560-ns MNIST baseline
+was not revalidated. Full historical acceptance still requires the original
+artifacts. The subsequent
+[banked-memory milestone](banked-activation-memory.md) verified reproducibility
+of newly available MNIST artifacts and regenerated their matching references.
+Their identities differ from the historical baseline; they do not restore its
+exact model or establish a comparable resource/timing result.
 
-The next milestone still needs exactly 2P partitioned activation banks,
-independent lane dispatch, tagged activation/parameter response queues,
-parameter partitioning/broadcast, output-address queues, committed-write
-accounting and the global lane-drain barrier. The current executor and its final
+The banked-memory milestone supplies the standalone 2P-bank activation fabric,
+tagged activation responses and commit accounting. Integration still needs
+independent lane dispatch, parameter response queues, parameter
+partitioning/broadcast, output-address queues, and connection of physical commit
+accounting to the global lane-drain barrier. The current executor and its final
 write completion remain unchanged. Softmax remains scalar; independent instances
 may own complete normalization groups only.

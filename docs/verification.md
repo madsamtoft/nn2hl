@@ -22,7 +22,7 @@ ChiselTest elaborates hardware for functional simulation with Treadle or native 
 
 Run from the repository root. Reference generation needs `artifacts/<QUANT_MODEL>.onnx`, `artifacts/<QUANT_MODEL>/model.json`, and all referenced parameter files, plus Python dependencies. Scala model tests need extracted data and matching vectors; they do not need to execute ONNX Runtime themselves. Custom training directories are not automatically used by these fixed paths.
 
-Current model and node tests require `PARALLELISM=1` and batch size 1; complete execution also requires a single tensor chain. The Make default is the supported value of 1. See [architecture](architecture.md) for operator/attribute restrictions. `small_resnet` is available for training but excluded from the Make test workflow because its Add/branches are unsupported by the integer reference handlers and Scala executor. Passing extraction does not imply passing reference generation or hardware elaboration.
+Node tests require `PARALLELISM=1`. Complete-model tests support P=1/2/4, batch size 1 and a single tensor chain; P=2/4 replicate scalar sequential/MaxPool stages and report scalar Conv/Linear/Softmax fallbacks. The Make default remains 1. See [architecture](architecture.md) and [parallel scalar execution](parallel-scalar-execution.md) for restrictions and measured results. `small_resnet` remains excluded because Add/branches are unsupported. Passing extraction does not imply passing reference generation or hardware elaboration.
 
 ## Reference generation
 
@@ -172,7 +172,7 @@ There is a separate tie-breaking difference: Python uses NumPy `rint` (ties to e
 
 Preserve the failing input/output pair, manifest, extracted parameters, model name, count, precision, simulator, and source revision before regenerating anything. Regeneration within one source can replace the failure; use `REFERENCE_SEED` to reproduce seeded inputs. The [reference-mismatch skill](../.agents/skills/debug-reference-mismatch/SKILL.md) provides the focused debugging workflow.
 
-1. Check prerequisites: matching model stem, JSON/parameter paths, positive counts, current vectors, batch size 1, and `PARALLELISM=1`. Missing files or simulator compile errors are not numerical mismatches.
+1. Check prerequisites: matching model stem, JSON/parameter paths, positive counts, current vectors, batch size 1, and supported power-of-two parallelism (node tests still require P=1). Missing files or simulator compile errors are not numerical mismatches.
 2. Run `test-nodes` against the preserved vectors to find the earliest failing expanded node. If nodes pass but the full model fails, inspect shared scheduling/storage and tensor ownership. A targeted ScalaTest `-z` name filter can narrow an individual node case after finding its test name.
 3. Check lengths and layout against JSON/model inference: batch removal, channel/row/column ordering, flattening, pooling dimensions, and reshape targets. Python Reshape directly uses the extracted target; Scala performs ONNX shape resolution, so zero/inferred dimensions warrant inspection.
 4. Decode values using metadata width and signedness. Check INT32 overflow/wrapping, accumulator outputs before requantization, scale/zero points, constants, rounding ties, and saturation. Wider HEX formatting does not change the intended semantic width.

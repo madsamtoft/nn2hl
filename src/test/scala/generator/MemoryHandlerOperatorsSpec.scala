@@ -37,11 +37,11 @@ class MemoryHandlerOperatorsSpec extends AnyFlatSpec with ChiselScalatestTester 
           Seq(ModelPort("output", Seq(1, 2), s"int$bits", Some(output))), nodes,
           Map("input" -> QuantizationParams(1.0, 0, "int8")), parameters)
       // First verify the linear result independently, then its multi-pass consumer.
-      for (withSoftmax <- Seq(false, true)) {
+      for (withSoftmax <- Seq(false, true); p <- Seq(1, 2, 4)) {
         val model = if (withSoftmax) fixture(Seq(linear, requant, softmax, positive, tail), "output", 8)
                     else fixture(Seq(linear), "sums", 32)
         if (withSoftmax) assert(ExecutionPlan.build(model).stages.map(_.nodes.size) == Vector(2, 3))
-        test(new ModelExecutor(model, 1)).withAnnotations(testutil.SimulationBackend.select(Seq(WriteVcdAnnotation, VerilatorBackendAnnotation))) { dut =>
+        test(new ModelExecutor(model, p)).withAnnotations(testutil.SimulationBackend.select(Seq(WriteVcdAnnotation, VerilatorBackendAnnotation))) { dut =>
           dut.clock.setTimeout(0)
           dut.io.in.valid.poke(false.B)
           dut.io.out.ready.poke(false.B)
@@ -52,8 +52,8 @@ class MemoryHandlerOperatorsSpec extends AnyFlatSpec with ChiselScalatestTester 
             val expected = if (withSoftmax) Seq[BigInt](32, 32) else input.take(2)
             sendTensor(dut.clock, dut.io.in, input)
             receiveTensor(dut.clock, dut.io.out, expected, 5000L, "Shared handler operator routing")
-            dut.io.in.ready.expect(true.B)
-            dut.clock.step()
+            if (p == 1) dut.io.in.ready.expect(true.B)
+            dut.clock.step(3)
           }
         }
       }

@@ -1,6 +1,6 @@
 package generator
 
-/** Elaboration/reference descriptions only: no lane controller or P>1 hardware.
+/** Elaboration/reference descriptions, separate from scalar arithmetic.
   * A lane owns complete output reductions, never a fraction of a Conv/Linear sum.
   */
 case class LaneWork(firstOutput: Int, outputStride: Int, outputs: Int) {
@@ -27,7 +27,7 @@ case class LaneOutstanding(activations: Int = 0, parameters: Int = 0) {
 
 /** Enqueue transfers ownership to the write path; commit acknowledges the RAM
   * write. Empty assignments drain without injecting dummy scalar operands.
-  * These snapshots describe the future barrier, not the current executor state.
+  * These reference snapshots describe the banked executor's drain/commit barrier.
   */
 case class LaneCompletion(expectedOutputs: Int, enqueued: Int, committed: Int,
                           chainDrained: Boolean, outstanding: LaneOutstanding = LaneOutstanding()) {

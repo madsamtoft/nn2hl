@@ -13,8 +13,8 @@ Paths below are relative to `src/main/scala/` unless stated otherwise.
 | Train, quantize, export, extract | `training/{train,quantization,export}.py`, `extract/` (repository root; `training/extract.py` is a compatibility entry point) |
 | Parse model data, infer shapes, resolve parameters | `model/ModelLoader.scala`, `ModelInference.scala`, `ModelNode.scala`, `QuantizedModel.scala` |
 | Derive tensor layouts, access patterns, stages, storage capacity | `generator/ExecutionPlan.scala`, `NodeSemantics.scala` |
-| Schedule stages and own shared tensor lifetimes | `generator/ModelExecutor.scala` |
-| Connect a stage's operators to traversal and output streams | `generator/ExecutionStage.scala`, `HardwareTensor.scala` |
+| Schedule stages and own shared tensor lifetimes | `generator/ModelExecutor.scala`, `BankedModelExecutor.scala` |
+| Connect scalar chains, traversal and output addresses | `generator/ExecutionStage.scala`, `BankedExecutionStage.scala`, `BankedReadDispatcher.scala`, `HardwareTensor.scala` |
 | Instantiate supported operators and validate their attributes | `generator/NodeBuilder.scala` |
 | Computation and fixed-point arithmetic | `operators/`, `operators/common/`, `config/HardwareConfig.scala` |
 | Tensor storage and RAM resources | `memory/`, `src/main/resources/` (repository root) |
@@ -27,8 +27,9 @@ Paths below are relative to `src/main/scala/` unless stated otherwise.
 
 - `ExecutionPlan` requires one input/output, batch size 1, and a single live tensor chain. Branches and skip connections require tensor-lifetime allocation beyond the current two-buffer scheme.
 - Each stage contains a memory-backed or sequential operator followed by compatible element-wise operators. `ModelExecutor` shares two activation tensor memories and switches ownership after the stage completes its final write.
-- Model execution currently requires `parallelism == 1`; `config.mk` defaults to that supported value.
-- Convolution stages share a scalar `WindowControl` configured by the executor. Other access patterns are connected through `MemoryConnections`.
+- Parallelism must be a positive power of two. P=1 retains the original scheduler and cycles; P=2/4 run independent scalar sequential/MaxPool chains with shared partitioned banks. `config.mk` still defaults to P=1. Higher powers elaborate but have not received the same model/protocol coverage.
+- Conv, Linear and Softmax heads retain one complete scalar chain per stage in banked configurations, reported explicitly during elaboration. Their parameter ROMs are not replicated per lane. Softmax must retain complete normalization groups.
+- P=1 convolution stages share a scalar `WindowControl`. Banked scalar fallbacks use their original traversal with reserved activation responses. Parallel windows use `LaneTraversal`.
 - Default activations/weights are signed INT8; biases/accumulators are INT32. Preserve quantization, rounding, shapes, and stream handshake semantics across hardware and software references.
 
 Operators implement computation; scheduling, storage ownership, and traversal belong to their existing modules. When adding an operator, inspect extraction, model parsing, `NodeSemantics`, `NodeBuilder`, and software references for the required integration points. Use existing operator and generator tests as patterns.
@@ -51,9 +52,23 @@ transactions to drain and every expected output to commit. They do not instantia
 controllers or alter today's P=1 stage scheduling. See
 [scalar parameter delivery](scalar-parameter-delivery.md) for verification evidence.
 
+`memory.BankedActivationMemory` provides a separate foundation with P partitioned
+banks per activation buffer, reserved and ordered read responses, conflict
+arbitration, addressed writes and physical commit accounting. P must be a power
+of two; the logical capacity remains unchanged. The P>1 executor uses this fabric;
+its variable-latency protocol is separate from `TensorReadPort`. See
+[banked activation memory](banked-activation-memory.md) for ownership, reset,
+compatibility and verification contracts, and
+[parallel scalar execution](parallel-scalar-execution.md) for lane integration,
+fallbacks, measured cycles and routed benchmark results.
+
 `Requantize` is a self-contained scalar operator with an elastic input buffer and an arithmetic register stage. It owns requantization arithmetic and aligned tensor metadata directly; any future parallel replication belongs above the scalar operator.
 
 ## Ping-pong execution
+
+The following describes the retained P=1 path. Banked execution applies the same
+stage plan and whole-buffer ownership, with the separate physical commit barrier
+and lane-local final flags described in [parallel scalar execution](parallel-scalar-execution.md).
 
 `ExecutionPlan` groups operators during elaboration. `ModelExecutor` elaborates an `ExecutionStage` for every group and activates one stage at a time. The active stage traverses the current source tensor and writes only the final operator's complete result to the destination:
 

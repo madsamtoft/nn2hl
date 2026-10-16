@@ -1,0 +1,302 @@
+package model
+
+import chisel3._
+import chiseltest._
+import config.{NumericalPrecision, Verification}
+import generator._
+import interfaces._
+import org.scalatest.flatspec.AnyFlatSpec
+import testutil.TestUtils.{clampSigned, divideRoundEven}
+import testutil.TestUtils.{sendTensor, receiveTensor}
+import java.nio.file.Paths
+import chisel3.stage.ChiselStage
+import scala.collection.mutable
+
+class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
+  behavior of "banked independent scalar execution"
+  private val q = QuantizedTensorSpec("input", "int8", 8, true, 1.0, 0)
+  private def fixture(pool: Boolean, tiny: Boolean = false): QuantizedModel = {
+    val shape = if (pool) Seq(3, 5, 7) else Seq(if (tiny) 1 else 257)
+    val poolShape = Seq(3, 3, 7)
+    val first: ModelNode = if (pool) MaxPoolNode("pool", q, q.copy(tensor = "first"), poolShape,
+      MaxPoolAttributes(Seq(3, 2), Seq(1, 1, 1, 0), Seq(2, 1))) else ReLUNode("relu", "input", "first")
+    val elements = if (pool) poolShape.product else shape.product
+    val nodes = Seq(first,
+      RequantizeNode("round", "first", q.copy(tensor = "rounded", zeroPoint = -3), RequantizationParams(0.5)),
+      FlattenNode("view", "rounded", "flat", Seq(elements), FlattenAttributes(1)),
+      TanhNode("tanh", q.copy(tensor = "flat", scale = 0.25, zeroPoint = -3),
+        q.copy(tensor = "tanh", scale = 1.0 / 64, zeroPoint = 5), Seq(elements)),
+      RequantizeNode("tail", "tanh", q.copy(tensor = "output", zeroPoint = -2), RequantizationParams(0.5), 5))
+    new QuantizedModel("parallel_fixture", "test", ParameterFormat("twos_complement", 1),
+      Seq(ModelPort("input", 1 +: shape, "int8", None)),
+      Seq(ModelPort("output", Seq(1, elements), "int8", Some("output"))), nodes,
+      Map("input" -> QuantizationParams(1.0, 0, "int8")), Map.empty)
+  }
+  private def expected(values: Seq[BigInt], pool: Boolean): Seq[BigInt] = {
+    val first = if (pool) for (c <- 0 until values.size / 35; y <- 0 until 3; x <- 0 until 7) yield {
+      (for (ky <- 0 until 3; kx <- 0 until 2) yield {
+        val iy = y * 2 + ky - 1; val ix = x + kx - 1
+        if (iy < 0 || iy >= 5 || ix < 0 || ix >= 7) BigInt(-128) else values(c * 35 + iy * 7 + ix)
+      }).max
+    } else values.map(_ max BigInt(0))
+    first.map { v =>
+      val rounded = clampSigned(divideRoundEven(v, 2) - 3, 8)
+      val tanh = clampSigned(BigInt(math.round(math.tanh((rounded.toDouble + 3) * 0.25) * 64)) + 5, 8)
+      clampSigned(divideRoundEven(tanh - 5, 2) - 2, 8)
+    }
+  }
+
+  private def exercise(clock: Clock, io: ModelExecutionIO, model: QuantizedModel, p: Int,
+                       metrics: Option[ParallelExecutionMetrics], pool: Boolean, stalls: Boolean): Unit = {
+    val plan = ExecutionPlan.build(model)
+    clock.setTimeout(0)
+    io.in.valid.poke(false.B); io.out.ready.poke(false.B); clock.step()
+    for (run <- 0 until 2) {
+      val input = Vector.tabulate(plan.input.elements)(i => BigInt((i * 29 + run * 7) % 256 - 128))
+      val golden = expected(input, pool)
+      var cycles = 0; var sent = 0; var received = 0
+      var started = Vector.empty[Int]; var finished = Vector.empty[Int]
+      var heldInput = false
+      var previousOutput = Option.empty[(Vector[BigInt], Vector[Boolean], Boolean)]
+      val laneInputs = Array.fill[Long](p)(0); val laneOutputs = Array.fill[Long](p)(0)
+      var conflicts = 0L; var readStalls = 0L; var writeStalls = 0L; var reads = 0L; var writes = 0L
+      var stageStart = 0; var stageCycles = Vector.empty[Int]
+      while (received < golden.size && cycles < 50000) {
+        val valid = sent < input.size && (heldInput || !stalls || cycles % 7 != 3)
+        io.in.valid.poke(valid.B)
+        io.in.bits.last.poke((sent + p >= input.size).B)
+        for (l <- 0 until p) {
+          io.in.bits.data(l).poke(input.lift(sent + l).getOrElse(BigInt(0)).S)
+          io.in.bits.laneValid(l).poke((sent + l < input.size).B)
+        }
+        io.out.ready.poke((!stalls || cycles % 13 >= 5).B)
+        if (io.status.stageStarted.peek().litToBoolean) {
+          val s = io.status.stage.peek().litValue.toInt
+          assert(s == started.size && finished.size == started.size)
+          started :+= s; stageStart = cycles
+        }
+        if (io.status.stageFinished.peek().litToBoolean) {
+          val s = io.status.stage.peek().litValue.toInt
+          assert(s == finished.size)
+          finished :+= s; stageCycles :+= cycles - stageStart
+          metrics.foreach { m =>
+            m.drained.expect(true.B)
+            m.enqueued.expect(plan.stages(s).output.elements.U)
+            m.committed.expect(plan.stages(s).output.elements.U)
+          }
+        }
+        metrics.foreach { m =>
+          for (l <- 0 until p) {
+            if (m.laneInput(l).peek().litToBoolean) laneInputs(l) += 1
+            if (m.laneOutput(l).peek().litToBoolean) laneOutputs(l) += 1
+          }
+          if (m.readConflict.peek().litToBoolean) conflicts += 1
+          if (m.readStall.peek().litToBoolean) readStalls += 1
+          if (m.writeStall.peek().litToBoolean) writeStalls += 1
+          reads += m.physicalReads.peek().litValue.toLong; writes += m.physicalWrites.peek().litValue.toLong
+        }
+        heldInput = valid && !io.in.ready.peek().litToBoolean
+        if (valid && io.in.ready.peek().litToBoolean) sent += p
+        val outValid = io.out.valid.peek().litToBoolean
+        val data = io.out.bits.data.map(_.peek().litValue).toVector
+        val mask = io.out.bits.laneValid.map(_.peek().litToBoolean).toVector
+        val last = io.out.bits.last.peek().litToBoolean
+        previousOutput.foreach { previous =>
+          assert(outValid && previous == ((data, mask, last)), "Held tensor response changed")
+        }
+        previousOutput = if (outValid && !io.out.ready.peek().litToBoolean) Some((data, mask, last)) else None
+        if (outValid) {
+          assert(finished.size == plan.stages.size, "Output before stage commit barrier")
+          assert(mask == Vector.tabulate(p)(l => received + l < golden.size))
+          for (l <- 0 until p if mask(l)) assert(data(l) == golden(received + l), s"P=$p output ${received+l}: ${data(l)} != ${golden(received+l)}")
+          assert(last == (received + p >= golden.size))
+          if (io.out.ready.peek().litToBoolean) received += mask.count(identity)
+        }
+        clock.step(); cycles += 1
+      }
+      assert(received == golden.size && sent >= input.size, s"P=$p timed out after $cycles clocks")
+      io.in.valid.poke(false.B); io.out.ready.poke(false.B)
+      io.status.done.expect(true.B)
+      assert(started == plan.stages.indices.toVector && finished == started)
+      if (p > 1) {
+        assert(laneOutputs.sum == plan.stages.map(_.output.elements).sum)
+        assert(writes == plan.input.elements + plan.stages.map(_.output.elements).sum)
+      }
+      info(s"BENCH pool=$pool P=$p run=$run stalls=$stalls cycles=$cycles stage_cycles=$stageCycles inputs=${laneInputs.toVector} outputs=${laneOutputs.toVector} conflicts=$conflicts read_stalls=$readStalls write_stalls=$writeStalls physical_reads=$reads physical_writes=$writes")
+      clock.step(3)
+    }
+  }
+
+  for (p <- Seq(1, 2, 4); pool <- Seq(false, true); stalls <- Seq(false, true)) {
+    it should s"preserve scalar chains and assigned windows with stalls=$stalls and repeated models at P=$p pool=$pool" in {
+      val model = fixture(pool)
+      if (p == 1) test(new ModelExecutor(model, p)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        exercise(dut.clock, dut.io, model, p, None, pool, stalls)
+      } else test(Verification.withEnabled(true) {
+        new BankedModelExecutor(model, p, NumericalPrecision.fromSystemProperties)
+      }).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        exercise(dut.clock, dut.io, model, p, dut.metrics, pool, stalls)
+      }
+    }
+  }
+  it should "avoid injecting operands into empty lane assignments" in {
+    val model = fixture(pool = false, tiny = true)
+    test(Verification.withEnabled(true) { new BankedModelExecutor(model, 4, NumericalPrecision.fromSystemProperties) })
+      .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        exercise(dut.clock, dut.io, model, 4, dut.metrics, pool = false, stalls = true)
+      }
+  }
+
+  for (p <- Seq(1, 2, 4)) {
+    it should s"hold addressed results while the banked write interface is saturated at P=$p" in {
+      val model = fixture(pool = false)
+      val plan = ExecutionPlan.build(model)
+      test(Verification.withEnabled(true) {
+        new BankedExecutionStage(model, plan.stages.head, p, plan.capacity, plan.storageWidth, NumericalPrecision.fromSystemProperties)
+      }).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        val input = Vector.tabulate(257)(i => BigInt(i * 29 % 256 - 128))
+        val golden = expected(input, pool = false)
+        case class Reply(data: Vector[BigInt], mask: Vector[Boolean], due: Int)
+        val replies = mutable.Queue.empty[Reply]
+        val destinations = mutable.Set.empty[Int]
+        var cycles = 0; var stalledWrites = 0
+        var held = Option.empty[(Vector[BigInt], Vector[BigInt], Vector[Boolean], Boolean)]
+        dut.io.start.poke(true.B); dut.io.read.ready.poke(false.B)
+        dut.io.response.valid.poke(false.B); dut.io.write.ready.poke(false.B)
+        dut.clock.step(); dut.io.start.poke(false.B)
+        while ((!dut.io.drained.peek().litToBoolean || destinations.size < golden.size) && cycles < 10000) {
+          dut.io.read.ready.poke((replies.size < 4 && cycles % 7 != 1).B)
+          val returning = replies.headOption.filter(_.due <= cycles)
+          dut.io.response.valid.poke(returning.nonEmpty.B); dut.io.response.bits.tag.poke(0.U)
+          for (l <- 0 until p) {
+            dut.io.response.bits.data(l).poke(returning.map(_.data(l)).getOrElse(BigInt(0)).S)
+            dut.io.response.bits.laneValid(l).poke(returning.exists(_.mask(l)).B)
+          }
+          val responseFire = returning.nonEmpty && dut.io.response.ready.peek().litToBoolean
+          dut.io.write.ready.poke((cycles >= 90 && cycles % 11 >= 7).B)
+          if (dut.io.read.valid.peek().litToBoolean && dut.io.read.ready.peek().litToBoolean) {
+            val mask = dut.io.read.bits.laneValid.map(_.peek().litToBoolean).toVector
+            val data = Vector.tabulate(p)(l => if (mask(l)) input(dut.io.read.bits.address(l).peek().litValue.toInt) else BigInt(0))
+            replies.enqueue(Reply(data, mask, cycles + 2 + cycles % 3))
+          }
+          if (responseFire) replies.dequeue()
+          val write = dut.io.write
+          if (write.valid.peek().litToBoolean) {
+            val address = write.bits.address.map(_.peek().litValue).toVector
+            val data = write.bits.data.map(_.peek().litValue).toVector
+            val mask = write.bits.enable.map(_.peek().litToBoolean).toVector
+            val last = write.bits.last.peek().litToBoolean
+            held.foreach(previous => assert(previous == ((address, data, mask, last))))
+            if (write.ready.peek().litToBoolean) {
+              assert(last == (destinations.size + mask.count(identity) == golden.size))
+              for (l <- 0 until p if mask(l)) {
+                val a = address(l).toInt
+                assert(!destinations(a) && a < golden.size, "Duplicate or invalid output destination")
+                assert(data(l) == golden(a), s"Address $a received ${data(l)}, expected ${golden(a)}")
+                destinations += a
+              }
+              held = None
+            } else { stalledWrites += 1; held = Some((address, data, mask, last)) }
+          } else assert(held.isEmpty, "A stalled output packet was withdrawn")
+          dut.clock.step(); cycles += 1
+        }
+        assert(destinations.toSet == golden.indices.toSet && replies.isEmpty && stalledWrites > 50)
+        dut.io.drained.expect(true.B)
+        info(s"WRITE-STALL P=$p destinations=${destinations.size} stalls=$stalledWrites clocks=$cycles")
+      }
+    }
+  }
+
+  for (p <- Seq(2, 4)) {
+    it should s"cancel outstanding lane responses and writes on reset then reload at P=$p" in {
+      val model = fixture(pool = true)
+      test(Verification.withEnabled(true) { new BankedModelExecutor(model, p, NumericalPrecision.fromSystemProperties) })
+        .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+          dut.clock.setTimeout(0)
+          dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B); dut.clock.step()
+          sendTensor(dut.clock, dut.io.in, Vector.fill(105)(BigInt(-42)))
+          var waited = 0
+          while (!dut.metrics.get.laneInput.map(_.peek().litToBoolean).contains(true) && waited < 100) {
+            dut.clock.step(); waited += 1
+          }
+          assert(waited < 100)
+          dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+          dut.io.out.valid.expect(false.B)
+          dut.metrics.get.enqueued.expect(0.U); dut.metrics.get.committed.expect(0.U)
+          exercise(dut.clock, dut.io, model, p, dut.metrics, pool = true, stalls = true)
+        }
+    }
+
+    it should s"use scalar Conv fallback and parallel spaced windows or compaction at P=$p" in {
+      val base = ModelLoader.loadFrom(Paths.get("src/test/resources/models/channel_address_int8/model.json"))
+      val input = (0 until 16).map(i => BigInt(i % 7 - 3))
+      val first = for (y <- 0 until 3; x <- 0 until 3)
+        yield (for (ky <- 0 until 2; kx <- 0 until 2) yield input((y + ky) * 4 + x + kx)).sum
+      val conv = first ++ first.map(_ * 2)
+      for (kind <- Seq("spaced", "compact", "final")) {
+        val tail: Seq[ModelNode] = kind match {
+          case "spaced" => Seq(
+            ReshapeNode("shape", "conv", "shape", Seq(1, 2, 1, 9), Seq(2, 1, 9), 0),
+            MaxPoolNode("pool", q.copy(tensor = "shape"), q.copy(tensor = "output"), Seq(2, 1, 7),
+              MaxPoolAttributes(Seq(1, 3), Seq(0, 0, 0, 0), Seq(1, 1))))
+          case "compact" => Seq(
+            ReshapeNode("shape", "conv", "shape", Seq(1, 1, 3, 6), Seq(1, 3, 6), 0),
+            ReLUNode("positive", "shape", "positive"),
+            MaxPoolNode("pool", q.copy(tensor = "positive"), q.copy(tensor = "output"), Seq(1, 3, 6),
+              MaxPoolAttributes(Seq(1, 1), Seq(0, 0, 0, 0), Seq(1, 1))))
+          case _ => Seq(FlattenNode("view", "conv", "output", Seq(18), FlattenAttributes(1)))
+        }
+        val shape = if (kind == "spaced") Seq(2, 1, 7) else if (kind == "compact") Seq(1, 3, 6) else Seq(18)
+        val golden = if (kind == "spaced") conv.grouped(9).flatMap(_.sliding(3).map(_.max)).toVector
+          else if (kind == "compact") conv.map(_ max BigInt(0)) else conv
+        val model = new QuantizedModel("spaced_parallel", base.source, base.parameterFormat, base.inputs,
+          Seq(ModelPort("output", 1 +: shape, "int8", Some("output"))), base.nodes ++ tail, base.quantization, base.parameters)
+        test(new ModelExecutor(model, p)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+          dut.clock.setTimeout(0)
+          dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B); dut.clock.step()
+          for (_ <- 0 until 2) {
+            sendTensor(dut.clock, dut.io.in, input)
+            receiveTensor(dut.clock, dut.io.out, golden, 5000, s"$kind at P=$p")
+            dut.clock.step(3)
+          }
+        }
+      }
+    }
+    it should s"gather a view-only model without speculative stages at P=$p" in {
+      val nodes = Seq(FlattenNode("view", "input", "output", Seq(13), FlattenAttributes(1)))
+      val model = new QuantizedModel("only_view", "test", ParameterFormat("twos_complement", 1),
+        Seq(ModelPort("input", Seq(1, 1, 13), "int8", None)),
+        Seq(ModelPort("output", Seq(1, 13), "int8", Some("output"))), nodes,
+        Map("input" -> QuantizationParams(1.0, 0, "int8")), Map.empty)
+      test(new ModelExecutor(model, p)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B); dut.clock.step()
+        for (run <- 0 until 2) {
+          val input = Vector.tabulate(13)(i => BigInt(i * 11 - 70 + run))
+          sendTensor(dut.clock, dut.io.in, input)
+          receiveTensor(dut.clock, dut.io.out, input, 1000, "View-only gather")
+          dut.clock.step(3)
+        }
+      }
+    }
+  }
+
+  it should "instantiate exactly 2P partitioned banks and P scalar chains without internal vector arithmetic" in {
+    for (p <- Seq(2, 4, 8, 16)) {
+      val circuit = (new ChiselStage).emitChirrtl(Verification.withEnabled(false) {
+        new ModelExecutor(fixture(pool = true), p)
+      }, Array("--target-dir", s"build/parallel-execution/structure/p$p"))
+      def count(name: String): Int = circuit.linesIterator.map(_.trim.split("\\s+")).count { f =>
+        f.length >= 4 && f(0) == "inst" && f(2) == "of" && f(3).matches(name + "(?:_[0-9]+)?")
+      }
+      assert(count("ActivationBank") == 2 * p)
+      assert(count("MaxPool") == p && count("Tanh") == p && count("Requantize") == 2 * p)
+      assert(count("TensorMemory") == 0 && count("StoredConv") == 0 && count("StoredLinear") == 0)
+      val rows = "smem ram : SInt<8> \\[([0-9]+)\\]".r.findAllMatchIn(circuit).map(_.group(1).toInt).sum
+      assert(rows == 2 * 105)
+      assert(!circuit.contains("div(") && !circuit.contains("rem("))
+    }
+    for (p <- Seq(0, 3, 6)) intercept[IllegalArgumentException] {
+      (new ChiselStage).emitChirrtl(new ModelExecutor(fixture(pool = false), p))
+    }
+  }
+}
