@@ -2,7 +2,7 @@ package generator
 
 import chisel3._
 import chisel3.util._
-import config.NumericalPrecision
+import config.{NumericalPrecision, Verification}
 import control._
 import interfaces._
 import memory._
@@ -10,11 +10,16 @@ import model._
 
 object BankedExecutionStage {
   def parallel(stage: StagePlan): Boolean = stage.head.node match {
-    case _: ConvNode | _: SoftmaxNode => false
-    case _: LinearNode | _: MaxPoolNode | _: ReLUNode | _: RequantizeNode | _: TanhNode | _: FlattenNode | _: ReshapeNode => true
+    case _: SoftmaxNode => false
+    case _: ConvNode | _: LinearNode | _: MaxPoolNode | _: ReLUNode | _: RequantizeNode | _: TanhNode | _: FlattenNode | _: ReshapeNode => true
     case _ => false
   }
   def lanes(stage: StagePlan, requested: Int): Int = if (parallel(stage)) requested else 1
+}
+
+class LaneWaitTraffic(p: Int) extends Bundle {
+  val activation = Vec(p, Bool())
+  val result = Vec(p, Bool())
 }
 
 /** Scalar chains own arithmetic; this stage owns traversal, activation credits,
@@ -44,6 +49,8 @@ class BankedExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: 
   io.laneInput := VecInit(Seq.fill(parallelism)(false.B))
   io.laneOutput := VecInit(Seq.fill(parallelism)(false.B))
   io.laneBusy := VecInit(Seq.fill(parallelism)(false.B))
+  val waitTraffic = if (Verification.enabled) Some(IO(Output(new LaneWaitTraffic(parallelism)))) else None
+  waitTraffic.foreach(t => t := 0.U.asTypeOf(t))
   for (l <- executionLanes until parallelism) dispatcher.io.operands(l).ready := false.B
 
   class AddressedResult extends Bundle {
@@ -51,24 +58,43 @@ class BankedExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: 
     val data = SInt(width.W)
   }
   val results = Seq.fill(executionLanes)(Module(new Queue(new AddressedResult, 2)))
+  val convDelivery = plan.head.node match {
+    case n: ConvNode if BankedExecutionStage.parallel(plan) => Some(Module(new ConvParameterDelivery(plan.accessPattern.asInstanceOf[Window],
+      parallelism, model.parameter(n.weight.name).values, model.parameter(n.bias.name).values)))
+    case _ => None
+  }
+  val parameterTraffic = if (Verification.enabled) Some(IO(Output(new ConvParameterTraffic(parallelism)))) else None
+  parameterTraffic.foreach { t =>
+    t := 0.U.asTypeOf(t)
+    convDelivery.foreach(d => t := d.traffic.get)
+  }
   val cores = (0 until executionLanes).map { lane =>
     val linearLane = plan.head.node match {
       case _: LinearNode => Some(LinearLane(lane, parallelism))
       case _ => None
     }
-    val core = Module(new ExecutionStage(model, plan, 1, precision, linearLane))
+    val core = Module(new ExecutionStage(model, plan, 1, precision, linearLane, convDelivery.nonEmpty))
     core.suggestName(s"lane_$lane")
     val work = if (BankedExecutionStage.parallel(plan))
       plan.laneWork(lane, parallelism)
       else LaneWork(0, 1, plan.output.elements)
     val assigned = work.outputs
     core.io.control.start := io.start && (assigned > 0).B
-    core.io.in.valid := dispatcher.io.operands(lane).valid
-    core.io.in.bits := dispatcher.io.operands(lane).bits
-    dispatcher.io.operands(lane).ready := core.io.in.ready
+    convDelivery match {
+      case Some(delivery) =>
+        delivery.io.in(lane) <> dispatcher.io.operands(lane)
+        core.io.in <> delivery.io.out(lane)
+        core.convParameters.get := delivery.io.parameters(lane)
+      case None =>
+        core.io.in <> dispatcher.io.operands(lane)
+    }
     io.laneInput(lane) := core.io.in.fire
     io.laneOutput(lane) := core.io.out.fire
     io.laneBusy(lane) := core.io.control.busy
+    waitTraffic.foreach { t =>
+      t.activation(lane) := core.io.control.busy && core.io.in.ready && !dispatcher.io.operands(lane).valid
+      t.result(lane) := core.io.out.stalled
+    }
 
     if (BankedExecutionStage.parallel(plan)) {
       val traversal = Module(new LaneTraversal(plan.accessPattern, plan.output.elements,
@@ -77,8 +103,8 @@ class BankedExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: 
       traversal.io.advance := dispatcher.io.advance(lane)
       dispatcher.io.requests(lane) := traversal.io.request
     } else {
-      // Compile-time fallback: exactly one scalar core and one original ROM
-      // pair per Conv stage. Traversal still uses the shared bank fabric.
+      // Compile-time fallback retains the original scalar traversal while using
+      // the shared bank fabric and reserved responses.
       val tap = Wire(new TraversalRequest(1, capacity, width))
       plan.accessPattern match {
         case p: Window =>

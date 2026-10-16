@@ -27,8 +27,8 @@ Paths below are relative to `src/main/scala/` unless stated otherwise.
 
 - `ExecutionPlan` requires one input/output, batch size 1, and a single live tensor chain. Branches and skip connections require tensor-lifetime allocation beyond the current two-buffer scheme.
 - Each stage contains a memory-backed or sequential operator followed by compatible element-wise operators. `ModelExecutor` shares two activation tensor memories and switches ownership after the stage completes its final write.
-- Parallelism must be a positive power of two. P=1 retains the original scheduler and cycles; P=2/4 run independent scalar sequential/MaxPool/Linear chains with shared partitioned banks. `config.mk` still defaults to P=1. Higher powers elaborate but have not received the same model/protocol coverage.
-- Conv and Softmax heads retain one complete scalar chain per stage in banked configurations, reported explicitly during elaboration. Their parameter ROMs are not replicated per lane. Softmax must retain complete normalization groups.
+- Parallelism must be a positive power of two. P=1 retains the original scheduler and cycles; P=2/4 run independent scalar Conv/Linear/MaxPool/sequential chains with shared partitioned banks. `config.mk` still defaults to P=1. Higher powers elaborate but have not received the same model/protocol coverage.
+- Softmax retains one complete scalar chain per stage in banked configurations, reported explicitly during elaboration. It must retain complete normalization groups. Unsupported scalar operator attributes still fail the existing validation rather than silently changing arithmetic.
 - P=1 convolution stages share a scalar `WindowControl`. Banked scalar fallbacks use their original traversal with reserved activation responses. Parallel windows use `LaneTraversal`.
 - Default activations/weights are signed INT8; biases/accumulators are INT32. Preserve quantization, rounding, shapes, and stream handshake semantics across hardware and software references.
 
@@ -43,6 +43,14 @@ pipeline and exports its local feature/consume event as `LinearParameterProgress
 global parameter traversal without adding registers or changing enabled addresses.
 `NodeBuilder` uses those compatibility adapters. Future scalar lanes must share
 external parameter delivery rather than replicate these full-ROM adapters.
+
+Banked Conv lanes instantiate `operators.Conv` directly. `ConvLaneTraversal`
+assigns complete windows `lane, lane+P, ...` and preserves input-channel/kernel
+tap order. `ConvParameterDelivery` partitions kernels by output channel modulo P,
+arbitrates divergent addresses and broadcasts identical reads. ROMs issue only
+on scalar input acceptance, retaining the core's one-cycle response and hold
+contract. Traversal and global output/parameter identities remain outside scalar
+arithmetic. See [parallel Conv](parallel-conv.md) for evidence and limitations.
 
 `generator.LaneWork`, `LaneOutput`, `LaneOutstanding`, and `LaneCompletion` are
 elaboration/reference contract descriptions only. They distinguish logical output

@@ -5,7 +5,8 @@ one unchanged `operators.Linear`, including its original scalar MAC, accumulator
 bias capture, pipeline and backpressure registers. Each reduction consumes
 features in original order; results keep their original logical addresses.
 P=1 retains `StoredLinear` and the original executor, ROM enables, address cones,
-operator chaining and cycle boundary. Conv and Softmax retain scalar fallbacks.
+operator chaining and cycle boundary. The subsequent [parallel Conv milestone](parallel-conv.md)
+replaces the Conv fallback; measurements below retain their original identity.
 
 ## Work and activation delivery
 
@@ -117,6 +118,9 @@ standalone fixture. Production RTL uses verification disabled, 100 MHz and
 normal synthesis, opt/place/phys-opt/route, with no bitstream or programming.
 
 ## Parallel Conv dependencies
+
+These dependencies describe this milestone's starting point and are implemented
+in the subsequent [parallel Conv milestone](parallel-conv.md).
 
 Conv still needs output-channel/window work assignment and external parameter
 partitioning that accounts for spatial reuse, followed by operand/weight/bias

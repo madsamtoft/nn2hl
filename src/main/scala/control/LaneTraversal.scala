@@ -20,6 +20,12 @@ class LaneTraversal(pattern: AccessPattern, outputs: Int, lane: Int, parallelism
   when(io.start) { busy := (lane < outputs).B; output := lane.U }
 
   pattern match {
+    case p: Window =>
+      require(outputs == p.outputs)
+      val windows = Module(new ConvLaneTraversal(p, lane, parallelism, capacity, width, storage))
+      windows.io.start := io.start
+      windows.io.advance := io.advance
+      io.request := windows.io.request
     case p: Sequential if p.broadcastOutputs.nonEmpty =>
       require(p.axis.isEmpty && p.passes == 1 && !p.finalFlatPass)
       require(p.broadcastOutputs.contains(outputs))
@@ -108,7 +114,7 @@ class LaneTraversal(pattern: AccessPattern, outputs: Int, lane: Int, parallelism
         x := initialX.U; y := initialY.U; kx := 0.U; ky := 0.U
         address := (initialAddress & ((BigInt(1) << aw) - 1)).U
       }
-    case _ => throw new IllegalArgumentException("Lane traversal supports sequential, Linear and MaxPool work only")
+    case _ => throw new IllegalArgumentException("Lane traversal supports sequential, Linear, Conv and MaxPool work only")
   }
 }
 

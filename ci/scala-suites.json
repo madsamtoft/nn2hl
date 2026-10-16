@@ -18,6 +18,7 @@
     "generator.BankedReadDispatcherSpec",
     "model.ParallelExecutionSpec",
     "model.ParallelLinearSpec",
+    "model.ParallelConvSpec",
     "model.MemoryHandlerOperatorsSpec",
     "model.QuantizationTransitionSpec",
     "model.SequentialExecutionSpec",

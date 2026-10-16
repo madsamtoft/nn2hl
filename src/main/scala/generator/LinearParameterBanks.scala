@@ -7,7 +7,7 @@ import memory.ParameterMemory
 import operators.Linear
 import stream.TensorStream.counterWidth
 import java.nio.charset.StandardCharsets.UTF_8
-import java.nio.file.{Files, Paths}
+import java.nio.file.{Files, Paths, Path}
 import java.security.MessageDigest
 
 case class LinearLane(lane: Int, parallelism: Int) {
@@ -31,7 +31,7 @@ object LinearParameterBanks {
   /** Content-addressed, portable paths: simulator and Vivado consume identical
     * two's-complement rows. Existing model artifacts are never rewritten.
     */
-  def file(values: Vector[BigInt], bits: Int): String = {
+  def file(values: Vector[BigInt], bits: Int, root: Path = directory): String = {
     require(values.nonEmpty && bits > 0)
     val mask = (BigInt(1) << bits) - 1
     val digits = (bits + 3) / 4
@@ -42,8 +42,8 @@ object LinearParameterBanks {
     }.mkString("", "\n", "\n")
     val digest = MessageDigest.getInstance("SHA-256").digest(contents.getBytes(UTF_8))
       .map(b => f"${b & 0xff}%02x").mkString
-    Files.createDirectories(directory)
-    val path = directory.resolve(s"int${bits}_$digest.hex")
+    Files.createDirectories(root)
+    val path = root.resolve(s"int${bits}_$digest.hex")
     if (!Files.exists(path) || new String(Files.readAllBytes(path), UTF_8) != contents)
       Files.write(path, contents.getBytes(UTF_8))
     path.toString

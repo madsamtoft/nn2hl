@@ -20,6 +20,11 @@ class ParallelExecutionMetrics(capacity: Int, parallelism: Int) extends Bundle {
   val laneOutput = Vec(parallelism, Bool())
   val laneBusy = Vec(parallelism, Bool())
   val drained = Bool()
+  val parameters = new ConvParameterTraffic(parallelism)
+  val logicalReads = UInt(log2Ceil(parallelism + 1).W)
+  val padding = UInt(log2Ceil(parallelism + 1).W)
+  val activationWait = UInt(log2Ceil(parallelism + 1).W)
+  val resultWait = UInt(log2Ceil(parallelism + 1).W)
 }
 
 /** Banked scheduler for P>1. Unsupported heads retain one scalar chain, sharing
@@ -84,6 +89,10 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
     m.laneOutput := VecInit(Seq.fill(parallelism)(false.B))
     m.laneBusy := VecInit(Seq.fill(parallelism)(false.B))
     m.drained := selectedDrained
+    m.parameters := 0.U.asTypeOf(m.parameters)
+    m.logicalReads := Mux(fabric.io.read.fire, PopCount(fabric.io.read.bits.enable), 0.U)
+    m.padding := Mux(fabric.io.read.fire, PopCount(fabric.io.read.bits.laneValid) - PopCount(fabric.io.read.bits.enable), 0.U)
+    m.activationWait := 0.U; m.resultWait := 0.U
   }
   val stages = plan.stages.map { entry =>
     val selected = stageIndex === entry.index.U
@@ -111,6 +120,9 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
       selectedDrained := stage.io.drained
       metrics.foreach { m =>
         m.laneInput := stage.io.laneInput; m.laneOutput := stage.io.laneOutput; m.laneBusy := stage.io.laneBusy
+        m.parameters := stage.parameterTraffic.get
+        m.activationWait := PopCount(stage.waitTraffic.get.activation)
+        m.resultWait := PopCount(stage.waitTraffic.get.result)
       }
     }
     stage
@@ -163,5 +175,8 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
   io.status.stageFinished := state === execute && fabric.io.completed
   metrics.foreach { m => StageMeasurements.report(io.status, parallelism, m.laneInput.toSeq,
     m.laneOutput.toSeq, m.physicalReads, m.readStall, m.writeStall, m.readConflict) }
+  metrics.foreach(m => StageMeasurements.parameters(io.status, parallelism, m.parameters))
+  metrics.foreach(m => StageMeasurements.delivery(io.status, parallelism, m.logicalReads,
+    m.padding, m.activationWait, m.resultWait))
   StreamChecks.assertStable(io.out)
 }

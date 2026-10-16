@@ -76,8 +76,8 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
       dut.clock.step()
 
       for (((inputPath, outputPath, input, expected), vectorIndex) <- vectors.zipWithIndex) {
-        // Conv/Softmax may be scalar fallbacks. A P-fold watchdog
-        // reduction would incorrectly assume that their work was parallelized.
+        // Softmax retains its scalar fallback. Bank conflicts and serial stage
+        // overhead also preclude assuming P-fold scaling in the watchdog.
         val maxCycles = timeoutModelCycles(model, 1) * (if (parallelism == 1) 1L else 2L)
         val clue = s"Model $modelName, $inputPath -> $outputPath"
 

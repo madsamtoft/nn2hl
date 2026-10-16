@@ -227,7 +227,7 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
         }
     }
 
-    it should s"use scalar Conv fallback and parallel spaced windows or compaction at P=$p" in {
+    it should s"use parallel Conv and spaced windows or compaction at P=$p" in {
       val base = ModelLoader.loadFrom(Paths.get("src/test/resources/models/channel_address_int8/model.json"))
       val input = (0 until 16).map(i => BigInt(i % 7 - 3))
       val first = for (y <- 0 until 3; x <- 0 until 3)

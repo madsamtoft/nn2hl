@@ -1,7 +1,7 @@
 package generator
 
 import chisel3._
-import interfaces.{TraversalStreamPort, TensorStreamPort}
+import interfaces.{TraversalStreamPort, TensorStreamPort, ScalarParameterResponse}
 import model._
 import operators._
 import config.{HardwareConfig, NumericalPrecision}
@@ -29,10 +29,11 @@ object NodeBuilder {
 
   def buildTraversalNode(model: QuantizedModel, node: ModelNode, input: TraversalTensor,
                          parallelism: Int, precision: NumericalPrecision,
-                         linearLane: Option[LinearLane] = None): StreamTensor = {
+                         linearLane: Option[LinearLane] = None,
+                         convParameters: Option[ScalarParameterResponse] = None): StreamTensor = {
     require(input.lanes == parallelism)
     node match {
-      case n: ConvNode => buildConv(model, n, input)
+      case n: ConvNode => buildConv(model, n, input, convParameters)
       case n: LinearNode => buildLinear(model, n, input, linearLane)
       case n: MaxPoolNode => buildMaxPool(n, input)
       case n: SoftmaxNode => buildSoftMax(n, input, precision)
@@ -53,7 +54,8 @@ object NodeBuilder {
     }
   }
 
-  private def buildConv(model: QuantizedModel, node: ConvNode, input: TraversalTensor): StreamTensor = {
+  private def buildConv(model: QuantizedModel, node: ConvNode, input: TraversalTensor,
+                        parameters: Option[ScalarParameterResponse]): StreamTensor = {
     require(input.bitWidth == node.input.bits, s"Conv '${node.name}' expects ${node.input.bits}-bit input, got ${input.bitWidth}-bit")
     require(input.shape.length == 3, s"Conv expects input shape [C, H, W], got ${input.shape.mkString("[", ", ", "]")}")
     val inChannels = input.shape(0)
@@ -93,10 +95,16 @@ object NodeBuilder {
     val weightData = model.parameter(node.weight.name).file.toString
     val biasData = model.parameter(node.bias.name).file.toString
     require(input.lanes == 1, "Sequential convolution requires one execution lane")
-    val conv = Module(new StoredConv(inChannels, outChannels, inputHeight, inputWidth, kernelSize, stride, padding,
-      weightData, biasData))
-
-    connectTraversalOperator(input, conv.io.in, conv.io.out, outputShape, node.accumulator.bits)
+    parameters match {
+      case None =>
+        val conv = Module(new StoredConv(inChannels, outChannels, inputHeight, inputWidth, kernelSize, stride, padding,
+          weightData, biasData))
+        connectTraversalOperator(input, conv.io.in, conv.io.out, outputShape, node.accumulator.bits)
+      case Some(response) =>
+        val conv = Module(new Conv(inChannels * kernelSize * kernelSize))
+        conv.parameters := response
+        connectTraversalOperator(input, conv.io.in, conv.io.out, outputShape, node.accumulator.bits)
+    }
   }
 
   private def buildFlatten(node: FlattenNode, input: StreamTensor): StreamTensor = {

@@ -7,12 +7,15 @@ import model.QuantizedModel
 
 /** One memory-to-memory stage, with direct streams between its operators. */
 class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
-                     precision: NumericalPrecision, linearLane: Option[LinearLane] = None) extends Module {
+                     precision: NumericalPrecision, linearLane: Option[LinearLane] = None,
+                     externalConv: Boolean = false) extends Module {
   val io = IO(new Bundle {
     val control = new ExecutionControl
     val in = Flipped(new TraversalStreamPort(parallelism, plan.input.bitWidth))
     val out = new TensorStreamPort(parallelism, plan.output.bitWidth)
   })
+  val convParameters = if (externalConv) Some(IO(Input(new ScalarParameterResponse(
+    config.HardwareConfig.weightBitWidth, config.HardwareConfig.biasBitWidth)))) else None
   private val active = RegInit(false.B)
   io.control.busy := active
   io.control.done := active && io.out.fire && io.out.bits.last
@@ -29,7 +32,7 @@ class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
     io.in.ready := inputPort.ready && active
     val input = TraversalTensor(inputPort, plan.head.input.shape, plan.input.bitWidth, parallelism)
     val first = if (plan.hasMemoryOperator) {
-      NodeBuilder.buildTraversalNode(model, plan.head.node, input, parallelism, precision, linearLane)
+      NodeBuilder.buildTraversalNode(model, plan.head.node, input, parallelism, precision, linearLane, convParameters)
     } else {
       val port = Wire(new TensorStreamPort(parallelism, plan.input.bitWidth))
       port.valid := inputPort.valid

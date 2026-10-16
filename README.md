@@ -38,7 +38,7 @@ FPGA synthesis and implementation are performed using Vivado.
 - [Makefile](Makefile): public workflows; [config.mk](config.mk): shared defaults.
 - [training/Makefile](training/Makefile) and [extract/Makefile](extract/Makefile): training/export and extraction/inspection recipes.
 
-Model execution supports batch size 1 and a single tensor chain. `PARALLELISM=1` retains the original executor and remains the Make default. P=2/4 support banked scalar sequential/MaxPool/Linear lanes, with explicit scalar stage fallbacks for Conv and Softmax.
+Model execution supports batch size 1 and a single tensor chain. `PARALLELISM=1` retains the original executor and remains the Make default. P=2/4 support banked scalar Conv/Linear/MaxPool/sequential lanes, with an explicit scalar stage fallback for Softmax. See [parallel Conv](docs/parallel-conv.md) for shared parameter delivery and measured results.
 
 ## Environment
 

@@ -3,6 +3,8 @@
 This records the sequential/MaxPool integration milestone. The subsequent
 [parallel Linear milestone](parallel-linear.md) replaces the Linear fallback
 described below; the earlier cycle/timing tables remain historical evidence.
+The subsequent [parallel Conv milestone](parallel-conv.md) also replaces the Conv
+fallback, retaining the same dispatcher, addressed results and commit barrier.
 
 `ModelExecutor` selects its implementation at elaboration. P=1 retains the
 original `MemoryHandler`, shared convolution controller, stages and timing
