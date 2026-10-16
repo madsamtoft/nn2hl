@@ -1,0 +1,303 @@
+package model
+
+import chisel3._
+import chisel3.stage.ChiselStage
+import chiseltest._
+import config.{NumericalPrecision, Verification}
+import control.{StorageLayout, Window}
+import generator._
+import interfaces._
+import operators.Conv
+import org.scalatest.flatspec.AnyFlatSpec
+import java.nio.file.{Files, Paths}
+import java.security.MessageDigest
+import scala.collection.mutable
+import testutil.TestUtils.{clampSigned, divideRoundEven, sendTensor, receiveTensor}
+
+class ConvFeederHarness(p: Window, lanes: Int, weights: Vector[BigInt], biases: Vector[BigInt]) extends Module {
+  val io = IO(Vec(lanes, new TraversalOperatorIO(1, 8, 32)))
+  val delivery = Module(new ConvParameterDelivery(p, lanes, weights, biases))
+  val traffic = IO(Output(new ConvParameterTraffic(lanes)))
+  traffic := delivery.traffic.get
+  for(l <- 0 until lanes) {
+    val core = Module(new Conv(p.taps))
+    delivery.io.in(l) <> io(l).in
+    core.io.in <> delivery.io.out(l)
+    io(l).out <> core.io.out
+    core.parameters := delivery.io.parameters(l)
+  }
+}
+
+class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
+  behavior of "output-window partitioned scalar Conv execution"
+  private val q = QuantizedTensorSpec("input", "int8", 8, true, 1.0, 0)
+  private def values(n: Int): Vector[BigInt] = Vector.tabulate(n)(i => BigInt((i * 29 + 7) % 256 - 128))
+  private val shapes = Seq(
+    Window(2,3,5,7,3,1,1), // overlapping odd planes; row/channel crossings and partial P=4
+    Window(3,3,5,7,2,2,0), // stride and channel-spaced destinations
+    Window(2,5,3,3,3,1,0), // output strides cross several channels
+    Window(1,2,1,1,1,1,0), // empty assignments, singleton ROMs/reductions
+    Window(2,3,1,2,1,2,3)) // entirely padded windows; no physical activation reads
+  private def fixture(p: Window, tail: Boolean): QuantizedModel = {
+    val dir = Paths.get(s"build/parallel-conv/fixtures/${p.inChannels}-${p.outChannels}-${p.height}-${p.width}-${p.kernelSize}-${p.stride}-${p.padding}")
+    Files.createDirectories(dir)
+    // Some channels intentionally share weights, but retain distinct biases.
+    val w = Vector.tabulate(p.outChannels*p.taps)(i => values(p.taps*2)(i % (p.taps*2)))
+    val b = Vector.tabulate(p.outChannels)(i => if(i%3==0) BigInt(Int.MaxValue) else if(i%3==1) BigInt(Int.MinValue) else BigInt(31-i*7))
+    def parameter(name: String, v: Vector[BigInt], shape: Seq[Int], bits: Int): ParameterData = {
+      val file = dir.resolve(name+".hex"); val mask = (BigInt(1)<<bits)-1
+      Files.write(file,v.map(x => (x & mask).toString(16)).mkString("","\n","\n").getBytes("UTF-8"))
+      ParameterData(name,file,shape,bits,true,1.0,0,v)
+    }
+    val weights=parameter("weight",w,Seq(p.outChannels,p.inChannels,p.kernelSize,p.kernelSize),8)
+    val biases=parameter("bias",b,Seq(p.outChannels),32)
+    def spec(d:ParameterData)=ParameterSpec(d.name,d.file.toString,d.shape,d.values.size,s"int${d.bits}",d.bits,true,1.0,0)
+    val shape=Seq(p.outChannels,p.outputHeight,p.outputWidth)
+    val conv=ConvNode("conv",q,spec(weights),spec(biases),AccumulatorSpec("int32",32,true,1.0),"sum",shape,
+      ConvAttributes(Seq(1,1),1,Seq(p.kernelSize,p.kernelSize),Seq.fill(4)(p.padding),Seq.fill(2)(p.stride)))
+    val nodes=if(tail) Seq(conv,ReLUNode("relu","sum","positive"),
+      RequantizeNode("round","positive",q.copy(tensor="output",zeroPoint = -3),RequantizationParams(1.0/65536))) else Seq(conv)
+    new QuantizedModel("conv_fixture","test",ParameterFormat("twos_complement",1),
+      Seq(ModelPort("input",Seq(1,p.inChannels,p.height,p.width),"int8",None)),
+      Seq(ModelPort(nodes.last.outputTensor,1+:shape,if(tail) "int8" else "int32",Some(nodes.last.outputTensor))),
+      nodes,Map("input"->QuantizationParams(1.0,0,"int8")),Map("weight"->weights,"bias"->biases))
+  }
+  private def taps(p: Window, input: Seq[BigInt], o: Int): Vector[BigInt] = {
+    val oy=o/p.outputWidth%p.outputHeight; val ox=o%p.outputWidth
+    (for(ic <- 0 until p.inChannels; ky <- 0 until p.kernelSize; kx <- 0 until p.kernelSize) yield {
+      val y=oy*p.stride+ky-p.padding; val x=ox*p.stride+kx-p.padding
+      if(y>=0 && y<p.height && x>=0 && x<p.width) input((ic*p.height+y)*p.width+x) else BigInt(0)
+    }).toVector
+  }
+  private def golden(m:QuantizedModel,p:Window,input:Seq[BigInt],tail:Boolean):Vector[BigInt] =
+    Vector.tabulate(p.outputs) { o =>
+      val c=o/(p.outputHeight*p.outputWidth)
+      val sum=taps(p,input,o).zipWithIndex.map{ case(x,k)=>x*m.parameter("weight").values(c*p.taps+k) }.sum+m.parameter("bias").values(c)
+      val raw=((sum+(BigInt(1)<<31)) & ((BigInt(1)<<32)-1))-(BigInt(1)<<31)
+      if(tail) clampSigned(divideRoundEven(raw max BigInt(0),65536)-3,8) else raw
+    }
+
+  it should "reconstruct uneven channel banks with invariant logical capacity" in {
+    for(p <- Seq(1,2,4,8); c <- Seq(1,3,5,9); taps <- Seq(1,3,18)) {
+      val w=values(c*taps); val b=values(c)
+      val weights=ConvParameterBanks.partition(w,c,taps,p)
+      val biases=ConvParameterBanks.partition(b,c,1,p)
+      assert(weights.map(_.size).sum==w.size && biases.map(_.size).sum==b.size)
+      for(ch <- 0 until c; k <- 0 until taps) assert(weights(ch%p)((ch/p)*taps+k)==w(ch*taps+k))
+      for(ch <- 0 until c) assert(biases(ch%p)(ch/p)==b(ch))
+    }
+  }
+
+  for(lanes <- Seq(1,2,4); (p,i) <- shapes.zipWithIndex) {
+    it should s"preserve exact reductions, wrapping, tails and repeated models case=$i P=$lanes" in {
+      val m=fixture(p,tail=true)
+      test(new ModelExecutor(m,lanes)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        dut.clock.setTimeout(0); dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B); dut.clock.step()
+        for(run <- 0 until 2) {
+          val input=values(p.elements).map(x => if(run==0) x else -x-1)
+          sendTensor(dut.clock,dut.io.in,input)
+          dut.clock.step(23)
+          receiveTensor(dut.clock,dut.io.out,golden(m,p,input,true),100000,s"Conv case=$i P=$lanes")
+          dut.clock.step(3)
+        }
+      }
+    }
+  }
+
+  for(lanes <- Seq(2,4)) {
+    it should s"retain separately stored Conv tails and restart P=$lanes" in {
+      val p=Window(2,3,5,7,2,2,0); val m=fixture(p,true); val input=values(p.elements)
+      test(new ModelExecutor(m,lanes,chainOperators=false)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        dut.clock.setTimeout(0); dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B); dut.clock.step()
+        for(_ <- 0 until 2) {
+          sendTensor(dut.clock,dut.io.in,input)
+          receiveTensor(dut.clock,dut.io.out,golden(m,p,input,true),100000,s"Stored Conv P=$lanes")
+          dut.clock.step(3)
+        }
+      }
+    }
+
+    it should s"broadcast parameters and arbitrate divergent taps with independent scalar stalls P=$lanes" in {
+      val p=Window(2,3,3,5,2,1,1); val m=fixture(p,false)
+      val input=values(p.elements); val expected=golden(m,p,input,false)
+      test(Verification.withEnabled(true){new ConvFeederHarness(p,lanes,m.parameter("weight").values,m.parameter("bias").values)})
+        .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        dut.clock.setTimeout(0)
+        for(l <- 0 until lanes) { dut.io(l).in.valid.poke(false.B); dut.io(l).out.ready.poke(false.B) }
+        dut.clock.step()
+        for(run <- 0 until 2) {
+          val assigned=Vector.tabulate(lanes)(l => (l until p.outputs by lanes).toVector)
+          val operands=assigned.map(_.flatMap(o => taps(p,input,o)))
+          val sent=Array.fill(lanes)(0); val received=Array.fill(lanes)(0); val held=Array.fill(lanes)(false)
+          var tick=0; var broadcasts=0L; var waits=0L; var reads=0L
+          val trace=MessageDigest.getInstance("SHA-256")
+          while(received.sum<p.outputs && tick<20000) {
+            val offered=Array.fill(lanes)(false)
+            for(l <- 0 until lanes) {
+              val valid=sent(l)<operands(l).size && (held(l) || (tick+l)%7!=0)
+              offered(l)=valid
+              val f=sent(l)%p.taps
+              dut.io(l).in.valid.poke(valid.B)
+              dut.io(l).in.bits.data(0).poke(operands(l).lift(sent(l)).getOrElse(BigInt(0)).S)
+              dut.io(l).in.bits.laneValid(0).poke(true.B)
+              dut.io(l).in.bits.first.poke((f==0).B); dut.io(l).in.bits.endGroup.poke((f==p.taps-1).B)
+              dut.io(l).in.bits.last.poke((sent(l)==operands(l).size-1).B)
+              dut.io(l).out.ready.poke(((l!=0 || tick>100) && (tick+3*l)%11>=4).B)
+            }
+            // Shared arbitration settles only after ALL lane inputs are driven.
+            val events=(0 until lanes).map { l =>
+              val output=if(dut.io(l).out.valid.peek().litToBoolean)
+                s"${dut.io(l).out.bits.data(0).peek().litValue}:${dut.io(l).out.bits.last.peek().litToBoolean}" else "-"
+              s"${dut.io(l).in.ready.peek().litToBoolean}:$output"
+            }.mkString("|")
+            val traffic=Seq(dut.traffic.weights,dut.traffic.biases,dut.traffic.broadcasts,dut.traffic.waits)
+              .map(_.peek().litValue).mkString(":")
+            trace.update((events+":"+traffic+"\n").getBytes("UTF-8"))
+            for(l <- 0 until lanes) {
+              held(l)=offered(l) && !dut.io(l).in.ready.peek().litToBoolean
+              if(offered(l) && !held(l)) sent(l)+=1
+              if(dut.io(l).out.valid.peek().litToBoolean) {
+                dut.io(l).out.bits.data(0).expect(expected(assigned(l)(received(l))).S)
+                dut.io(l).out.bits.last.expect((received(l)==assigned(l).size-1).B)
+                if(dut.io(l).out.ready.peek().litToBoolean) received(l)+=1
+              }
+            }
+            if(tick==100) assert(received(0)==0 && received.drop(1).sum>0)
+            broadcasts+=dut.traffic.broadcasts.peek().litValue.toLong
+            waits+=dut.traffic.waits.peek().litValue.toLong
+            reads+=dut.traffic.weights.peek().litValue.toLong
+            dut.clock.step(); tick+=1
+          }
+          assert(received.toVector==assigned.map(_.size)); assert(sent.sum==p.outputs*p.taps)
+          assert(broadcasts>0 && waits>0 && reads+broadcasts==p.outputs*p.taps)
+          val fingerprint=trace.digest().map(b=>f"${b & 0xff}%02x").mkString
+          info(s"CONV-PARAMETER-STRESS P=$lanes run=$run weights=$reads broadcasts=$broadcasts lane_waits=$waits cycles=$tick sha256=$fingerprint")
+          dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+        }
+      }
+    }
+  }
+
+  for(lanes <- Seq(2,4); pad <- Seq(0,1)) {
+    it should s"align delayed spaced activation responses, held writes and reset cancellation P=$lanes pad=$pad" in {
+      val p=Window(3,5,3,5,2,1,pad); val m=fixture(p,false)
+      val plan=ExecutionPlan.build(m).stages.head.copy(inputStorage=StorageLayout.ChannelSpaced(15,21))
+      val input=values(p.elements); val expected=golden(m,p,input,false)
+      val capacity=plan.output.elements max 80
+      test(new BankedExecutionStage(m,plan,lanes,capacity,32,NumericalPrecision.fromSystemProperties))
+        .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        case class Reply(data:Vector[BigInt],mask:Vector[Boolean],due:Int)
+        dut.clock.setTimeout(0)
+        dut.io.start.poke(false.B); dut.io.read.ready.poke(false.B); dut.io.write.ready.poke(false.B)
+        dut.io.response.valid.poke(false.B); dut.io.response.bits.tag.poke(0.U)
+        for(l <- 0 until lanes) { dut.io.response.bits.data(l).poke(0.S); dut.io.response.bits.laneValid(l).poke(false.B) }
+        dut.clock.step()
+        for(run <- 0 until 3) {
+          dut.io.start.poke(true.B); dut.clock.step(); dut.io.start.poke(false.B)
+          val replies=mutable.Queue.empty[Reply]; val seen=mutable.Set.empty[Int]
+          var tick=0; var padding=0; var held=Option.empty[(Vector[BigInt],Vector[BigInt],Vector[Boolean],Boolean)]
+          while(!dut.io.drained.peek().litToBoolean && tick<30000 && (run!=0 || tick<40)) {
+            dut.io.read.ready.poke((tick%7!=1).B)
+            val reply=replies.headOption.filter(_.due<=tick)
+            dut.io.response.valid.poke(reply.nonEmpty.B)
+            for(l <- 0 until lanes) {
+              dut.io.response.bits.laneValid(l).poke(reply.exists(_.mask(l)).B)
+              dut.io.response.bits.data(l).poke(reply.map(_.data(l)).getOrElse(BigInt(0)).S)
+            }
+            dut.io.write.ready.poke((tick>=200 && tick%13>=8).B)
+            if(dut.io.read.valid.peek().litToBoolean && dut.io.read.ready.peek().litToBoolean) {
+              val mask=dut.io.read.bits.laneValid.map(_.peek().litToBoolean).toVector
+              val data=Vector.tabulate(lanes){ l =>
+                if(mask(l) && dut.io.read.bits.enable(l).peek().litToBoolean) {
+                  val a=dut.io.read.bits.address(l).peek().litValue.toInt
+                  assert(a%21<15 && a<57); input(a/21*15+a%21)
+                } else { if(mask(l)) padding+=1; dut.io.read.bits.padding(l).peek().litValue }
+              }
+              replies.enqueue(Reply(data,mask,tick+2+tick%9))
+            }
+            if(reply.nonEmpty && dut.io.response.ready.peek().litToBoolean) replies.dequeue()
+            if(dut.io.write.valid.peek().litToBoolean) {
+              val a=dut.io.write.bits.address.map(_.peek().litValue).toVector
+              val d=dut.io.write.bits.data.map(_.peek().litValue).toVector
+              val mask=dut.io.write.bits.enable.map(_.peek().litToBoolean).toVector
+              val last=dut.io.write.bits.last.peek().litToBoolean
+              held.foreach(v=>assert(v==((a,d,mask,last))))
+              if(dut.io.write.ready.peek().litToBoolean) {
+                assert(last==(seen.size+mask.count(identity)==p.outputs))
+                for(l <- 0 until lanes if mask(l)) {
+                  val physical=a(l).toInt
+                  val o=plan.outputStorage match {
+                    case StorageLayout.Packed => physical
+                    case StorageLayout.ChannelSpaced(block,stride) =>
+                      assert(physical%stride<block)
+                      physical/stride*block+physical%stride
+                  }
+                  assert(!seen(o)); assert(d(l)==expected(o)); seen+=o
+                }
+                held=None
+              } else held=Some((a,d,mask,last))
+            } else assert(held.isEmpty)
+            dut.clock.step(); tick+=1
+          }
+          if(run!=0) {
+            assert(seen.toSet==expected.indices.toSet); assert(replies.isEmpty)
+            assert(if(pad==0) padding==0 else padding>0)
+            dut.io.drained.expect(true.B)
+          }
+          dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+          dut.io.response.valid.poke(false.B)
+        }
+      }
+    }
+  }
+
+  for(lanes <- Seq(1,2,4)) {
+    it should s"measure Conv-heavy chained execution P=$lanes" in {
+      val p=Window(3,8,9,11,3,1,1); val m=fixture(p,true)
+      test(Verification.withEnabled(true){new LinearMetricsHarness(m,lanes)})
+        .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        dut.clock.setTimeout(0); dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B); dut.clock.step()
+        for(run <- 0 until 2) {
+          val input=values(p.elements); val expected=golden(m,p,input,true)
+          var tick=0; var sent=0; var received=0; var start=0; var stage=0
+          while(received<expected.size && tick<100000) {
+            dut.io.in.valid.poke((sent<input.size).B); dut.io.in.bits.last.poke((sent+lanes>=input.size).B)
+            for(l <- 0 until lanes) {
+              dut.io.in.bits.laneValid(l).poke((sent+l<input.size).B)
+              dut.io.in.bits.data(l).poke(input.lift(sent+l).getOrElse(BigInt(0)).S)
+            }
+            dut.io.out.ready.poke(true.B)
+            if(dut.io.status.stageStarted.peek().litToBoolean) start=tick
+            if(dut.io.status.stageFinished.peek().litToBoolean) stage=tick-start
+            if(sent<input.size && dut.io.in.ready.peek().litToBoolean) sent+=lanes
+            if(dut.io.out.valid.peek().litToBoolean) {
+              for(l <- 0 until lanes) {
+                dut.io.out.bits.laneValid(l).expect((received+l<expected.size).B)
+                if(received+l<expected.size) dut.io.out.bits.data(l).expect(expected(received+l).S)
+              }
+              dut.io.out.bits.last.expect((received+lanes>=expected.size).B); received+=lanes
+            }
+            dut.clock.step(); tick+=1
+          }
+          assert(received>=expected.size && stage>0)
+          info(s"CONV-BENCH P=$lanes run=$run model=$tick stage=$stage")
+          dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B); dut.clock.step(3)
+        }
+      }
+    }
+  }
+
+  it should "elaborate P scalar cores and unique partitioned capacity with exactly 2P activation banks" in {
+    for(p <- Seq(2,4,8); channels <- Seq(1,3,9)) {
+      val w=Window(2,channels,3,5,2,1,0); val m=fixture(w,false)
+      val rtl=(new ChiselStage).emitChirrtl(Verification.withEnabled(false){new ModelExecutor(m,p)},
+        Array("--target-dir",s"build/parallel-conv/structure/p${p}c$channels"))
+      def count(name:String)=rtl.linesIterator.map(_.trim.split("\\s+")).count(f =>
+        f.length>=4 && f(0)=="inst" && f(2)=="of" && f(3).matches(name+"(?:_[0-9]+)?"))
+      assert(count("Conv")==p && count("StoredConv")==0 && count("ActivationBank")==2*p)
+      assert(count("ParameterMemory")==2*(p min channels))
+      val depths="parameter DEPTH = ([0-9]+)".r.findAllMatchIn(rtl).map(_.group(1).toInt).sum
+      assert(depths==channels*(w.taps+1)); assert(!rtl.contains("div(") && !rtl.contains("rem("))
+    }
+  }
+}
