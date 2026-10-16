@@ -41,6 +41,11 @@ case class StagePlan(index: Int, nodes: Vector[PlannedNode],
   val output: TensorLayout = nodes.last.output
   val accessPattern: control.AccessPattern = NodeSemantics.accessPattern(head.node, head.input)
   val hasMemoryOperator: Boolean = NodeSemantics.requiresMemory(head.node)
+  def laneWork(lane: Int, parallelism: Int): LaneWork = {
+    require(parallelism > 0 && (parallelism & (parallelism - 1)) == 0)
+    require(lane >= 0 && lane < parallelism)
+    LaneWork(lane, parallelism, (output.elements + parallelism - 1 - lane) / parallelism)
+  }
   val outputStorage: StorageLayout = accessPattern match {
     case p: control.Window => StorageLayout.convolution(p)
     case _ => StorageLayout.Packed

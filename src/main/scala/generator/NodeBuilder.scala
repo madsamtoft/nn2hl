@@ -28,11 +28,12 @@ object NodeBuilder {
   }
 
   def buildTraversalNode(model: QuantizedModel, node: ModelNode, input: TraversalTensor,
-                         parallelism: Int, precision: NumericalPrecision): StreamTensor = {
+                         parallelism: Int, precision: NumericalPrecision,
+                         linearLane: Option[LinearLane] = None): StreamTensor = {
     require(input.lanes == parallelism)
     node match {
       case n: ConvNode => buildConv(model, n, input)
-      case n: LinearNode => buildLinear(model, n, input)
+      case n: LinearNode => buildLinear(model, n, input, linearLane)
       case n: MaxPoolNode => buildMaxPool(n, input)
       case n: SoftmaxNode => buildSoftMax(n, input, precision)
       case other => throw new IllegalArgumentException(s"${other.nodeType} requires a stream input")
@@ -105,7 +106,8 @@ object NodeBuilder {
     StreamTensor(input.port, outputShape, input.bitWidth, input.lanes)
   }
 
-  private def buildLinear(model: QuantizedModel, node: LinearNode, input: TraversalTensor): StreamTensor = {
+  private def buildLinear(model: QuantizedModel, node: LinearNode, input: TraversalTensor,
+                          lane: Option[LinearLane]): StreamTensor = {
     require(input.shape.length == 1, s"Linear expects input shape [features], got ${input.shape.mkString("[", ", ", "]")}")
     val inFeatures = input.shape.head
 
@@ -125,9 +127,18 @@ object NodeBuilder {
     val weightData = model.parameter(node.weight.name).file.toString
     val biasData = model.parameter(node.bias.name).file.toString
     require(input.lanes == 1, "Sequential linear requires one execution lane")
-    val linear = Module(new StoredLinear(inFeatures, outFeatures, weightData, biasData))
-
-    connectTraversalOperator(input, linear.io.in, linear.io.out, Seq(outFeatures), node.accumulator.bits)
+    lane match {
+      case None =>
+        val linear = Module(new StoredLinear(inFeatures, outFeatures, weightData, biasData))
+        connectTraversalOperator(input, linear.io.in, linear.io.out, Seq(outFeatures), node.accumulator.bits)
+      case Some(work) =>
+        val weights = LinearParameterBanks.partition(model.parameter(node.weight.name).values,
+          outFeatures, inFeatures, work.parallelism)(work.lane)
+        val biases = LinearParameterBanks.partition(model.parameter(node.bias.name).values,
+          outFeatures, 1, work.parallelism)(work.lane)
+        val linear = Module(new LaneLinear(inFeatures, weights, biases))
+        connectTraversalOperator(input, linear.io.in, linear.io.out, Seq(outFeatures), node.accumulator.bits)
+    }
   }
 
   private def buildMaxPool(node: MaxPoolNode, input: TraversalTensor): StreamTensor = {

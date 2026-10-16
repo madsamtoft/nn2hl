@@ -163,6 +163,19 @@ class TensorViewSpec extends AnyFlatSpec with ChiselScalatestTester {
       }
       check(model, image, expected, 2)
       check(model, image, expected, 5, eliminateViews = false)
+      for (p <- Seq(2, 4); views <- Seq(true, false)) {
+        test(new ModelExecutor(model, p, eliminateViews = views))
+          .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+          dut.clock.setTimeout(0)
+          dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B); dut.clock.step()
+          for (_ <- 0 until 2) {
+            testutil.TestUtils.sendTensor(dut.clock, dut.io.in, image.map(BigInt(_)))
+            testutil.TestUtils.receiveTensor(dut.clock, dut.io.out, expected.map(BigInt(_)), 5000,
+              s"Spaced Linear P=$p views=$views")
+            dut.clock.step(3)
+          }
+        }
+      }
     } finally { Files.deleteIfExists(weightFile); Files.deleteIfExists(biasFile) }
   }
 

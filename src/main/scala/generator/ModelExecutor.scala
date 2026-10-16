@@ -159,6 +159,8 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int,
     io.status.sourceIsB := handler.io.status.sourceIsB
     io.status.stageStarted := state === launch
     io.status.stageFinished := state === execute && handler.io.write.completed
+    StageMeasurements.report(io.status, 1, Seq(stages.map(_.io.in.fire).foldLeft(false.B)(_ || _)),
+      Seq(stages.map(_.io.out.fire).foldLeft(false.B)(_ || _)), 0.U, false.B, false.B, false.B)
     StreamChecks.assertStable(io.out)
   } else {
     val banked = Module(new BankedModelExecutor(model, parallelism, precision, chainOperators, eliminateViews))

@@ -156,3 +156,5 @@ partitioning/broadcast, output-address queues, and connection of physical commit
 accounting to the global lane-drain barrier. The current executor and its final
 write completion remain unchanged. Softmax remains scalar; independent instances
 may own complete normalization groups only.
+
+The subsequent [parallel Linear milestone](parallel-linear.md) implements external neuron-partitioned feeders and independent Linear scalar lanes. Conv parameter parallelism remains outstanding.

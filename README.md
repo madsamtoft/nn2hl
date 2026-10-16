@@ -38,7 +38,7 @@ FPGA synthesis and implementation are performed using Vivado.
 - [Makefile](Makefile): public workflows; [config.mk](config.mk): shared defaults.
 - [training/Makefile](training/Makefile) and [extract/Makefile](extract/Makefile): training/export and extraction/inspection recipes.
 
-Model execution supports batch size 1 and a single tensor chain. `PARALLELISM=1` retains the original executor and remains the Make default. P=2/4 support banked scalar sequential/MaxPool lanes, with explicit scalar stage fallbacks for Conv, Linear and Softmax.
+Model execution supports batch size 1 and a single tensor chain. `PARALLELISM=1` retains the original executor and remains the Make default. P=2/4 support banked scalar sequential/MaxPool/Linear lanes, with explicit scalar stage fallbacks for Conv and Softmax.
 
 ## Environment
 
@@ -106,7 +106,7 @@ Generate the Chisel/RTL implementation for a model with:
 make compile-model MODEL=simple_mnist PARALLELISM=1
 ```
 
-Parallel execution replicates scalar operator chains at the stage level and shares partitioned activation banks. See [parallel scalar execution](docs/parallel-scalar-execution.md) for supported stages, fallback reports, verification and measured timing. Node verification remains P=1.
+Parallel execution replicates scalar operator chains at the stage level and shares partitioned activation banks. See [parallel scalar execution](docs/parallel-scalar-execution.md) for supported stages, fallback reports, verification and measured timing. Saved node references also support P=2/4. See [parallel Linear](docs/parallel-linear.md) for neuron partitions, parameter capacity and measured scaling.
 
 The generator constructs the model from reusable implementations of the supported neural-network operators.
 

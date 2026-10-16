@@ -1,5 +1,20 @@
 namespace eval project {}
 
+proc project::parameter_files {rtl_files} {
+    set result {}
+    foreach rtl $rtl_files {
+        set fd [open $rtl r]
+        set contents [read $fd]
+        close $fd
+        foreach {match init_file} [regexp -all -inline {\.INIT_FILE\("([^"]+)"\)} $contents] {
+            set path [file normalize [file join $::repo_root $init_file]]
+            if {![file isfile $path]} { error "Parameter initialization file missing: $path" }
+            lappend result $path
+        }
+    }
+    return [lsort -unique $result]
+}
+
 proc project::create {} {
     set build_dir [file normalize [cfg::require BUILD_DIR]]
     set rtl_dir [file normalize [cfg::require RTL_DIR]]
@@ -11,6 +26,9 @@ proc project::create {} {
     set sources [lsort -unique [concat $rtl_files $wrappers]]
     set headers [lsort -unique [concat [util::find_files $rtl_dir {.vh .svh}] [util::find_files [cfg::get WRAPPER_DIR ""] {.vh .svh}]]]
     set memory_files [lsort -unique [concat [util::find_files $rtl_dir {.hex .mem}] [util::find_files [cfg::get PARAMETER_DIR ""] {.hex .mem}]]]
+    # Include exactly the referenced generated partitions, without stale banks
+    # from other models or test elaborations in the same generated directory.
+    set memory_files [lsort -unique [concat $memory_files [project::parameter_files $rtl_files]]]
 
     if {$mode eq "default"} {
         set constraints [util::find_files [cfg::require XDC_DIR] {.xdc}]

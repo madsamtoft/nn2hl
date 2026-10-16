@@ -10,8 +10,8 @@ import model._
 
 object BankedExecutionStage {
   def parallel(stage: StagePlan): Boolean = stage.head.node match {
-    case _: ConvNode | _: LinearNode | _: SoftmaxNode => false
-    case _: MaxPoolNode | _: ReLUNode | _: RequantizeNode | _: TanhNode | _: FlattenNode | _: ReshapeNode => true
+    case _: ConvNode | _: SoftmaxNode => false
+    case _: LinearNode | _: MaxPoolNode | _: ReLUNode | _: RequantizeNode | _: TanhNode | _: FlattenNode | _: ReshapeNode => true
     case _ => false
   }
   def lanes(stage: StagePlan, requested: Int): Int = if (parallel(stage)) requested else 1
@@ -52,10 +52,14 @@ class BankedExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: 
   }
   val results = Seq.fill(executionLanes)(Module(new Queue(new AddressedResult, 2)))
   val cores = (0 until executionLanes).map { lane =>
-    val core = Module(new ExecutionStage(model, plan, 1, precision))
+    val linearLane = plan.head.node match {
+      case _: LinearNode => Some(LinearLane(lane, parallelism))
+      case _ => None
+    }
+    val core = Module(new ExecutionStage(model, plan, 1, precision, linearLane))
     core.suggestName(s"lane_$lane")
     val work = if (BankedExecutionStage.parallel(plan))
-      LaneWork(lane, parallelism, (plan.output.elements + parallelism - 1 - lane) / parallelism)
+      plan.laneWork(lane, parallelism)
       else LaneWork(0, 1, plan.output.elements)
     val assigned = work.outputs
     core.io.control.start := io.start && (assigned > 0).B
@@ -74,7 +78,7 @@ class BankedExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: 
       dispatcher.io.requests(lane) := traversal.io.request
     } else {
       // Compile-time fallback: exactly one scalar core and one original ROM
-      // pair per Conv/Linear stage. Traversal still uses the shared bank fabric.
+      // pair per Conv stage. Traversal still uses the shared bank fabric.
       val tap = Wire(new TraversalRequest(1, capacity, width))
       plan.accessPattern match {
         case p: Window =>

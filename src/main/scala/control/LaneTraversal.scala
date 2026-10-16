@@ -20,6 +20,24 @@ class LaneTraversal(pattern: AccessPattern, outputs: Int, lane: Int, parallelism
   when(io.start) { busy := (lane < outputs).B; output := lane.U }
 
   pattern match {
+    case p: Sequential if p.broadcastOutputs.nonEmpty =>
+      require(p.axis.isEmpty && p.passes == 1 && !p.finalFlatPass)
+      require(p.broadcastOutputs.contains(outputs))
+      val feature = RegInit(0.U(counterWidth(p.elements).W))
+      val end = feature === (p.elements - 1).U
+      io.request.address(0) := LaneTraversal.physical(feature, p.elements, storage, capacity)
+      io.request.enable(0) := busy
+      io.request.first := busy && feature === 0.U
+      io.request.endGroup := busy && end
+      io.request.last := busy && end && finalOutput
+      when(busy && io.advance) {
+        feature := Mux(end, 0.U, feature + 1.U)
+        when(end) {
+          output := output + parallelism.U
+          when(finalOutput) { busy := false.B }
+        }
+      }
+      when(io.start) { feature := 0.U }
     case p: Sequential =>
       require(p.axis.isEmpty && p.passes == 1 && p.broadcastOutputs.isEmpty)
       io.request.address(0) := LaneTraversal.physical(output, p.elements, storage, capacity)
@@ -90,7 +108,7 @@ class LaneTraversal(pattern: AccessPattern, outputs: Int, lane: Int, parallelism
         x := initialX.U; y := initialY.U; kx := 0.U; ky := 0.U
         address := (initialAddress & ((BigInt(1) << aw) - 1)).U
       }
-    case _ => throw new IllegalArgumentException("Lane traversal supports sequential work and MaxPool only")
+    case _ => throw new IllegalArgumentException("Lane traversal supports sequential, Linear and MaxPool work only")
   }
 }
 
@@ -104,6 +122,6 @@ object LaneTraversal {
       val gap = MuxCase(0.U, (1 until elements / block).reverse.map { b =>
         (index >= (b * block).U) -> (b * (stride - block)).U
       })
-      index + gap
+      index +& gap
   }
 }

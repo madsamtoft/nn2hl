@@ -1,5 +1,9 @@
 # Banked scalar-lane execution
 
+This records the sequential/MaxPool integration milestone. The subsequent
+[parallel Linear milestone](parallel-linear.md) replaces the Linear fallback
+described below; the earlier cycle/timing tables remain historical evidence.
+
 `ModelExecutor` selects its implementation at elaboration. P=1 retains the
 original `MemoryHandler`, shared convolution controller, stages and timing
 boundaries. P>1 selects `BankedModelExecutor`: one shared activation fabric with
@@ -258,3 +262,5 @@ assigned independently. Large-model routed timing, scaling beyond P=4, parameter
 bandwidth and BRAM granularity remain separate acceptance work. Cross-transaction
 read coalescing and per-lane fabric response delivery can reduce head blocking;
 they are deferred. No external constraints or numerical operators changed.
+
+The subsequent [parallel Linear milestone](parallel-linear.md) enables P independent scalar Linear cores and partitioned external parameter memories. The fallback and cycle tables above record the earlier milestone and are retained as historical evidence.

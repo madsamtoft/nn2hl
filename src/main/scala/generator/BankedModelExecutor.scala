@@ -161,5 +161,7 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
   io.status.sourceIsB := fabric.io.sourceIsB
   io.status.stageStarted := state === launch && fabric.io.configure.fire
   io.status.stageFinished := state === execute && fabric.io.completed
+  metrics.foreach { m => StageMeasurements.report(io.status, parallelism, m.laneInput.toSeq,
+    m.laneOutput.toSeq, m.physicalReads, m.readStall, m.writeStall, m.readConflict) }
   StreamChecks.assertStable(io.out)
 }

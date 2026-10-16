@@ -7,7 +7,7 @@ import model.QuantizedModel
 
 /** One memory-to-memory stage, with direct streams between its operators. */
 class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
-                     precision: NumericalPrecision) extends Module {
+                     precision: NumericalPrecision, linearLane: Option[LinearLane] = None) extends Module {
   val io = IO(new Bundle {
     val control = new ExecutionControl
     val in = Flipped(new TraversalStreamPort(parallelism, plan.input.bitWidth))
@@ -29,7 +29,7 @@ class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
     io.in.ready := inputPort.ready && active
     val input = TraversalTensor(inputPort, plan.head.input.shape, plan.input.bitWidth, parallelism)
     val first = if (plan.hasMemoryOperator) {
-      NodeBuilder.buildTraversalNode(model, plan.head.node, input, parallelism, precision)
+      NodeBuilder.buildTraversalNode(model, plan.head.node, input, parallelism, precision, linearLane)
     } else {
       val port = Wire(new TensorStreamPort(parallelism, plan.input.bitWidth))
       port.valid := inputPort.valid

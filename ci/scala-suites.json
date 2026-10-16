@@ -17,6 +17,7 @@
     "controller.LaneTraversalSpec",
     "generator.BankedReadDispatcherSpec",
     "model.ParallelExecutionSpec",
+    "model.ParallelLinearSpec",
     "model.MemoryHandlerOperatorsSpec",
     "model.QuantizationTransitionSpec",
     "model.SequentialExecutionSpec",

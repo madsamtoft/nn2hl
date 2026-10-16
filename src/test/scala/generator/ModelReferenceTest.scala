@@ -15,7 +15,7 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
   private val parallelism = sys.props.get("parallelism").map(_.toInt).getOrElse(1)
 
   require(repetitions > 0, s"Expected a positive reference vector count, got $repetitions")
-  require(parallelism == 1, "ModelReferenceTest measures the implemented P=1 execution; P>1 values are projections only")
+  require(parallelism > 0 && chisel3.util.isPow2(parallelism), "Node execution requires power-of-two parallelism")
 
   println(s"Testing model: $modelName")
   println(s"Selected model reference source: $referenceSource; node references: integer")
@@ -53,21 +53,23 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
             input.length shouldBe inputInfo.shape.product
             expected.length shouldBe outputInfo.shape.product
 
-            val maxCycles = timeoutCycles(model, node, parallelism)
+            val maxCycles = if (parallelism == 1) timeoutCycles(model, node, 1)
+              else timeoutCycles(model, node, 1) * 2L +
+                (inputInfo.shape.product.toLong + outputInfo.shape.product.toLong) * 16L + 256L
 
-            val executionCycles = if (isStreamingNode(node)) {
+            val executionCycles = if (isStreamingNode(node) && parallelism == 1) {
               transferTensor(dut.clock, dut.io.in, dut.io.out, input, expected, s"${node.name}: $inputPath -> $outputPath")
             } else {
               val inputCycles = sendTensor(dut.clock, dut.io.in, input)
               val outputCycles = receiveTensor(dut.clock, dut.io.out, expected, maxCycles, s"${node.name}: $inputPath -> $outputPath")
               dut.io.out.valid.expect(false.B)
-              dut.io.in.ready.expect(true.B)
+              if (parallelism == 1) dut.io.in.ready.expect(true.B)
               inputCycles + outputCycles
             }
             // The initial clock establishes the idle handshake state for the first transaction.
             val setupCycles = if (vectorIndex == 0) 1L else 0L
             val cycles = setupCycles + executionCycles
-            info(s"${node.name}\n${formatCycleCount(cycles, parallelism)}")
+            info(s"${node.name}\nMeasured cycles: $cycles at implemented P=$parallelism")
           }
         }
       } finally {
