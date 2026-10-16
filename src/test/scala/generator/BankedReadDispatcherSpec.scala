@@ -52,6 +52,8 @@ class BankedReadDispatcherSpec extends AnyFlatSpec with ChiselScalatestTester {
         var ticks = 0
         var otherProgress = false
         var saturation = false
+        var retireRefill = 0
+        val trace = java.security.MessageDigest.getInstance("SHA-256")
         while (consumed.exists(_ < 25) && ticks < 2000) {
           for (l <- 0 until p) {
             val n = assigned(l)
@@ -74,6 +76,15 @@ class BankedReadDispatcherSpec extends AnyFlatSpec with ChiselScalatestTester {
             dut.io.response.bits.data(l).poke(returning.map(_.values(l)).getOrElse(0).S)
           }
           val returnFire = returning.nonEmpty && dut.io.response.ready.peek().litToBoolean
+          val readFire = dut.io.read.valid.peek().litToBoolean && dut.io.read.ready.peek().litToBoolean
+          if (readFire && returnFire) retireRefill += 1
+          val events = Vector.tabulate(p) { l =>
+            val out = dut.io.operands(l)
+            val take = out.valid.peek().litToBoolean && out.ready.peek().litToBoolean
+            s"${dut.io.advance(l).peek().litToBoolean}:${dut.io.reserved(l).peek().litValue}:$take:" +
+              (if (take) s"${out.bits.data(0).peek().litValue}:${out.bits.first.peek().litToBoolean}:${out.bits.endGroup.peek().litToBoolean}:${out.bits.last.peek().litToBoolean}" else "-")
+          }
+          trace.update(s"$ticks:$readFire:$returnFire:${events.mkString("|")}\n".getBytes(java.nio.charset.StandardCharsets.UTF_8))
           if (dut.io.read.valid.peek().litToBoolean && dut.io.read.ready.peek().litToBoolean) {
             val mask = dut.io.read.bits.laneValid.map(_.peek().litToBoolean).toVector
             val values = Vector.tabulate(p) { l =>
@@ -103,9 +114,12 @@ class BankedReadDispatcherSpec extends AnyFlatSpec with ChiselScalatestTester {
           dut.clock.step(); ticks += 1
         }
         assert(assigned.forall(_ == 25) && consumed.forall(_ == 25) && saturation)
+        assert(retireRefill > 0, "The stress must exercise simultaneous metadata retirement/refill")
         if (p > 1) assert(otherProgress, "A held lane blocked independent consumers")
         dut.io.busy.expect(false.B)
         info(s"P=$p delivered ${consumed.toVector} in $ticks clocks; independent_progress=$otherProgress")
+        info(s"DISPATCHTRACE P=$p sha256=${trace.digest().map(b => f"${b & 255}%02x").mkString}")
+        info(s"P=$p simultaneous_retire_refill=$retireRefill")
       }
     }
   }

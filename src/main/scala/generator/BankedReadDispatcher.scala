@@ -55,15 +55,20 @@ class BankedReadDispatcher(capacity: Int, lanes: Int, width: Int, depth: Int = 8
       packetMetadata.last(l) := io.requests(l).last
     }
   }
-  io.response.ready := metadata.io.deq.valid && queues.zipWithIndex.map { case (q, l) =>
-    !metadata.io.deq.bits.active(l) || q.io.enq.ready
-  }.reduce(_ && _) && !reset.asBool
+  // Every returning lane already owns an operand FIFO entry: credit is reserved
+  // before the request and released only when the scalar consumes that operand.
+  // Rechecking metadata/queue readiness here is redundant and feeds its RAM-read
+  // mux through fabric slot reuse and request reservation back into traversal.
+  io.response.ready := !reset.asBool
   metadata.io.deq.ready := io.response.fire
   when(io.response.valid) {
     assert(metadata.io.deq.valid, "Activation return without traversal metadata")
     assert(io.response.bits.tag === 0.U)
     assert(io.response.bits.laneValid.asUInt === metadata.io.deq.bits.active.asUInt)
-    assert(io.response.ready, "Reserved operand FIFO capacity was lost")
+    for (l <- 0 until lanes) {
+      assert(!metadata.io.deq.bits.active(l) || queues(l).io.enq.ready,
+        "Reserved operand FIFO capacity was lost")
+    }
   }
   for (l <- 0 until lanes) {
     io.advance(l) := reserve && eligible(l)
