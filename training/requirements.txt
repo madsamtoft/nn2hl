@@ -4,3 +4,4 @@ onnx
 onnxscript
 onnxruntime
 numpy
+pyserial
