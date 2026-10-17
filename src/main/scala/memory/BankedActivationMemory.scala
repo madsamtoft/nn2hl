@@ -84,6 +84,16 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
     val pendingMask = Wire(Vec(parallelism, Vec(parallelism, Bool())))
     val responseData = Wire(Vec(parallelism, SInt(dataWidth.W)))
 
+    // Address equality is independent of arbitration. Share each symmetric
+    // row comparison across banks instead of comparing against a selected
+    // address after lane priority. Candidate lanes already match the same bank.
+    val equalRows = Vector.tabulate(slots) { slot =>
+      Vector.tabulate(parallelism) { lane =>
+        Vector.tabulate(lane) { other =>
+          banking.row(requests(slot).address(lane)) === banking.row(requests(slot).address(other))
+        }
+      }
+    }
     for (bank <- 0 until parallelism) {
       // Static slot/lane selection avoids rotating dynamic Vec reads followed
       // by binary selection and another decode. Compute each slot's lowest
@@ -91,14 +101,20 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
       // circular one-hot priority. Arbitration order and registers are unchanged.
       val local = (0 until slots).map { slot =>
         val lanes = VecInit((0 until parallelism).map { lane =>
-          readUsed(slot) && needed(slot)(lane) && banking.bank(requests(slot).address(lane)) === bank.U
+          needed(slot)(lane) && banking.bank(requests(slot).address(lane)) === bank.U
         })
         val chosen = PriorityEncoderOH(lanes.asUInt)
         val address = Mux1H((0 until parallelism).map(l => chosen(l) -> requests(slot).address(l)))
         for (l <- 0 until parallelism) {
-          slotMasks(bank)(slot)(l) := lanes(l) && requests(slot).address(l) === address
+          val duplicate = (0 until parallelism).map { other =>
+            val sameRow = if (l == other) true.B else equalRows(slot)(l max other)(l min other)
+            chosen(other) && sameRow
+          }.reduce(_ || _)
+          slotMasks(bank)(slot)(l) := lanes(l) && duplicate
         }
-        (lanes.asUInt.orR, address)
+        // An unused slot cannot win; its validity need not fan out through
+        // every lane's priority and broadcast logic.
+        (readUsed(slot) && lanes.asUInt.orR, address)
       }
       val candidates = VecInit(local.map(_._1)).asUInt
       val afterHead = VecInit(local.zipWithIndex.map { case ((valid, _), slot) => valid && slot.U >= readHead }).asUInt
@@ -162,19 +178,38 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
     val writes = Reg(Vec(slots, new BankedWriteRequest(capacity, parallelism, dataWidth)))
     val remaining = RegInit(VecInit(Seq.fill(slots)(VecInit(Seq.fill(parallelism)(false.B)))))
     val writeGrant = Wire(Vec(parallelism, Bool()))
-    val writeLane = Wire(Vec(parallelism, UInt(math.max(1, log2Ceil(parallelism)).W)))
+    val writeSelect = Wire(Vec(parallelism, Vec(parallelism, Bool())))
+    val writeAddress = Wire(Vec(parallelism, UInt(math.max(1, log2Ceil(capacity)).W)))
+    val writeData = Wire(Vec(parallelism, SInt(dataWidth.W)))
+    val headWrite = writes(writeHead)
+    val headRemaining = remaining(writeHead)
     for (bank <- 0 until parallelism) {
       val candidates = VecInit((0 until parallelism).map { lane =>
-        remaining(writeHead)(lane) && banking.bank(writes(writeHead).address(lane)) === bank.U
+        headRemaining(lane) && banking.bank(headWrite.address(lane)) === bank.U
       })
       writeGrant(bank) := running && active && writeUsed(writeHead) && candidates.asUInt.orR
-      writeLane(bank) := (if (parallelism == 1) 0.U(1.W) else PriorityEncoder(candidates.asUInt))
+      // Keep the lowest-lane grant one-hot through selection and commit.
+      // Encoding then dynamically indexing the packet adds a decode/mux cone
+      // to every bank; neither data selection nor a binary lane is needed by ready.
+      writeSelect(bank) := PriorityEncoderOH(candidates.asUInt).asBools
+      writeAddress(bank) := Mux1H(writeSelect(bank), headWrite.address)
+      writeData(bank) := Mux1H(writeSelect(bank), headWrite.data)
     }
     val written = VecInit((0 until parallelism).map { lane =>
-      (0 until parallelism).map(b => writeGrant(b) && writeLane(b) === lane.U).reduce(_ || _)
+      (0 until parallelism).map(b => writeGrant(b) && writeSelect(b)(lane)).reduce(_ || _)
+    })
+    // Every remaining lane commits this cycle iff their banks are distinct.
+    // Evaluate that per slot before head selection, keeping queue availability
+    // independent of lane priority, payload muxes and the physical grant cone.
+    val lastWrite = VecInit((0 until slots).map { slot =>
+      val conflicts = for (lane <- 0 until parallelism; other <- 0 until lane) yield {
+        remaining(slot)(lane) && remaining(slot)(other) &&
+          banking.bank(writes(slot).address(lane)) === banking.bank(writes(slot).address(other))
+      }
+      !conflicts.foldLeft(false.B)(_ || _)
     })
     val writeRetire = running && writeUsed(writeHead) &&
-      (remaining(writeHead).asUInt & ~written.asUInt) === 0.U
+      (!headRemaining.asUInt.orR || (active && lastWrite(writeHead)))
     io.write.ready := running && active && !finalQueued && (writeCount < slots.U || writeRetire)
     when(written.asUInt.orR) { committed := committed + PopCount(written) }
     for (lane <- 0 until parallelism) {
@@ -217,8 +252,8 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
       memory.io.readEnable := readGrant(bank) && isSource
       memory.io.readRow := banking.row(grantAddress(bank))
       memory.io.writeEnable := writeGrant(bank) && isDestination
-      memory.io.writeRow := banking.row(writes(writeHead).address(writeLane(bank)))
-      memory.io.writeData := writes(writeHead).data(writeLane(bank))
+      memory.io.writeRow := banking.row(writeAddress(bank))
+      memory.io.writeData := writeData(bank)
     }
 
     io.configure.ready := running && !active && readCount === 0.U && writeCount === 0.U &&
@@ -245,6 +280,8 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
     // Verification-only history catches duplicates across transactions as well
     // as within one beat, without adding a capacity-sized bitmap to FPGA RTL.
     Verification {
+      assert(writeRetire === (running && writeUsed(writeHead) &&
+        (headRemaining.asUInt & ~written.asUInt) === 0.U), "Write retirement must match physical commits")
       assert(readCount === PopCount(readUsed), "Read reservation accounting mismatch")
       assert(writeCount === PopCount(writeUsed), "Write queue accounting mismatch")
       assert(committed <= enqueued && enqueued <= length, "Write commit accounting mismatch")

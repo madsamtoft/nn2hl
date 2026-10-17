@@ -69,6 +69,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
     var readOps = Vector.empty[(Int, Int)]
     var readCycles = Vector.empty[(Int, Int)]
     var writeOps = Vector.empty[(Int, Int, Int)]
+    var writeCycles = Vector.empty[String]
     def step(): Unit = {
       val reset = dut.reset.peek().litValue != 0 || dut.io.restart.peek().litToBoolean
       val oldCommitted = dut.io.committed.peek().litValue
@@ -85,6 +86,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
           val address = dut.probe.writeRow(i).peek().litValue.toInt * lanes + i % lanes
           assert(address < capacity && !reset)
           writeOps :+= ((i / lanes, address, dut.probe.writeData(i).peek().litValue.toInt))
+          writeCycles :+= s"$cycle:${i / lanes}:$address:${dut.probe.writeData(i).peek().litValue}"
           commits += 1
         }
       }
@@ -170,6 +172,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
       assert(actual.map { case (_, a, d) => a -> d }.toMap == values.toMap)
       assert(actual.map(_._1).distinct == Seq(if (load) 0 else if (dut.io.sourceIsB.peek().litToBoolean) 1 else 0))
       info(s"WRITE P=$lanes values=${values.size} cycles=$ticks input_stalls=$stalls")
+      info(s"WRITETRACE P=$lanes values=${values.size} sha256=${traceFingerprint(writeCycles.drop(startWrites).mkString("|"))}")
       step()
       dut.io.completed.expect(false.B)
     }
@@ -181,6 +184,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
       var held = false
       var saturated = false
       var heldOutput = false
+      var responses = Vector.empty[String]
       val release = if (stall) dut.slots * lanes + 12 else 0
       val bound = release + (requests.size + dut.slots) * (lanes + 8)
       while (received < requests.size && ticks < bound) {
@@ -199,7 +203,10 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
             val expected = if (!r.active(l)) 0 else if (!r.enabled(l)) r.padding(l) else values(r.address(l))
             dut.io.response.bits.data(l).expect(expected.S)
           }
-          if (ready) received += 1 else heldOutput = true
+          if (ready) {
+            responses :+= s"$cycle:${r.tag}:${dut.io.response.bits.data.map(_.peek().litValue).mkString(",")}"
+            received += 1
+          } else heldOutput = true
         }
         held = valid && !dut.io.read.ready.peek().litToBoolean
         if (ticks < release && sent == dut.slots && held) saturated = true
@@ -219,7 +226,10 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
       val fingerprint = java.security.MessageDigest.getInstance("SHA-256")
         .digest(trace.getBytes(java.nio.charset.StandardCharsets.UTF_8)).map(b => f"${b & 255}%02x").mkString
       info(s"READTRACE P=$lanes transactions=$received sha256=$fingerprint")
+      info(s"RESPONSETRACE P=$lanes transactions=$received sha256=${traceFingerprint(responses.mkString("|"))}")
     }
+    private def traceFingerprint(trace: String): String = java.security.MessageDigest.getInstance("SHA-256")
+      .digest(trace.getBytes(java.nio.charset.StandardCharsets.UTF_8)).map(b => f"${b & 255}%02x").mkString
   }
 
   for (p <- Seq(1, 2, 4, 8)) {
