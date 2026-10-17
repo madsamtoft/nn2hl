@@ -16,6 +16,7 @@ from onnx import TensorProto, helper, numpy_helper
 import generate_reference as generator
 from reference import io as reference_io
 from reference.onnx_reference import quantize_reference, requantize_reference
+from reference.provenance import validate_references, ProvenanceError
 
 
 class ReferenceSourceTest(unittest.TestCase):
@@ -163,6 +164,58 @@ class ReferenceSourceTest(unittest.TestCase):
             self.assertEqual(manifest["onnxruntime_graph_optimization"], "ORT_DISABLE_ALL")
             self.assertEqual(manifest["onnx_sha256"], hashlib.sha256(self.onnx_path.read_bytes()).hexdigest())
             self.assertGreater(manifest["integer_vs_onnx"][0]["different_elements"], 0)
+            self.assertEqual(manifest["schema_version"], 2)
+            self.assertEqual(manifest["test_indices"], [0, 1])
+            self.assertEqual(manifest["vector_sha256"], {
+                name: hashlib.sha256(values).hexdigest() for name, values in self.vectors(source).items()})
+            self.assertEqual(validate_references(self.model, source, 2, self.config,
+                self.directory(source), self.artifacts)["status"], "provenance-validated")
+
+    def test_reduced_generation_removes_stale_indices_and_obsolete_generated_nodes(self):
+        self.generate()
+        old = self.directory() / 'nodes/obsolete'
+        old.mkdir()
+        (old / 'input_001.hex').write_text('01\n')
+        (old / 'output_001.hex').write_text('01\n')
+        with contextlib.redirect_stdout(io.StringIO()):
+            generator.generate_model(self.model, 1, 42, self.config)
+        self.assertFalse(old.exists())
+        self.assertFalse(any('_001.hex' in name for name in self.vectors()))
+        self.assertEqual(validate_references(self.model, 'integer', 1, self.config,
+            self.directory(), self.artifacts)['status'], 'provenance-validated')
+
+    def test_failed_generation_cannot_leave_a_valid_manifest_or_use_legacy_escape(self):
+        self.generate()
+        with patch.object(generator, 'generate_node_references', side_effect=RuntimeError('injected failure')), \
+             contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(RuntimeError, 'injected failure'):
+            generator.generate_model(self.model, 2, 42, self.config)
+        self.assertFalse((self.directory() / 'reference.json').exists())
+        with self.assertRaisesRegex(ProvenanceError, 'generation incomplete'):
+            validate_references(self.model, 'integer', 2, self.config,
+                self.directory(), self.artifacts, allow_legacy=True)
+
+    def test_generation_preserves_unrelated_files_but_preflight_rejects_foreign_hex(self):
+        self.generate()
+        note = self.directory() / 'input_notes.hex'
+        archived = self.directory() / 'archive/input_999.hex'
+        archived.parent.mkdir()
+        for path in (note, archived):
+            path.write_text('preserve debugging evidence\n')
+        self.generate()
+        for path in (note, archived):
+            self.assertEqual(path.read_text(), 'preserve debugging evidence\n')
+        with self.assertRaisesRegex(ProvenanceError, 'vector file set'):
+            validate_references(self.model, 'integer', 2, self.config, self.directory(), self.artifacts)
+
+    def test_nonpositive_counts_preserve_existing_references(self):
+        self.generate()
+        before = self.vectors()
+        manifest = (self.directory() / 'reference.json').read_bytes()
+        for count in (0, -1):
+            with self.assertRaisesRegex(ValueError, 'positive'):
+                generator.generate_model(self.model, count, 42, self.config)
+        self.assertEqual(before, self.vectors())
+        self.assertEqual(manifest, (self.directory() / 'reference.json').read_bytes())
 
     def test_final_reshape_with_batch_keeps_the_same_serialization(self):
         self.metadata["outputs"][0].update(tensor="output", shape=[1, 2, 2])

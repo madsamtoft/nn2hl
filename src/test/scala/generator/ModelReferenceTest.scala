@@ -19,6 +19,7 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
 
   println(s"Testing model: $modelName")
   println(s"Selected model reference source: $referenceSource; node references: integer")
+  private val provenance = validateReferences(modelName, repetitions)
   private val model = ModelLoader.load(modelName)
 
   model.nodes.foreach { node =>
@@ -26,9 +27,14 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
       val inputInfo = nodeInputInfo(model, node)
       val outputInfo = nodeOutputInfo(model, node)
       val vectorDirectory = nodeVectorDirectory(modelName, node)
-      val vectors = referenceVectorPaths(vectorDirectory).take(repetitions)
-      require(vectors.size == repetitions,
-        s"Expected $repetitions node vectors in $vectorDirectory, found ${vectors.size}")
+      // Decode and check lengths before elaboration, not after starting a simulator.
+      val vectors = referenceVectorPaths(vectorDirectory, repetitions).map { case (inputPath, outputPath) =>
+        val input = readHex(inputPath, inputInfo.bits, inputInfo.signed)
+        val expected = readHex(outputPath, outputInfo.bits, outputInfo.signed)
+        input.length shouldBe inputInfo.shape.product
+        expected.length shouldBe outputInfo.shape.product
+        (inputPath, outputPath, input, expected)
+      }
 
       println(s"Compiling node: ${node.name}")
 
@@ -46,12 +52,7 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
           dut.io.out.ready.poke(false.B)
           dut.clock.step()
 
-          for (((inputPath, outputPath), vectorIndex) <- vectors.zipWithIndex) {
-            val input = readHex(inputPath, inputInfo.bits, inputInfo.signed)
-            val expected = readHex(outputPath, outputInfo.bits, outputInfo.signed)
-
-            input.length shouldBe inputInfo.shape.product
-            expected.length shouldBe outputInfo.shape.product
+          for (((inputPath, outputPath, input, expected), vectorIndex) <- vectors.zipWithIndex) {
 
             val maxCycles = if (parallelism == 1) timeoutCycles(model, node, 1)
               else timeoutCycles(model, node, 1) * 2L +

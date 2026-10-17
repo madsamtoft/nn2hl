@@ -17,12 +17,21 @@ Run commands from the repository root. Standalone Scala tests usually do not nee
 | All operator suites | `make test-operators` | Selects `operators.*` only |
 | Scala compilation | `sbt compile` | Compiles production Scala; does not generate FPGA RTL |
 | Complete model | `make test-model MODEL=simple_mnist PARALLELISM=1` | Existing extracted model and matching reference vectors required |
+| Bounded transfer watchdogs | `sbt -Dsimulator=verilator "testOnly testutil.TensorTransferSpec"` | Four regressions exercise blocked load/drain, delayed readiness and strict phase budgets; no model artifacts |
+| Complete-model protocol stress | `sbt -Dsimulator=verilator -Dnn2hl.verify=true -Dmodel=mnist_int8 -Dtests=1 -Dparallelism=4 "testOnly top.ModelTopTest -- -z deterministic"` | Saved integer references; P=1/2/4 only; bubbles, sustained/final-beat stalls, repeated inferences and reset cancellation. Stress clocks are excluded from benchmarks |
 | Individual model nodes | `make test-nodes MODEL=simple_mnist PARALLELISM=1` | Existing extracted model and matching reference vectors required |
 | One trained model end to end | `make test-single MODEL=simple_mnist PARALLELISM=1` | Trains, extracts, generates references, verifies model and nodes |
 | Operator tests plus configured models | `make test MODEL=all PARALLELISM=1` | Retrains each configured model; does not select every Scala suite |
 | Every Scala suite | `sbt test` | Model-dependent suites need matching artifacts, references, and JVM properties |
 
 For shared scheduling/storage changes, include affected `generator`, `controller`, and `memory` suites: `make test-operators` does not cover them. Broaden to model verification when integration behavior changes. Configured models may encounter current graph/operator constraints; see [architecture](architecture.md).
+
+At P=1/2/4, `ModelTopTest` runs the ordinary saved-vector comparison and a
+separate deterministic stress test. To run the ordinary cycle measurement
+alone, append `-- -z reference` to `testOnly top.ModelTopTest`. Both input
+loading and output draining are bounded without adding handshake clocks.
+See [complete-model robustness](functional-robustness.md) for seeds, observed
+coverage, diagnostics, saved-artifact commands and validation results.
 
 Automatic chaining is enabled by default. For a comparison with one stored stage per operator, use `sbt -Dnn2hl.chainOperators=false -Dmodel=mnist_int8 -Dtests=1 -Dsimulator=verilator "testOnly top.ModelTopTest"`. The property is forwarded to forked tests and generators; `sbt -Dnn2hl.chainOperators=false "runMain top.FPGATop mnist_int8 1"` emits the fallback FPGA implementation. Keep baseline/candidate RTL and reports in separate directories when comparing. The cycle comparison and routed evidence for this change are recorded in [operator chaining](operator-chaining.md).
 
@@ -90,6 +99,13 @@ Additional Linux validation used one existing vector per model/node: all 6 `simp
 ## Reference-source regression tests
 
 Run `python3 -B -m unittest discover -s verification -p 'test_*.py' -v` for synthetic ONNX/integer generation, deterministic inputs, serialization, provenance isolation, and Make argument propagation. These tests create temporary artifacts and do not train models. Run `sbt "testOnly testutil.ReferenceSourceSpec"` for Scala vector-path selection, and repeat with `-DreferenceSource=onnx` to check the selected source in forked tests.
+
+The same selections now cover the shared strict provenance preflight, vector
+hashes, exact canonical indices, identity/precision failures and explicit legacy
+compatibility. Ordinary saved artifacts with older manifests need an intentional
+`ALLOW_LEGACY_REFERENCES=true` Make override or
+`-Dnn2hl.allowLegacyReferences=true` for sbt; logs label them UNVERIFIED and
+available identity mismatches still fail. See [the provenance policy](verification.md#provenance-preflight-and-legacy-compatibility).
 
 The same Python command covers extraction of equal/changed Q/DQ formats, ordered conversions around shape nodes, signed values, zero points, rounding and saturation against original ONNX quantizer outputs. `sbt "testOnly model.QuantizationTransitionSpec operators.RequantizeTest"` covers explicit-node loading, existing requantization arithmetic, stalls, shape changes and restart without model artifacts. For affected existing models, re-extract only their ONNX (for example `python3 -B -m training.extract artifacts/mnist_int8.onnx`), regenerate both source directories with the same seed, then run `test-nodes` and `test-model`. This does not require training or an FPGA build.
 

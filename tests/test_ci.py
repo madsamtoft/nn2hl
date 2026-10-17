@@ -4,21 +4,72 @@ from pathlib import Path
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import yaml
 
 from ci.generate_models import generate
 from ci.check_references import check_output, KNOWN_SOFTMAX
-from ci.run_scala import check_discovery, check_reports
+from ci.run_scala import check_discovery, check_reports, main as run_scala
 
 
 class CiTest(unittest.TestCase):
+    def test_parallel_model_runs_forward_configuration_and_preserve_each_report(self):
+        suites = ['generator.ModelReferenceTest', 'top.ModelTopTest']
+        import json
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp), contextlib.redirect_stdout(io.StringIO()):
+            Path('ci').mkdir()
+            Path('ci/scala-suites.json').write_text(json.dumps({'unit': [], 'model': suites}))
+
+            def sbt(command, check):
+                self.assertTrue(check)
+                self.assertIn(f'-Dparallelism={parallelism}', command)
+                self.assertNotIn('-Dparallelism=1', command)
+                if command[-1] == 'ciDiscover':
+                    Path('target').mkdir(exist_ok=True)
+                    Path('target/ci-suites.txt').write_text('\n'.join(suites))
+                else:
+                    self.assertEqual(command[-1], 'testOnly ' + ' '.join(suites))
+                    reports = Path('target/test-reports')
+                    reports.mkdir()
+                    for suite in suites:
+                        count = 2 if suite == 'top.ModelTopTest' else 1
+                        cases = f'<testcase name="P={parallelism}"/>' * count
+                        (reports / f'TEST-{suite}.xml').write_text(
+                            f'<testsuite name="{suite}" tests="{count}">{cases}</testsuite>')
+
+            for parallelism in (2, 4):
+                with patch('sys.argv', ['run_scala', 'model', '--parallelism', str(parallelism)]), \
+                     patch('ci.run_scala.subprocess.run', side_effect=sbt), \
+                     patch('ci.check_references.check_model', return_value=1):
+                    run_scala()
+            for parallelism in (2, 4):
+                report = Path(f'build/ci-results/model-ci_chain_int8-integer-p{parallelism}/reports/TEST-top.ModelTopTest.xml')
+                self.assertIn(f'P={parallelism}', report.read_text())
+
+    def test_model_reports_reject_missing_protocol_stress(self):
+        suites = ['generator.ModelReferenceTest', 'top.ModelTopTest']
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+            reports = Path(tmp)
+            for suite in suites:
+                (reports / f'TEST-{suite}.xml').write_text(
+                    f'<testsuite name="{suite}" tests="1"><testcase/></testsuite>')
+            with self.assertRaisesRegex(RuntimeError, 'both ordinary reference and protocol stress'):
+                check_reports(reports, suites, model_nodes=1)
+            (reports / 'TEST-top.ModelTopTest.xml').write_text(
+                '<testsuite name="top.ModelTopTest" tests="2"><testcase/><testcase/></testsuite>')
+            self.assertEqual(check_reports(reports, suites, model_nodes=1)['top.ModelTopTest'], 2)
+
     def test_triggers_and_all_required_stages(self):
         workflow = yaml.load(Path('.github/workflows/tests.yml').read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(workflow['on']['push']['branches'], ['main'])
         self.assertEqual(workflow['on']['pull_request']['branches'], ['main'])
         self.assertIn('workflow_dispatch', workflow['on'])
         self.assertEqual(set(workflow['jobs']), {'python', 'scala', 'models'})
+        model_commands = '\n'.join(step.get('run', '') for step in workflow['jobs']['models']['steps'])
+        for p in (2, 4):
+            self.assertIn(f'python -m ci.run_scala model --model ci_chain_int8 --source integer --parallelism {p}',
+                          model_commands)
         for job in workflow['jobs'].values():
             for step in job['steps']:
                 self.assertNotIn('continue-on-error', step)

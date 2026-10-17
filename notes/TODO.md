@@ -1,8 +1,9 @@
 # Development roadmap
 
 Reprioritized 2026-10-17 after reviewing implementation, tests, CI, model
-definitions and saved evaluation records. This review changed documentation
-only; it did not rerun simulation or Vivado. Recorded passes below describe
+definitions and saved evaluation records. The initial review changed documentation
+only; the subsequent functional-robustness milestone is recorded below and in
+[its validation report](../docs/functional-robustness.md). Recorded passes describe
 exercised cases, not formal equivalence or board execution.
 
 ## Scope and established baseline
@@ -46,35 +47,37 @@ L = substantial artifact preparation or FPGA evaluation.
 
 ### 1. Functional robustness and numerical confidence
 
-- [ ] **Extend complete-model protocol stress, crediting existing coverage.**
-  `ParallelExecutionSpec`, `ParallelConvSpec`, `ParallelLinearSpec`,
-  `BankedActivationMemorySpec`, `BankedReadDispatcherSpec`, `TensorViewSpec`
-  and `SequentialExecutionSpec` already cover many conflicts, partial lanes,
-  stalls and restarts. The gap is their composition with extracted models:
-  [ModelTopTest](../src/test/scala/top/ModelTopTest.scala) uses helpers without
-  sustained randomized stalls or reset during inference. Add reproducible
-  P=1/2/4 schedules for input bubbles, long output stalls including the final
-  beat, consecutive vectors, and reset with reads/results/writes outstanding.
-  Include odd output counts and fewer outputs than lanes. Check accepted-beat
-  order, stable stalled payload/metadata, exact output, one final marker and
-  clean reload without data from the canceled inference. Add only cases not
-  already established by focused suites.
-- [ ] **Bound input progress as well as output progress.**
-  `TestUtils.sendTensor` waits indefinitely for readiness while model tests
-  disable the simulator timeout. A broken load/restart can hang before the
-  output watchdog applies. Bound transaction phases and report model/P, seed,
-  phase and accepted beat at timeout. Keep ordinary cycle measurements
-  separate so stress schedules do not contaminate benchmarks.
-- [ ] **Validate provenance at ordinary verification entry points.**
-  Seeds, source-separated directories, hashes and `reference.json` already
-  exist; `ci.check_references` validates CI fixtures. Ordinary node/model
-  tests read HEX without the same manifest preflight. Generation leaves old
-  indices/node directories; node tests sort available pairs and take the
-  requested count. They now reject too few vectors, but can still select
-  stale indices. Require exact requested indices and matching artifact,
-  parameter, source and precision identity for reported runs; define how
-  legacy manifest-free directories are handled. Reject changed hashes,
-  stale precision and missing indices before simulation.
+- [x] **Extend complete-model protocol stress, crediting existing coverage.**
+  `ModelTopTest` now runs two deterministic schedules at P=1/2/4 using the
+  selected saved vectors. MNIST and the two-vector, 63-output pooling fixture
+  pass input bubbles, early next-input readiness waits, sustained/final-beat
+  output stalls, consecutive inference, partial-input reset, active reset and
+  held-final-response reset. The existing CI mixed-chain fixture also passes
+  at P=4 with three outputs, covering fewer outputs than lanes. Exact values,
+  accepted ordering/counts, stable payload/masks/last, one accepted final
+  marker, cancellation and reload are checked. See the
+  [coverage matrix, seeds and results](../docs/functional-robustness.md).
+  Existing focused memory/operator tests were not duplicated.
+- [x] **Bound input progress as well as output progress.**
+  `sendTensor` now has a finite budget, and `receiveTensor` bounds every
+  stepped clock, including accepted transfers. Stress phases and guards are
+  bounded and identify model/P, schedule, phase, accepted counts and interface
+  state on failure. Four helper regressions pass. Ordinary MNIST cycle counts
+  remain 4,701,797 / 2,346,486 / 1,173,628 at P=1/2/4; stress clocks are separate.
+- [x] **Validate provenance at ordinary verification entry points.**
+  Ordinary node/model suites and CI now share a strict preflight for model,
+  ONNX, parameter and vector SHA256 identities, source, precision and exact
+  canonical indices. New v2 manifests bind every model/node HEX file; duplicate
+  indices/names, stale or missing files and interrupted generation are rejected
+  before simulation. Legacy data requires an explicit opt-in, validates all
+  available identities and is labeled UNVERIFIED with missing guarantees;
+  incomplete v2 manifests cannot bypass checks. See the
+  [policy and commands](../docs/verification.md#provenance-preflight-and-legacy-compatibility)
+  and [validation record](../docs/reference-provenance.md). Saved MNIST data was
+  not regenerated: all 16 nodes and the ordinary model pass at P=1/2/4 in
+  explicitly labeled legacy compatibility, retaining 4,701,797 / 2,346,486 /
+  1,173,628 model cycles. Strict CI node/model verification also passes with
+  deterministically revalidated, byte-identical CI HEX files.
 - [ ] **Separate integer correctness from ONNX semantic agreement.**
   Generation already computes and records both sources. Saved MNIST evidence
   records one output differing from ONNX by one unit; the CI Softmax fixture
@@ -105,11 +108,13 @@ L = substantial artifact preparation or FPGA evaluation.
   guards and rejection of unsupported Conv attributes and graph shapes;
   extraction success must not imply hardware support.
 
-Exit: a small coverage matrix identifies each case, responsible suite, seed and
-result at P=1/2/4. CI currently runs model fixtures with hardcoded P=1 in
-`ci/run_scala.py`, although unit suites exercise several P values. Add the
-smallest representative P=2/4 complete-fixture runs, preserving suite discovery
-and nonempty JUnit checks rather than multiplying every job indiscriminately.
+The [protocol coverage matrix](../docs/functional-robustness.md) records exercised
+cases and deterministic schedules. CI now accepts P=1/2/4 and selects the
+same mixed-chain integer fixture at all three P values, preserving discovery,
+nonempty JUnit checks and separate report directories. Hosted CI/cold-cache
+validation remains distinct from local runs. Reference provenance enforcement
+is complete; additional Softmax groups, layout/quantization combinations and
+broader numerical source-comparison coverage above remain open.
 
 ### 2. General hardware cleanup and resource overhead
 
@@ -229,12 +234,11 @@ Report unsupported or resource-limited configurations explicitly.
 
 ### 5. Documentation and workflow reproducibility
 
-- [ ] Reconcile stale guidance: root and `src/test/AGENTS.md` still describe
-  P=1-only execution; `docs/ci.md` suite counts predate the current inventory;
-  `docs/verification.md` says short node vector sets silently reduce coverage,
-  but `ModelReferenceTest` now rejects them. Document the remaining stale-index
-  and provenance gap precisely. Link one support/evidence matrix from the
-  architecture/testing/verification docs instead of duplicating changing counts.
+- [ ] Reconcile remaining support guidance: root and `src/test/AGENTS.md`
+  still describe P=1-only execution. The verification guide and CI docs now
+  describe strict provenance and exact node coverage. Link one support/evidence
+  matrix from architecture/testing/verification instead of duplicating changing
+  support claims or suite counts.
 - [ ] Preserve CI fixture/hash checks, deterministic seed support, source
   separation and suite/JUnit guards. Capture hosted CI/cold-cache results
   and exact dependency versions with evidence; local validation does not

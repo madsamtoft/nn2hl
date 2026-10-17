@@ -12,6 +12,15 @@
 
 ChiselTest elaborates hardware for functional simulation with Treadle or native Verilator. Tests do not require a prior `compile-model` run and do not consume its saved `FPGATop` RTL. Verilator tests simulate emitted RTL for the test top. `ModelTopTest` exercises the tensor interface, not the UART wrapper. FPGA flow details belong in [fpga.md](fpga.md); test selection for development belongs in [testing.md](testing.md).
 
+At P=1/2/4 the complete-model suite also runs two deterministic protocol
+schedules against the same saved vectors: input bubbles, early offered input,
+sustained output backpressure, repeated inference and reset during loading,
+active execution and a held final response. Load/drain budgets cover all
+stepped clocks and report transaction progress on failure. Stress clocks are
+separate from the ordinary `Measured cycles` record. See
+[functional robustness](functional-robustness.md) for the coverage matrix,
+schedule seeds, replay commands and limits of the exercised evidence.
+
 ## Data flow and prerequisites
 
 1. Prepare QAT ONNX, extracted `model.json`, and parameter HEX files using [training](training.md).
@@ -38,7 +47,7 @@ The entry point is [verification/generate_reference.py](../verification/generate
 | `--requantize-fractional-bits` | 32 | `REQUANTIZE_FRACTIONAL_BITS=32` |
 | `--softmax-fractional-bits` | 24 | `SOFTMAX_FRACTIONAL_BITS=24` |
 
-Use positive vector counts. The Python CLI accepts arbitrary integers without validating positivity; Scala model/node tests reject nonpositive counts. Keep precision defaults for hardware comparisons.
+Use positive vector counts. Generation and Scala verification reject nonpositive counts before writing or consuming vectors. Keep precision defaults for hardware comparisons.
 
 Inputs are NumPy random integers uniformly sampled across the full quantized input range, shaped from JSON, then cast to the specified integer dtype. These are synthetic vectors, not MNIST evaluation samples. `--seed` makes input generation reproducible for the same shape/type and software environment; it does not seed training. With `--all`, each model initializes its own RNG using the supplied seed.
 
@@ -70,9 +79,21 @@ Indices have at least three decimal digits. Names replace characters outside let
 
 Each file contains one uppercase hexadecimal value per line, without headers or shape metadata. NumPy flattens in C order (channel, row, column for `[C,H,W]`). Signed values are encoded as two's complement; line width comes from the reference array dtype. INT8 typically uses two digits, INT32 accumulators eight. Some handlers retain wider intermediate dtypes. Scala derives the semantic width, signedness, and element count from model metadata, validates that encoded values fit that width, and decodes accordingly; do not infer the tensor shape solely from a file.
 
-`reference.json` records model/node sources, seed, requested count, precision, shapes, quantization, original ONNX output name, software versions, ONNX/JSON/parameter hashes, and source-comparison results. Generation rejects a manifest declaring another source before overwriting vectors. Existing integer directories without a manifest remain supported.
+`reference.json` retains model/node sources, seed, count, precision, shapes,
+quantization, ONNX output, software versions, artifact hashes and numerical
+source-comparison results. New manifests add `schema_version: 2`, explicit
+`test_indices: [0, ..., N-1]`, and `vector_sha256`, mapping each model/node HEX
+path relative to the reference directory to its SHA256. HEX serialization and
+numerical expectations are unchanged. Sanitized expanded-node names must be
+unique. Generation rejects a manifest declaring another source before writing.
 
-Generation overwrites the indices requested within the selected source, but does not remove older vectors or obsolete node directories. The manifest describes the requested indices only. After changing models or precision, ensure that all vectors being consumed were regenerated for those settings; do not mix files from different runs.
+Generation invalidates the old manifest and leaves `.reference-in-progress`
+while writing. Success removes obsolete generated input/output HEX pairs and
+empty node directories, atomically replaces the manifest, then clears the
+marker. Unrelated files are not deleted. Failed/interrupted generation is
+rejected even in compatibility mode. Preserve a failing corpus before rerunning
+generation; a new manifest must come from recomputation, not from hashing
+unverified old data and declaring it trusted.
 
 For deterministic inputs:
 
@@ -82,7 +103,13 @@ make test-model MODEL=simple_mnist PARALLELISM=1 TEST_VECTORS=3
 make test-nodes MODEL=simple_mnist PARALLELISM=1 TEST_VECTORS=3
 ```
 
-`ModelTopTest` requires exact indices `000` through the requested count minus one. `ModelReferenceTest` lexically sorts available input/output pairs per node and takes up to the requested count; fewer available pairs can silently reduce coverage. Both default to three vectors in direct sbt runs, while Make defaults to one. For integer mode, the Scala path helper retains its fallback from `verification/vectors/<model>` to `reference/vectors/<model>`. ONNX mode only reads `verification/vectors/onnx/<model>` and never falls back to integer vectors.
+Both `ModelTopTest` and `ModelReferenceTest` require canonical indices `000`
+through the requested count minus one; node tests no longer sort/take another
+available pair. Direct sbt defaults to three vectors; Make defaults to one.
+The integer path helper retains the historical directory fallback to
+`reference/vectors/<model>`, subject to the same preflight rules. ONNX mode
+only reads `verification/vectors/onnx/<model>` and never falls back to integer
+references.
 
 To compare sources without retraining:
 
@@ -94,6 +121,79 @@ make test-nodes MODEL=mnist REFERENCE_SOURCE=onnx PARALLELISM=1
 ```
 
 The last command checks integer node references stored alongside the ONNX model expectations. Source selection propagates through existing recursive reference/verification targets; targets that already train still train. Direct Python accepts `--reference-source onnx`; direct sbt uses `-DreferenceSource=onnx`, forwarded to the forked test JVM.
+
+## Provenance preflight and legacy compatibility
+
+Ordinary node/model entry points and `ci.check_references` share
+[`verification.reference.provenance`](../verification/reference/provenance.py).
+Before elaboration, it validates:
+
+- Model name, selected model reference source and integer node reference source.
+- Current ONNX, extracted JSON and every extracted parameter file against the
+  manifest's SHA256 identities; the parameter filename set must also match.
+- Both quantization precision settings and the original-operator ONNX policy
+  (`ORT_DISABLE_ALL`). Numerical source differences remain a separate check.
+- A positive cohort size, explicit consecutive indices without duplicates,
+  exact model/node file sets, and every vector's recorded SHA256. Missing,
+  empty, modified, stale or aliased files such as `input_0.hex` alongside
+  `input_000.hex` fail. Obsolete node directories and sanitized-name collisions
+  fail as well. Identical payload values at different legitimate indices are
+  allowed; duplicate indices/aliases are not.
+
+Requesting K vectors from a manifest containing N is allowed when `0 < K <= N`;
+verification uses exactly indices `0..K-1`. The whole declared cohort must still
+be coherent and hash-valid. Extra files outside the manifest cohort are rejected,
+not silently ignored. Scala decodes semantic widths and checks tensor lengths
+before starting the affected simulator.
+
+Validation hashes each resolved file path once per preflight, once per suite rather
+than per node/vector/cycle. `ModelTopTest` reuses its validated, decoded vectors
+for ordinary and stress cases. Independent suites perform independent checks;
+there is no persistent trust cache that can hide edits between invocations.
+CI also validates the counterpart corpus before comparing source outputs, and
+retains its exact per-element reviewed Softmax differences. No tolerance or
+requirement of universal integer-versus-ONNX equality is introduced.
+
+The Scala adapter runs Python's standard library only, without importing
+NumPy, ONNX Runtime or training code. It has a 60-second subprocess bound.
+Run from the repository root; default executable is `python3` (`python` on
+Windows). Override the executable with `-Dnn2hl.referencePython=/path/to/python`.
+Preflight errors include model, source, index, artifact, failed condition and
+expected/observed identity or state.
+
+**Strict is the default.** Missing/partial legacy manifests are rejected before
+simulation. For an intentional historical comparison, explicitly pass
+`ALLOW_LEGACY_REFERENCES=true` to Make, or
+`-Dnn2hl.allowLegacyReferences=true` to sbt. The validator always checks all
+available identities and the exact file/index layout, and logs
+`UNVERIFIED legacy compatibility` plus the missing guarantees. It never labels
+this data fully provenance-validated. Available contradictions, incomplete v2
+manifests, unsupported schema versions and in-progress markers cannot be bypassed.
+
+Manifest-free integer compatibility requires exactly the requested canonical
+cohort, because no larger declared cohort is known. Legacy ONNX references must
+still explicitly identify source, integer node origin, artifact/parameter
+identities, precision, cohort size and disabled-optimization policy; only their
+missing vector attestation/version/index fields may use compatibility mode.
+A missing ONNX manifest is never guessed from integer data.
+
+For example, retain existing historical MNIST files without rewriting them:
+
+```bash
+make test-model MODEL=mnist TEST_VECTORS=1 PARALLELISM=1 ALLOW_LEGACY_REFERENCES=true
+make test-nodes MODEL=mnist TEST_VECTORS=1 PARALLELISM=1 ALLOW_LEGACY_REFERENCES=true
+
+# Read-only preflight; omit --allow-legacy for strict validation.
+python3 -B -m verification.reference.provenance --model mnist_int8 --source integer --tests 1 --allow-legacy
+```
+
+CI has no legacy opt-in: its generated references must pass strict validation.
+Legacy comparisons establish only the recorded checks and exact numerical
+agreement, not historical HEX provenance. Full validation requires a fresh
+reference cohort generated from the identified artifacts with the chosen seed.
+Hashes establish consistency with the manifest, not authenticity or correctness
+of the reference algorithm. Keep artifacts/vectors immutable during a run;
+preflight is a snapshot, not continuous monitoring or a signed attestation.
 
 ## Commands and test structure
 
@@ -123,6 +223,7 @@ The following targets are defined by the root Makefile. Python-only targets requ
 | `TEST_VECTORS` | 1 | Python generation count and Scala requested count |
 | `REFERENCE_SOURCE` | `integer` | Model expectation source and vector directory; nodes stay integer |
 | `REFERENCE_SEED` | Unset | Optional reproducible Python input seed |
+| `ALLOW_LEGACY_REFERENCES` | `false` | Explicitly permit legacy comparisons labeled UNVERIFIED; available identity mismatches still fail |
 | `PARALLELISM` | 1 | Scalar baseline; node/model tests also support 2 and 4 |
 | `SIMULATOR` | `verilator` | Simulator selection for suites using `SimulationBackend` |
 | Precision variables | 32 / 24 | Reference precision; see the discrepancy below |
@@ -143,7 +244,7 @@ make test-single MODEL=simple_mnist PARALLELISM=1 TEST_VECTORS=3
 
 `make test MODEL=all` retrains the five configured models; it is not every Scala suite. Avoid `make all` for a single ordered preparation/verification run: its independent prerequisites can duplicate training or overlap writes under parallel Make.
 
-Tests are under `src/test/scala/`. `operators` covers arithmetic/activations and standalone operator behavior; `controller` covers traversal/layout/window addressing; `memory` covers tensor storage; `generator` contains planner, connection, shared-memory, and sequential-execution regressions as well as model-node verification. `model.ModelLoaderTest` depends on selected extracted data. Use [testing.md](testing.md) to select the narrowest affected suites. CI currently selects `operators.*` and the artifact-independent simulator compatibility regression.
+Tests are under `src/test/scala/`. `operators` covers arithmetic/activations and standalone operator behavior; `controller` covers traversal/layout/window addressing; `memory` covers tensor storage; `generator` contains planner, connection, shared-memory, and sequential-execution regressions as well as model-node verification. `model.ModelLoaderTest` depends on selected extracted data. Use [testing.md](testing.md) to select the narrowest affected suites. CI selects the reviewed unit/model inventory and rejects missing reports or incomplete node coverage; see [CI coverage](ci.md).
 
 Direct sbt runs need explicit model properties to avoid default-count differences:
 
@@ -200,6 +301,6 @@ Use identical source artifacts, runtime policy and input hashes when reproducing
 
 ## Limits
 
-Random vectors test only sampled behavior, with one vector by Make default. No training quality/accuracy evaluation or exhaustive arithmetic proof is implemented by these commands. Generation reports ONNX-versus-integer differences but does not require equality; exact hardware checks use the selected source. Node count truncation and stale files can reduce or invalidate coverage. Shared reference/hardware assumptions can hide errors.
+Random vectors test only sampled behavior, with one vector by Make default. No training quality/accuracy evaluation or exhaustive arithmetic proof is implemented by these commands. Generation reports ONNX-versus-integer differences but does not require equality; exact hardware checks use the selected source. Strict provenance preflight rejects incomplete or stale cohorts; explicit legacy compatibility retains the reported missing guarantees. Shared reference/hardware assumptions can still hide numerical errors.
 
 Functional simulation does not establish synthesis success, board pin correctness, timing closure, power/resource suitability, or UART/physical FPGA correctness. The Vivado workflow provides reports and programming, but no automated host/board inference comparison. Use [fpga.md](fpga.md) for those separate stages.

@@ -1,8 +1,5 @@
 import re
 
-from .io import write_hex
-from .operators import NODE_HANDLERS
-
 def get_node_tensor(node, field):
     value = node.get(field)
     if isinstance(value, str): return value
@@ -72,6 +69,7 @@ def node_directory(output_directory, name):
     return output_directory / "nodes" / name
 
 def write_node_reference(output_directory, name, test_index, input_values, output_values):
+    from .io import write_hex
     directory = node_directory(output_directory, name)
     write_hex(directory / f"input_{test_index:03d}.hex", input_values)
     write_hex(directory / f"output_{test_index:03d}.hex", output_values,)
@@ -81,6 +79,7 @@ def strip_batch(values):
     else: return values
 
 def generate_node_references(model_json, parameters, quantized_tensors, output_directory, test_index, config):
+    from .operators import NODE_HANDLERS
     input_name = model_json["inputs"][0]["name"]
     values = {input_name: strip_batch(quantized_tensors[input_name])}
 

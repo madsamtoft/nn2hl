@@ -88,21 +88,37 @@ object TestUtils {
     port.bits.last.expect((beat == beats - 1).B, s"$clue last, beat $beat")
   }
 
-  /** Sends one tensor and returns the number of clock cycles consumed by its handshakes. */
-  def sendTensor(clock: Clock, port: TensorStreamPort, values: Seq[BigInt]): Long = {
+  /** Port state is evaluated only on failure, keeping ordinary transfer timing unchanged. */
+  def tensorPortState(port: TensorStreamPort): String =
+    s"valid=${port.valid.peek().litToBoolean} ready=${port.ready.peek().litToBoolean} " +
+      s"last=${port.bits.last.peek().litToBoolean} " +
+      s"laneValid=${port.bits.laneValid.map(_.peek().litToBoolean).mkString("[", ",", "]")} " +
+      s"data=${port.bits.data.map(_.peek().litValue).mkString("[", ",", "]")}"
+
+  /** Bounded loading; checking the budget adds no simulation clocks. */
+  def sendTensor(clock: Clock, port: TensorStreamPort, values: Seq[BigInt],
+                 maxCycles: Long = 1000000L, clue: String = ""): Long = {
+    require(maxCycles > 0, s"Maximum cycle count must be positive, got $maxCycles")
     val beats = tensorTransferCount(values.length, port.bits.data.length)
     var cycles = 0L
     port.valid.poke(false.B)
+
+    def step(accepted: Int): Unit = {
+      if (cycles >= maxCycles) {
+        fail(s"$clue phase=load cycles=$cycles limit=$maxCycles " +
+          s"accepted_input_beats=$accepted/$beats accepted_output_beats=0 ${tensorPortState(port)}")
+      }
+      clock.step()
+      cycles += 1
+    }
 
     for (beat <- 0 until beats) {
       pokeTensorTransfer(port, values, beat)
       port.valid.poke(true.B)
       while (!port.ready.peek().litToBoolean) {
-        clock.step()
-        cycles += 1
+        step(beat)
       }
-      clock.step()
-      cycles += 1
+      step(beat)
       port.valid.poke(false.B)
     }
     cycles
@@ -116,20 +132,23 @@ object TestUtils {
     var cycles = 0L
     port.ready.poke(false.B)
 
-    for (beat <- 0 until beats) {
-      while (!port.valid.peek().litToBoolean && cycles < maxCycles) {
-        clock.step()
-        cycles += 1
+    def step(accepted: Int): Unit = {
+      if (cycles >= maxCycles) {
+        fail(s"$clue phase=drain cycles=$cycles limit=$maxCycles " +
+          s"accepted_output_beats=$accepted/$beats ${tensorPortState(port)}")
       }
+      clock.step()
+      cycles += 1
+    }
 
-      if (!port.valid.peek().litToBoolean) {
-        fail(s"$clue output beat $beat did not become valid within $maxCycles cycles")
+    for (beat <- 0 until beats) {
+      while (!port.valid.peek().litToBoolean) {
+        step(beat)
       }
 
       expectTensorTransfer(port, expected, beat, clue)
       port.ready.poke(true.B)
-      clock.step()
-      cycles += 1
+      step(beat)
       port.ready.poke(false.B)
     }
     cycles
@@ -233,7 +252,7 @@ object TestUtils {
   }
 
   def nodeVectorDirectory(modelName: String, node: ModelNode): Path = {
-    val directoryName = node.name.replaceAll("[^A-Za-z0-9._-]+", "_").stripPrefix("_").stripSuffix("_")
+    val directoryName = node.name.replaceAll("[^A-Za-z0-9._-]+", "_").replaceAll("^_+|_+$", "")
     vectorDirectory(modelName).resolve("nodes").resolve(directoryName)
   }
 
