@@ -4,7 +4,7 @@ QUANT_MODEL ?= simple_mnist_int8
 PARALLELISM ?= 1
 
 # These board/part defaults come from the supplied GCD example. Change together.
-FPGA_PART ?= xc7a200tfbv484-1
+FPGA_PART ?= xc7a200tfbv484-2
 FPGA_BOARD ?=
 FPGA_TOP ?= FPGATop
 FPGA_PROJECT ?= nn_$(QUANT_MODEL)

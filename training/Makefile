@@ -13,6 +13,7 @@ train:
 		--dataset $(DATASET) \
 		--batch-size $(BATCH_SIZE) \
 		--epochs $(EPOCHS) \
+		--device $(DEVICE) \
 		--learning-rate $(LEARNING_RATE)
 
 # Shared Python environment for training, extraction, and reference generation.

@@ -27,6 +27,7 @@ ONNX_FILES    ?=
 BATCH_SIZE    ?= 64
 EPOCHS        ?= 5
 LEARNING_RATE ?= 1e-3
+DEVICE        ?= cpu
 
 TEST_VECTORS ?= 1
 REFERENCE_SOURCE ?= integer

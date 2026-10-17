@@ -31,7 +31,7 @@ def parse_args(argv=None):
     parser.add_argument("--batch-size", type=positive_int, default=64)
     parser.add_argument("--epochs", type=positive_int, default=5)
     parser.add_argument("--learning-rate", type=float, default=1e-3)
-    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="auto")
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="cpu")
 
     parser.add_argument("--max-batches", type=positive_int,
                         help="Limit batches per epoch for a smoke test")
