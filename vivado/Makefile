@@ -33,7 +33,7 @@ define RUN_FLOW
 	exit $$status
 endef
 
-.PHONY: project synth build program reports clean
+.PHONY: project synth build program reports gui clean
 
 project:
 	$(call RUN_FLOW,project,ooc,out_of_context)
@@ -58,6 +58,12 @@ endif
 
 reports:
 	if test -d "$(FPGA_BUILD_ROOT)"; then find "$(FPGA_BUILD_ROOT)" -type f \( -name '*.rpt' -o -name '*.log' \); else echo "No reports yet: $(FPGA_BUILD_ROOT)"; fi
+
+gui:
+	@xpr="$$(find "$(FPGA_BUILD_ROOT)" -type f -name "$(FPGA_PROJECT).xpr" -print -quit)"; \
+	test -n "$$xpr" || { echo "No Vivado project found. Run make fpga-project first."; exit 1; }; \
+	echo "Opening Vivado project: $$xpr"; \
+	$(VIVADO_COMMAND) -mode gui "$$xpr"
 
 # Remove all Vivado flow outputs and the latest-run message files.
 clean:
