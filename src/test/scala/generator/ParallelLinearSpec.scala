@@ -75,7 +75,7 @@ class ParallelLinearSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "reconstruct every original parameter from uneven banks without padding" in {
-    for (p <- Seq(1,2,4); k <- Seq(1,3,7); n <- Seq(1,2,4,7,9)) {
+    for (p <- Seq(1,2,4,8); k <- Seq(1,3,7); n <- Seq(1,2,4,7,9)) {
       val original = values(n*k)
       val banks = LinearParameterBanks.partition(original,n,k,p)
       assert(banks.map(_.size).sum == original.size)
@@ -85,7 +85,7 @@ class ParallelLinearSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  for(p <- Seq(2,4)) {
+  for(p <- Seq(2,4,8)) {
     it should s"keep parameter banks aligned with independently stalled scalar recipients P=$p" in {
       val k=5; val n=9; val m=fixture(k,n,tail=false)
       val input=values(k); val expected=golden(m,input,false)
@@ -127,7 +127,7 @@ class ParallelLinearSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  for (p <- Seq(1,2,4); (k,n) <- Seq((1,1),(3,2),(5,4),(7,9))) {
+  for (p <- Seq(1,2,4,8); (k,n) <- Seq((1,1),(3,2),(5,4),(7,9))) {
     it should s"preserve exact reductions, bias wrapping, tails and repeated models K=$k N=$n P=$p" in {
       val m = fixture(k,n,tail=true)
       test(new ModelExecutor(m,p)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
@@ -144,7 +144,7 @@ class ParallelLinearSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  for (p <- Seq(1,2,4)) {
+  for (p <- Seq(1,2,4,8)) {
     it should s"measure unchanged scalar work with neuron scaling at P=$p" in {
       val m=fixture(63,32,tail=true)
       test(Verification.withEnabled(true) { new LinearMetricsHarness(m,p) })
@@ -197,7 +197,7 @@ class ParallelLinearSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  for(p <- Seq(2,4)) {
+  for(p <- Seq(2,4,8)) {
     it should s"retain separately stored requantization and element-wise stages P=$p" in {
       val m=fixture(7,9,tail=true)
       test(new ModelExecutor(m,p,chainOperators=false)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
@@ -213,7 +213,7 @@ class ParallelLinearSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  for(p <- Seq(2,4)) {
+  for(p <- Seq(2,4,8)) {
     it should s"align delayed responses and channel-spaced features under write stalls and reset P=$p" in {
       val m=fixture(15,9,tail=false)
       val base=ExecutionPlan.build(m)

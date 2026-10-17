@@ -22,7 +22,7 @@ class LaneTraversalSpec extends AnyFlatSpec with ChiselScalatestTester {
     ("large strides", PoolWindow(Seq(2, 5, 7), Seq(2, 3), Seq(3, 4), Seq(0, 0, 1, 2), 8), 35),
     ("empty assignments", PoolWindow(Seq(1, 1, 1), Seq(1, 1), Seq(1, 1), Seq(0, 0, 0, 0), 8), 1),
     ("entirely padded windows", PoolWindow(Seq(2, 2, 3), Seq(1, 2), Seq(2, 1), Seq(3, 4, 2, 3), 8), 9))
-  for (lanes <- Seq(1, 2, 4); (name, p, stride) <- cases) {
+  for (lanes <- Seq(1, 2, 4, 8); (name, p, stride) <- cases) {
     it should s"preserve addresses and lane-local boundaries for $name at P=$lanes" in {
       val capacity = p.channels * stride
       val storage = if (stride == p.shape.tail.product) StorageLayout.Packed

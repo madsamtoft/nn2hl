@@ -42,7 +42,7 @@ class BankedLaneDeliveryHarness(p: Int) extends Module {
 
 class BankedReadDispatcherSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "reserved independent lane delivery"
-  for (p <- Seq(1, 2, 4)) {
+  for (p <- Seq(1, 2, 4, 8)) {
     it should s"hold a stalled lane without blocking other lanes or changing accepted metadata at P=$p" in {
       test(new BankedReadDispatcher(17, p, 8, 4)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         val assigned = Array.fill(p)(0)
@@ -124,7 +124,7 @@ class BankedReadDispatcherSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  for (p <- Seq(2, 4)) {
+  for (p <- Seq(2, 4, 8)) {
     it should s"broadcast one physical read into independently stalled scalar operand queues at P=$p" in {
       test(Verification.withEnabled(true) { new BankedLaneDeliveryHarness(p) })
         .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>

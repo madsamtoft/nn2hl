@@ -127,7 +127,7 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  for (p <- Seq(1, 2, 4); pool <- Seq(false, true); stalls <- Seq(false, true)) {
+  for (p <- Seq(1, 2, 4, 8); pool <- Seq(false, true); stalls <- Seq(false, true)) {
     it should s"preserve scalar chains and assigned windows with stalls=$stalls and repeated models at P=$p pool=$pool" in {
       val model = fixture(pool)
       if (p == 1) test(new ModelExecutor(model, p)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
@@ -147,7 +147,7 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
       }
   }
 
-  for (p <- Seq(1, 2, 4)) {
+  for (p <- Seq(1, 2, 4, 8)) {
     it should s"hold addressed results while the banked write interface is saturated at P=$p" in {
       val model = fixture(pool = false)
       val plan = ExecutionPlan.build(model)
@@ -207,7 +207,7 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  for (p <- Seq(2, 4)) {
+  for (p <- Seq(2, 4, 8)) {
     it should s"cancel outstanding lane responses and writes on reset then reload at P=$p" in {
       val model = fixture(pool = true)
       test(Verification.withEnabled(true) { new BankedModelExecutor(model, p, NumericalPrecision.fromSystemProperties) })

@@ -222,9 +222,9 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
     }
   }
 
-  for (p <- Seq(1, 2, 4)) {
+  for (p <- Seq(1, 2, 4, 8)) {
     it should s"preserve capacity, mapping, conflicts, broadcast and FIFO delivery at P=$p" in {
-      val capacity = 17
+      val capacity = math.max(17, p * p + 1)
       val geometry = ActivationBanking(capacity, p)
       assert(geometry.depths.sum == capacity && geometry.depths.max - geometry.depths.min <= 1)
       test(Verification.withEnabled(true) { new ObservedBankedMemory(capacity, p, 4) })
@@ -299,7 +299,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
     }
 
     it should s"retain channel-spaced addresses and cancel queues on reset/restart at P=$p" in {
-      val capacity = 31
+      val capacity = math.max(31, p * p + 1)
       test(Verification.withEnabled(true) { new ObservedBankedMemory(capacity, p, 2) })
         .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
           val d = new Driver(dut, capacity, p)
@@ -417,7 +417,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
     }
   }
 
-  for (p <- Seq(1, 2, 4); invalid <- Seq("read", "write", "duplicate", "length", "duplicate-beat")
+  for (p <- Seq(1, 2, 4, 8); invalid <- Seq("read", "write", "duplicate", "length", "duplicate-beat")
        if invalid != "duplicate-beat" || p > 1) {
     it should s"reject invalid $invalid transactions at P=$p" in {
       intercept[ChiselAssertionError] {

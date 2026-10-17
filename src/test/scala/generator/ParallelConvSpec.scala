@@ -88,7 +88,7 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  for(lanes <- Seq(1,2,4); (p,i) <- shapes.zipWithIndex) {
+  for(lanes <- Seq(1,2,4,8); (p,i) <- shapes.zipWithIndex) {
     it should s"preserve exact reductions, wrapping, tails and repeated models case=$i P=$lanes" in {
       val m=fixture(p,tail=true)
       test(new ModelExecutor(m,lanes)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
@@ -104,7 +104,7 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  for(lanes <- Seq(2,4)) {
+  for(lanes <- Seq(2,4,8)) {
     it should s"retain separately stored Conv tails and restart P=$lanes" in {
       val p=Window(2,3,5,7,2,2,0); val m=fixture(p,true); val input=values(p.elements)
       test(new ModelExecutor(m,lanes,chainOperators=false)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
@@ -178,7 +178,7 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  for(lanes <- Seq(2,4); pad <- Seq(0,1)) {
+  for(lanes <- Seq(2,4,8); pad <- Seq(0,1)) {
     it should s"align delayed spaced activation responses, held writes and reset cancellation P=$lanes pad=$pad" in {
       val p=Window(3,5,3,5,2,1,pad); val m=fixture(p,false)
       val plan=ExecutionPlan.build(m).stages.head.copy(inputStorage=StorageLayout.ChannelSpaced(15,21))
@@ -251,7 +251,7 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  for(lanes <- Seq(1,2,4)) {
+  for(lanes <- Seq(1,2,4,8)) {
     it should s"measure Conv-heavy chained execution P=$lanes" in {
       val p=Window(3,8,9,11,3,1,1); val m=fixture(p,true)
       test(Verification.withEnabled(true){new LinearMetricsHarness(m,lanes)})
