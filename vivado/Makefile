@@ -5,6 +5,7 @@ SHELL := bash
 
 VIVADO_DIR ?= vivado
 include $(VIVADO_DIR)/config.mk
+FPGA_MESSAGE_DIR ?= $(VIVADO_DIR)/messages
 
 ifeq ($(OS),Windows_NT)
 VIVADO_COMMAND = MSYS2_ARG_CONV_EXCL='*' MSYS_NO_PATHCONV=1 "$(FPGA_VIVADO_WINDOWS)"
@@ -22,7 +23,7 @@ BITSTREAM = $(FPGA_BUILD_ROOT)/board/$(FPGA_PROJECT).bit
 # $(call RUN_FLOW,stage,output-subdirectory,synthesis-mode)
 define RUN_FLOW
 	mkdir -p "$(FPGA_BUILD_ROOT)/$(2)"
-	@log="$(FPGA_BUILD_ROOT)/$(2)/vivado.log"; message_dir="$(VIVADO_DIR)/messages"; \
+	@log="$(FPGA_BUILD_ROOT)/$(2)/vivado.log"; message_dir="$(FPGA_MESSAGE_DIR)"; \
 	rm -f "$$log"; \
 	if $(VIVADO_COMMAND) -mode batch -log "$$log" -nojournal -source "$(VIVADO_DIR)/scripts/flow.tcl" -tclargs FLOW="$(1)" MODE="$(3)" BUILD_DIR="$(FPGA_BUILD_ROOT)/$(2)" $(FLOW_ARGS); then status=0; else status=$$?; fi; \
 	if "$(VIVADO_DIR)/scripts/collect_messages.sh" "$$log" "$$message_dir"; then :; else collector_status=$$?; \

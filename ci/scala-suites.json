@@ -6,6 +6,7 @@
     "controller.ReadLayoutSpec",
     "controller.SharedWindowControlSpec",
     "controller.WindowControlSpec",
+    "fpga.Uart50MHzSpec",
     "generator.DirectMemoryReadSpec",
     "generator.ExecutionPlanSpec",
     "model.TensorViewSpec",
@@ -38,7 +39,8 @@
     "operators.common.MACTest",
     "testutil.ReferenceSourceSpec",
     "testutil.SimulationBackendSpec",
-    "testutil.TensorTransferSpec"
+    "testutil.TensorTransferSpec",
+    "top.UartHeartbeatSpec"
   ],
   "model": [
     "model.ModelLoaderTest",

@@ -5,6 +5,10 @@ Investigation date: 2026-10-17. Model: `simple_mnist_int8`, P=1, precision
 `build/fpga-numerical-debug/`; that ignored directory must be archived separately
 to share the bitstream, checkpoints, raw captures and logs.
 
+For the latest onboard-USB232 retry, jumper positions remain unverified. Do not
+move onboard jumpers until the board revision/pinout is confirmed and **all
+power sources are disconnected**; see the onboard retry section below.
+
 ## Findings and confidence
 
 **The measured physical failure is input echo being interpreted as inference
@@ -30,8 +34,9 @@ passes every observed intermediate and final comparison. The physical echo is
 different from this stale RTL's simulated response; stale constants do not
 explain the captured echo.
 
-No production arithmetic, scheduler, reset, constraint, UART protocol or host
-comparison changes were made. Diagnostic tools and focused tests were added.
+The initial investigation changed no production arithmetic, scheduler, reset,
+constraint, UART protocol or host comparison. The follow-up below adds host
+transaction validation and recording; hardware remains unchanged.
 An isolated current bitstream was built and programmed into FPGA SRAM; the
 original generated RTL and existing Vivado build were preserved.
 
@@ -148,7 +153,7 @@ C order, with columns varying fastest; Linear traverses the same logical order.
 JSON's external `TensorProto.FLOAT` describes ONNX I/O; the hardware boundary
 formats are derived from extracted quantization and checked by FPGATop.
 
-## Host script audit
+## Original host script audit (before the follow-up)
 
 Source: [fpga_uart.py](../scripts/fpga_uart.py), particularly `load_tensor_sizes`,
 `load_tensor`, `read_exactly`, and `main`.
@@ -489,3 +494,568 @@ the disconnect experiment establishes the echo source. Success so far is a
 reproducible localization of the physical mismatch to the serial path, together
 with a separate demonstrated stale-artifact failure and a fully matched
 software/RTL/routed-ROM cohort for the next physical test.
+
+## Follow-up: guarded host transactions and disconnect experiment
+
+Continued 2026-10-17 from revision
+`cbad3d1326cf6e1223fdf89b4144fac025f518ee`. The original evidence directory and
+`build/fpga-numerical-debug-evidence.tar.gz` are retained unchanged. New checks,
+logs and source snapshots are under `build/fpga-uart-followup/`.
+
+### Current confirmed status
+
+- The original exact input echo remains confirmed by the preserved physical
+  captures. Its electrical source is **not yet classified**.
+- At both checks during this follow-up, the CH340 UART and Digilent JTAG devices
+  were absent; only Bluetooth/debug serial devices were enumerated. No new
+  board capture, programming or configuration readback occurred.
+- All 31 original model/reference/RTL/build artifacts retain their hashes. All
+  recorded generator, hardware and build sources match the identified build;
+  the only change among the 70 recorded source/configuration files is the
+  intentionally modified host script. Current reference implementation also
+  has no changes from the build revision.
+- Fresh recomputation into the **new** evidence directory again matches all
+  six integer-node reference outputs and the original ONNX quantized output.
+  Strict historical preflight still rejects the old manifest. Explicit legacy
+  preflight retains the same missing guarantees; these files were not upgraded
+  or silently declared provenance-validated.
+- The on-disk identified bitstream, routed DCP, exported RTL, initialization
+  audit and successful historical programming log match their archived hashes.
+  This verifies the available source-to-file cohort. It cannot establish the
+  FPGA's configuration **now**, especially if power was removed or another
+  image was programmed since the earlier capture.
+- Genuine physical inference output remains unobserved. The disconnected-wire
+  capture and the subsequent genuine-response comparison are pending physical
+  access and confirmation of the wire state.
+
+### Host behavior now implemented
+
+`scripts/fpga_uart.py --diagnostic NEW_DIR` sends a complete request and records
+all received traffic without interpreting tensor results, even if `--expected`
+is supplied. It pauses after 16 input bytes by default; `--diagnostic-prefix`
+selects another incomplete prefix. It continues the remainder of the request
+after detecting early traffic so the entire echo can be captured.
+
+Each new recording directory contains:
+
+| File | Meaning |
+| --- | --- |
+| `tx.bin` | Bytes accepted by successful host serial writes, in order |
+| `rx.bin` | All bytes returned by host reads, including stale and early traffic |
+| `events.jsonl` | UTC and monotonic elapsed timestamps; request start/end, write requests, accepted write bytes, host-drain completions, received chunks with offsets/HEX, incomplete-input guard, response boundaries, settings and artifact hashes |
+| `summary.json` | Capture/error/comparison status, byte counts, stale/early bytes, operator-reported wiring state and whether any result was interpreted |
+
+Timestamps describe **host observations**, not the exact UART bit-arrival time
+or FPGA acceptance. A write timeout can leave the physically transmitted count
+unknown; the write request and error remain recorded. Directory creation is
+exclusive: an existing capture directory is rejected rather than overwritten.
+Files are flushed as events occur. Errors and interrupted requests are retained.
+
+Ordinary inference now withholds the **final input byte**, drains the prefix
+through the host driver, and listens for `--guard-seconds` (default 0.15 s).
+Any bytes observed during this interval are a protocol error: the intended
+FPGA cannot produce a result with its input incomplete. Such traffic is never
+printed as an FPGA output or passed to the numerical comparison. The final
+byte is not sent after this error; **reset/reprogram before retrying an
+interrupted normal request**. For a one-element tensor the guard occurs before
+its only byte is sent.
+
+This deliberately avoids treating host `flush()` completion as the instant
+when the FPGA finishes receiving: a valid fast response could be queued during
+the final flush. After the final byte, normal mode accepts fragmented reads to
+the exact response size and rejects trailing bytes during another guard window.
+Unsolicited bytes already buffered before a normal request are preserved and
+rejected; input buffers are no longer silently cleared. The response deadline
+is checked even after nonempty reads.
+
+`--trace NEW_DIR` records this guarded inference path. `--bitstream PATH`
+records the supplied file's hash only. `--wiring-state` records an operator
+declaration (`unknown`, `connected`, or `fpga-tx-disconnected`), **not** an
+electrical measurement. Diagnostic exit success means recording completed,
+not that a valid inference occurred.
+
+These guards prove that traffic **observed** while input is incomplete is
+invalid. USB buffering can delay an echo beyond the guard, so absence of early
+bytes is not proof of an authentic response. This unframed protocol still
+requires a verified endpoint, wiring and bitstream. No input-length echo is
+automatically stripped or accepted as a valid transaction.
+
+Verification: **18/18 focused tests pass**. They cover stale/early/trailing data,
+fragmented valid responses queued during final flush, partial writes, timeout
+enforcement, raw recordings and timestamps, CLI paths that never print echo as
+a tensor, and preservation of existing capture directories, in addition to ROM
+decoder checks. Three real-pyserial **pseudo-terminal** scenarios also pass:
+full diagnostic echo, normal echo rejection, and a fragmented matching response.
+Those pseudo-terminal results are host integration evidence, not FPGA evidence.
+See `tests.log`, `host_pty_check.py` and `pty-results.json` in the new directory.
+No hardware changes require a new synthesis or timing run.
+
+### Exact disconnect procedure
+
+1. Reconnect the USB UART and JTAG devices if absent. Close terminal programs
+   and other serial clients. Run `python3 scripts/fpga_uart.py --list-ports`.
+   Identify the CH340 adapter by `USB VID:PID=1A86:7523`; do not select one of
+   the Digilent `0403:6010` JTAG interfaces merely because it has a serial name.
+   Port names can change after reconnection.
+2. Establish that the identified bitstream below is programmed and wait for
+   successful completion. If the FPGA lost power, do not assume its restored
+   configuration is the previous SRAM image. Keep this configuration fixed
+   through the wiring comparison.
+3. Disconnect **only FPGA UART1_TX → adapter RXD**. Keep
+   **adapter TXD → FPGA UART1_RX** and **adapter GND → FPGA/board GND** connected.
+   On the selected XDC, FPGA RX is W17 and FPGA TX is V17; verify the actual
+   board connector mapping rather than identifying a wire by colour. Leave the
+   detached receive wire insulated from other pins. A floating adapter RX can
+   produce noise; noise is not byte-perfect echo.
+4. Record that this exact wire is disconnected, then run the diagnostic command
+   below. No inference response is expected to reach the host through the
+   deliberately disconnected receive connection.
+
+Use a fresh trial directory to preserve every attempt:
+
+```bash
+mkdir -p build/fpga-uart-followup
+trial_dir=$(mktemp -d "$PWD/build/fpga-uart-followup/trial.XXXXXX")
+python3 scripts/fpga_uart.py --list-ports
+# Select the enumerated CH340 port; this is its historical name:
+uart_port=/dev/cu.usbserial-110
+
+# Check the exact identified candidate before programming, if programming is needed:
+python3 - <<'PY'
+import hashlib
+from pathlib import Path
+p = Path('build/fpga-numerical-debug/matched-build/board/nn_simple_mnist_int8.bit')
+assert hashlib.sha256(p.read_bytes()).hexdigest() == 'c4981f567c54ddd5cc4312a303c27e6d5d7f2d29065501a9253cd54139d54bad'
+print('Identified bitstream hash matches')
+PY
+openFPGALoader -c digilent --ftdi-serial 210357A7D00E \
+  build/fpga-numerical-debug/matched-build/board/nn_simple_mnist_int8.bit \
+  > "$trial_dir/program.log" 2>&1
+# Inspect program.log and wait for successful exit, 100%, isc_done=1 and done=1.
+# Only continue once the FPGA-TX-to-adapter-RX wire is confirmed disconnected:
+python3 scripts/fpga_uart.py --port "$uart_port" \
+  --model artifacts/simple_mnist_int8/model.json \
+  --input verification/vectors/simple_mnist_int8/input_000.hex \
+  --bitstream build/fpga-numerical-debug/matched-build/board/nn_simple_mnist_int8.bit \
+  --diagnostic "$trial_dir/tx-disconnected" \
+  --diagnostic-prefix 16 --guard-seconds 0.15 --timeout 2 \
+  --wiring-state fpga-tx-disconnected
+```
+
+Do not declare `fpga-tx-disconnected` without actually checking the wire. Record
+power/reset actions and any jumper changes with the trial. The currently
+verified part identity is Artix-7 200T; package/speed-grade markings and real
+clock/reset levels still require confirmation as recorded above.
+
+### Classify only the resulting physical evidence
+
+| Observation with the stated wire physically disconnected | Supported conclusion | Next small check |
+| --- | --- | --- |
+| The same input bytes still return, including the incomplete prefix | Echo reaches adapter RX independently of FPGA TX; inspect the adapter side of the break, loopback jumper, cable shorts, adapter mode/firmware or another endpoint | Separate RX from all other wiring; inspect a TXD↔RXD test link and the exact adapter connector |
+| Exact echo disappears | The echo depends on the removed leg; it may originate in board wiring, a shared/incorrect pin or another transmitter on that leg | Verify board TX connector routing, shorts/jumpers and signal on V17 before reconnecting |
+| Only random/framing-like bytes remain | A noisy/floating receive input is possible; this does not establish echo or inference output | Observe RX idle level and inspect wiring |
+| Capture times out or returns no bytes | Expected for a disconnected receive path; this does not establish that FPGA computation succeeded | Reconnect only the verified FPGA TX path and capture again |
+
+The original captures showed 8N1, 115200, no flow control, terminal ECHO/ICANON
+off and no competing owner reported. Current code also opens exclusively and
+records RTS/DTR states. Disabling hardware flow control does not by itself
+deassert those control lines; the specified three-wire experiment leaves them
+unconnected. Terminal display-only local echo cannot explain bytes already
+stored in `rx.bin`; OS line-discipline echo was off in the captured transaction.
+No adapter EEPROM configuration, loopback switch state or physical jumper has
+been read or changed. Inspect the actual adapter model/configuration before
+assigning a specific electronic cause. There is no evidence supporting an
+arithmetic or parameter-memory correction for this echo.
+
+### Reference → generator → RTL → programmed-file identity
+
+`identity.json` in the new evidence directory records the fresh hash audit.
+The JSON scales multiplied by `2**32`, rounded as in
+`Requantize.scala`'s `Math.round`, give Conv `0xD12FE3` and Linear `0x107530`.
+Those constants occur in the identified current export; the preserved saved
+export still has `0xCEE431` and `0x1290D1`. HEX paths are bound to all four
+parameter digests and to the zero-difference routed-ROM audit. Changing HEX
+files alone cannot update multipliers embedded during elaboration.
+
+The identified current export is
+`62fcd31d4eb10d96a45b65dae7935a07e735cecfa011c80a437da30bcb7b066e`.
+The associated `.bit` remains
+`c4981f567c54ddd5cc4312a303c27e6d5d7f2d29065501a9253cd54139d54bad`.
+The existing successful programming log belongs to that unchanged file cohort;
+the new follow-up does not claim a new programming event. Reprogramming that
+file after reconnection, with its hash and successful log captured in the trial,
+reestablishes the programmed-file identity. Neither a supplied filename nor
+the current unavailable JTAG device proves configuration readback.
+
+Avoid `fpga-program-only` against an unidentified historical output path. The
+original saved export remains deliberately preserved for the stale-constant
+reproduction. No reference regeneration, retraining, arithmetic, memory or
+constraint modifications were performed during this continuation.
+
+### Capture the first genuine response after resolving echo
+
+After the disconnect result locates and removes the echo source, reconnect
+**verified FPGA TX → adapter RX**, leave adapter TX→FPGA RX and GND intact,
+and reset/reprogram the identified image before a fresh transaction if any
+normal request was interrupted. Derive a ten-byte expectation from the saved
+successful FPGATop UART simulation, checking every saved frame against the
+integer reference:
+
+```bash
+python3 - "$trial_dir" <<'PY'
+import sys
+from pathlib import Path
+root = Path(sys.argv[1])
+sim = bytes(int(v, 16) for v in Path('build/fpga-numerical-debug/current-probed/uart-output.hex').read_text().split())
+ref = bytes(int(v, 16) for v in Path('verification/vectors/simple_mnist_int8/output_000.hex').read_text().split())
+assert len(ref) == 10 and sim and len(sim) % 10 == 0
+assert all(sim[i:i+10] == ref for i in range(0, len(sim), 10))
+with (root / 'sim-response.hex').open('x') as f:
+    f.write(''.join(f'{v:02X}\n' for v in sim[:10]))
+PY
+python3 scripts/fpga_uart.py --port "$uart_port" \
+  --model artifacts/simple_mnist_int8/model.json \
+  --input verification/vectors/simple_mnist_int8/input_000.hex \
+  --expected "$trial_dir/sim-response.hex" \
+  --bitstream build/fpga-numerical-debug/matched-build/board/nn_simple_mnist_int8.bit \
+  --trace "$trial_dir/genuine-response" --wiring-state connected --timeout 3
+```
+
+Required evidence is zero stale/early/trailing bytes, a complete request, exactly
+ten returned bytes **`80 80 b0 80 88 8f 8e 8a 80 80`**, the matching raw trace,
+and a successful identified programming record. This comparison has **not** yet
+run on physical hardware during the continuation. The smallest next experiment
+is still the confirmed-wire-disconnected diagnostic capture.
+
+## Onboard USB232 retry: board revision and physical access pending
+
+Retry on 2026-10-17; new evidence is under
+`build/fpga-onboard-uart-retry/`. Earlier directories and archives are preserved.
+The user reports new photographs showing an EmbedFire board, `USB232` and
+yellow jumpers near TX/RX markings. The photographs themselves, exact PCB
+revision, matching schematic and original pin spreadsheet were not available
+in this workspace. The silkscreen description alone does not establish jumper
+pin numbers, orientation, electrical levels or FPGA package connections.
+
+### What the available board documentation establishes
+
+EmbedFire's official [Artix-7 product
+index](https://doc.embedfire.com/products/link/zh/latest/fpga/ebf_xilinx-artix7.html)
+links its board data package. Its [Shengteng board
+guide](https://doc.embedfire.com/fpga/must_read/zh/latest/doc/introduction_of_fpga/FPGA/ebf_fpga_shengteng/fpga_shengteng.html)
+documents separate USB serial and Xilinx-download connections. For its Mini,
+it specifies J9 net pairs `TXD↔RX` and `RXD↔TX`; the Pro uses J12. The package
+listing includes CH340 drivers, hardware schematics and separate Mini/Pro pin
+spreadsheets. These are **family-level leads**, not verification of this PCB.
+The guide also describes an intentional echo test using its factory image;
+that image's behavior must not be confused with ModelTop inference.
+
+| Question | Confirmed evidence | Still required |
+| --- | --- | --- |
+| Which physical connector is UART? | User reports `USB232`; vendor documents a USB serial connector | Match the actual connector to a USB enumeration change and its schematic nets |
+| Does it also provide JTAG? | Earlier captures identified separate CH340-family `1a86:7523` and Digilent `0403:6010` devices; vendor describes separate serial/download connections | Confirm which cable reaches each device on this setup; an exposed Digilent serial interface is not automatically the model UART |
+| Converter | Historical serial USB identity is consistent with the CH340 family | Read actual converter marking/schematic; G/C/other variant and supply/IO levels are unverified |
+| Jumper routing | Vendor Mini's candidate net pairs are listed above | Actual model/revision, reference designator, numbered pads, pin-1 orientation, traces and jumper positions |
+| FPGA pads | Current XDC uses UART RX W17 and TX V17, LVCMOS33 | Revision-matched carrier/core-board mapping and bank voltage; no schematic proving these paths is present |
+| Possible local loopback | A direct converter TXD-to-RXD connection would return input without FPGA computation | Establish whether the actual jumper arrangement shorts these nets; yellow-cap orientation is not evidence by itself |
+| Baud/clock | Existing RTL uses 100 MHz/115200, divider 868, 8N1; host disables all flow control | Actual oscillator and line levels on this board revision |
+
+The XDC itself states that its pin map is transcribed and unverified. It cites
+`升腾mini引脚绑定映射表.xlsx`, which is not in this checkout. No constraints were
+changed to fit a guessed onboard connector. A `USB232` label also does not
+establish that signals at the jumper header use RS-232 voltage levels: identify
+the actual transceiver and level-shifting circuit from the matching schematic.
+
+### Actual retry measurements
+
+The read-only `openFPGALoader --scan-usb` retry reported **No USB devices
+found**. `fpga_uart.py --list-ports` enumerated only the system debug and
+Bluetooth ports. `lsof /dev/cu.usbserial-110` reported that the historical path
+does not exist; this is not a finding that an available port has no owner.
+See `usb-scan.txt`, `ports.txt` and `port-owner.txt`.
+
+A short raw diagnostic was actually attempted with this recognizable payload:
+
+```text
+00 ff 55 aa 01 80 7f fe 12 34 56 78 9a bc de f0
+```
+
+```bash
+python3 -u scripts/fpga_uart.py --port /dev/cu.usbserial-110 \
+  --model artifacts/simple_mnist_int8/model.json \
+  --input build/fpga-onboard-uart-retry/short-probe.hex \
+  --diagnostic build/fpga-onboard-uart-retry/short-attempt \
+  --diagnostic-short-input --diagnostic-prefix 16 \
+  --guard-seconds 0.15 --timeout 2 --wiring-state unknown
+```
+
+Result: **device-open failure**, `SerialException: No such file or directory`.
+`short-attempt/summary.json` records error status, `tx_bytes=0`, `rx_bytes=0`
+and `result_interpreted=false`; both binary files are empty. These are a failed
+attempt's records, **not a measurement of a silent or echo-free UART**. No new
+physical TX/RX bytes, waveform, echo-isolation result or inference response
+were obtained. Sending the full tensor was consequently deferred.
+
+### Minimal diagnostic-script extension
+
+`--diagnostic-short-input` now explicitly permits a nonempty input shorter than
+the model tensor, only with `--diagnostic`. Ordinary inference still requires
+all 784 bytes. Trace metadata retains the actual model size, records
+`complete_tensor=false`, never labels the short probe a complete model request,
+and records `reset_required=true` after a completed short capture. Any receive
+bytes observed while that probe remains incomplete are recorded as early.
+The CLI prints that the FPGA must be reset before another request. This avoids
+inventing a 16-element model JSON merely to exercise the serial converter.
+
+**22/22 focused tests pass**, including CLI rejection outside diagnostic mode,
+short-probe metadata and unchanged complete-request behavior. No hardware,
+arithmetic, memory, quantization, UART FSM or pin constraints were modified.
+A separate real-pyserial pseudo-terminal test also recorded the exact 16-byte
+short-pattern echo with model size 784, incomplete-request metadata and no
+tensor interpretation (`pty-result.json`). This is host testing, not FPGA data.
+A diagnostic RTL build would not resolve the current missing-device/revision
+boundary, so none was built or programmed.
+
+### Power-off jumper verification and isolation plan
+
+**Do not apply a numbered or physical-orientation jumper instruction until the
+matching PCB revision and schematic are confirmed.** The generic wire-removal
+procedure earlier in this document does not identify the pads in an onboard
+jumper block. The current evidence does not support telling the operator to
+rotate a cap or remove an upper/lower/left/right jumper.
+
+First record the board and core-board identifiers/revisions, converter marking,
+jumper reference designator and every jumper-header label/pin-1 marker. Obtain
+the corresponding schematic and carrier-to-core mapping. With all power
+disconnected, verify which header pads belong to these four nets:
+
+| Net to establish | Required routing if the candidate Mini documentation matches |
+| --- | --- |
+| Converter TXD output | Host bytes toward the FPGA RX net |
+| Converter RXD input | FPGA TX bytes toward the host |
+| FPGA RX | Through the core-board connector to W17 if the current XDC is correct |
+| FPGA TX | Through the core-board connector to V17 if the current XDC is correct |
+
+Do not probe a BGA ball directly. Use the schematic's accessible labelled
+header/test pads and connector mapping. Record continuity and any intentional
+series components; a missing continuity beep alone does not prove no path.
+
+Only **after** this pinout verification, use the following configurations.
+Before every jumper change, disconnect DC power, USB232 power/data, JTAG and
+any other power/back-power connection, then confirm board power is off. Change
+only the identified UART links, preserve board ground routing and avoid joining
+two driven outputs. Reconnect power/cables only with jumpers secured. Power
+removal loses the identified SRAM configuration: reprogram and record the known
+bitstream before each FPGA-dependent trial.
+
+| Configuration | Verified-net operation, not a guessed pad orientation | Observation to record |
+| --- | --- | --- |
+| Original | Record the existing cap positions and net connections unchanged | Exact short-pattern TX/RX, preexisting/early/late bytes |
+| Isolate FPGA TX | Open only FPGA TX→converter RXD; retain converter TXD→FPGA RX and board GND | Echo unchanged, disappearing, different bytes, or no bytes |
+| Isolate converter from FPGA | Open both data links; keep converter USB/GND as documented | Any received data without a converter loopback |
+| Intentional converter loopback, optional | Only with both FPGA data nets isolated, join verified converter TXD output to converter RXD input | Exact recognizable echo verifies this host/converter path only |
+| Restore inference | Remove intentional loopback; restore both verified FPGA data links | No early traffic; exactly ten genuine response bytes after 784 inputs |
+
+If echo survives the isolated-FPGA-TX configuration, the return path is on the
+converter side of that break; inspect converter-side links and shorts. If it
+disappears, the removed leg participates, but that does not distinguish board
+shorts, an incorrect pin or FPGA transmission. Random bytes from a floating RX
+are not proof of echo. The intentional loopback's echo is expected and must
+never count as FPGA inference. **No row has a physical result yet.**
+
+Map the USB connector without changing jumpers by recording USB/serial lists
+before and after connecting only the stable board's USB232 data cable. Then
+identify the JTAG probe separately. This is needed to bind a serial path to the
+photographed connector; historical VID/PID alone is insufficient. Check the
+identified port owner once it exists, and retain 115200/8N1/no-flow-control
+settings in each trace. The previously observed terminal ECHO/ICANON settings
+were off; those settings are not new measurements in this retry.
+
+### Reconnect and capture sequence
+
+Use fresh output subdirectories for every configuration. Once the actual port
+and original jumper state have been identified, repeat the short command above
+with a **new** `--diagnostic` directory and the enumerated port. Report the
+physical configuration beside the capture. A successful short probe has left
+an incomplete model request; **reset/reprogram before sending any full tensor**.
+
+After pinout confirmation, echo isolation and restoration, recheck/program the
+identified candidate using the earlier exact-hash procedure and wait for
+successful JTAG completion. Then run:
+
+```bash
+python3 scripts/fpga_uart.py --port /dev/cu.usbserial-110 \
+  --model artifacts/simple_mnist_int8/model.json \
+  --input verification/vectors/simple_mnist_int8/input_000.hex \
+  --bitstream build/fpga-numerical-debug/matched-build/board/nn_simple_mnist_int8.bit \
+  --diagnostic build/fpga-onboard-uart-retry/full-connected-001 \
+  --diagnostic-prefix 16 --guard-seconds 0.15 --timeout 2 --wiring-state connected
+```
+
+The port and `connected` declaration must reflect the actual setup. This command
+has **not** been run on a connected FPGA during this retry. Inspect raw events
+before interpreting a response. If the restored full transaction is clean,
+run guarded normal mode with a new `--trace` directory and `--expected` from the
+saved successful UART simulation, as above. A legitimate response is exactly
+`80 80 b0 80 88 8f 8e 8a 80 80` for the preserved vector, with no early, stale
+or trailing traffic.
+
+`identity.json` in this retry records unchanged original artifacts, current
+multipliers `0xD12FE3`/`0x107530`, matched 54170 parameter words, current RTL
+hash `62fcd31d4eb10d96a45b65dae7935a07e735cecfa011c80a437da30bcb7b066e`
+and candidate bitstream hash
+`c4981f567c54ddd5cc4312a303c27e6d5d7f2d29065501a9253cd54139d54bad`.
+Current programming is unverified. The historical reference remains explicitly
+legacy/unverified; the prior fresh numerical recomputation and matching
+simulation evidence are preserved.
+
+Only after the first physical vector passes should a second vector be prepared
+in a separate attested cohort, simulated through the same UART RTL, and then
+sent without overwriting the preserved references. Repeat a complete consecutive
+request as well. These physical comparisons are pending, not passed tests.
+The immediate blockers are the missing USB interfaces and unconfirmed board
+revision/jumper pinout. The next physical experiment is the recorded short
+pattern with the original links unchanged, followed by the **verified-net,
+power-off** FPGA-TX isolation trial if echo is present.
+
+### Repeated physical retry, started 2026-10-17 17:48 UTC
+
+Evidence is retained separately in `build/fpga-onboard-uart-retry-2/`.
+An outside-sandbox USB scan again reported **No USB devices found**. Serial
+enumeration and `/dev/cu.*` listed only debug-console and Bluetooth ports; no
+CH340 or Digilent interface was available. The existing raw 16-byte diagnostic
+was retried using `short-probe.hex`, `--diagnostic-short-input`, prefix 16,
+0.15 s guard and 2 s timeout, with a fresh `short-attempt` directory.
+It failed opening `/dev/cu.usbserial-110` with `No such file or directory`.
+The recorded counts are zero TX/zero RX, with no inference interpretation.
+This is an access failure, not an echo-isolation or FPGA result.
+
+All 31 original artifact files still match their recorded hashes. The identified
+candidate bitstream retains SHA256
+`c4981f567c54ddd5cc4312a303c27e6d5d7f2d29065501a9253cd54139d54bad`;
+current FPGA programming remains unverified. Earlier evidence archives were
+hashed and preserved. No additional source, constraints or hardware changes,
+new synthesis, full-tensor transmission or physical inference were performed.
+
+The pending prerequisites remain: connect USB232 and JTAG to the Mac running
+this workspace, and identify the PCB/core-board revision with its matching
+schematic and jumper pinout. Leave the jumpers unchanged until that mapping
+is established. Once available, resume the original-state short capture and
+the verified-net power-off isolation plan above; no electrical echo source is
+assigned without those measurements.
+
+### Fresh retry, 2026-10-17 17:51 UTC
+
+New evidence: `build/fpga-onboard-uart-retry-3/`. `commands.json` records
+exact command arguments, UTC boundaries, exit codes and log paths. Rechecked
+serial enumeration, the USB tree, serial IORegistry entries and the historical
+port owner. Only debug-console and Bluetooth serial interfaces were present;
+`/dev/cu.usbserial-110` did not exist. Both sandboxed and outside-sandbox
+`openFPGALoader --scan-usb` returned **No USB devices found**. Thus no current
+USB identity, connector association, port ownership, active serial settings or
+FPGA configuration could be verified. The missing path is not an idle port.
+
+The actual raw diagnostic command was:
+
+```bash
+python3 -u scripts/fpga_uart.py --port /dev/cu.usbserial-110 \
+  --model artifacts/simple_mnist_int8/model.json \
+  --input build/fpga-onboard-uart-retry-3/short-probe.hex \
+  --diagnostic build/fpga-onboard-uart-retry-3/short-attempt \
+  --diagnostic-short-input --diagnostic-prefix 16 \
+  --guard-seconds 0.15 --timeout 2 --wiring-state unknown
+```
+
+Requested pattern: `00 ff 55 aa 01 80 7f fe 12 34 56 78 9a bc de f0`.
+Result: device-open failure, **zero TX bytes, zero RX bytes**, no inference
+interpretation. The empty `tx.bin`/`rx.bin`, timestamped `events.jsonl` and
+`summary.json` preserve this failed attempt; there are no measured transaction
+or echo timing results. No full tensor was sent, and no programming occurred.
+
+Reopened the official vendor guide linked above: it specifies Mini J9
+`TXD↔RX`, `RXD↔TX`, separate USB serial/download connections, and a **9600-baud
+factory echo test**. These remain family documentation, not this board's
+verified wiring or programmed behavior. The production implementation remains
+115200/8N1/no flow control with divider 868 for 100 MHz. Do not switch to the
+factory-test baud or rotate jumpers based on these examples. Actual converter
+variant, voltage, numbered jumper pads, PCB revision and W17/V17 routing remain
+unconfirmed. No physical jumper configuration or isolation result is claimed.
+
+`identity.json` freshly confirms all 31 original files unchanged, current RTL
+SHA256 `62fcd31d4eb10d96a45b65dae7935a07e735cecfa011c80a437da30bcb7b066e`
+and candidate bitstream SHA256
+`c4981f567c54ddd5cc4312a303c27e6d5d7f2d29065501a9253cd54139d54bad`.
+Both saved UART-simulation responses equal the ten-byte reference
+`80 80 b0 80 88 8f 8e 8a 80 80`, decoded as signed INT8
+`[-128, -128, -80, -128, -120, -113, -114, -118, -128, -128]`.
+This rechecks saved simulation evidence; it is not a new simulation or physical
+comparison, and does not upgrade the legacy reference provenance.
+
+No source, RTL, constraint or test changes were needed for this retry.
+**Next experiment:** connect USB232 and the JTAG probe to this Mac with jumpers
+unchanged; correlate enumeration with each connector, then repeat the short
+capture. Supply the carrier/core-board revisions, converter marking and
+matching schematic/header pinout before the power-off isolation procedure.
+The echo source and physical input/output counts remain unresolved; all
+jumper-isolation configurations and genuine inference comparisons are pending.
+
+### Reconnected UART retry, 2026-10-17 17:54 UTC
+
+**New physical measurement: the recognizable short pattern is echoed exactly.**
+Evidence is in `build/fpga-onboard-uart-retry-4/`, particularly
+`short-connected/{tx.bin,rx.bin,events.jsonl,summary.json}` and `analysis.json`.
+The CH340-family device now enumerates as `/dev/cu.usbserial-110`,
+`VID:PID=1A86:7523`, location `1-1`. `lsof` reports no owner for either its
+callout or tty path. No JTAG probe was enumerated by the outside-sandbox scan;
+the UART's presence does not verify FPGA availability or configuration.
+The physical USB232 connector association still needs operator confirmation.
+
+The initial sandboxed serial open returned `Operation not permitted` with
+zero traffic (`short-attempt/`); retrying outside the sandbox succeeded:
+
+```bash
+python3 -u scripts/fpga_uart.py --port /dev/cu.usbserial-110 \
+  --model artifacts/simple_mnist_int8/model.json \
+  --input build/fpga-onboard-uart-retry-4/short-probe.hex \
+  --diagnostic build/fpga-onboard-uart-retry-4/short-connected \
+  --diagnostic-short-input --diagnostic-prefix 16 \
+  --guard-seconds 0.15 --timeout 2 --wiring-state unknown
+```
+
+```text
+TX: 00 ff 55 aa 01 80 7f fe 12 34 56 78 9a bc de f0
+RX: 00 ff 55 aa 01 80 7f fe 12 34 56 78 9a bc de f0
+```
+
+The port recorded 115200 baud, eight data bits, no parity, one stop bit,
+all flow control disabled, `ECHO=false` and `ICANON=false`. RTS and DTR were
+true; their physical connections remain unverified. At 17:54:50.523280 UTC the
+host accepted the 16-byte write, and at 17:54:50.580488 UTC the read returned
+all 16 identical bytes, about 57.2 ms later. They arrived during the
+incomplete-input guard, with only 16/784 bytes supplied. No preexisting bytes
+or further bytes were observed through capture end at 17:54:52.711613 UTC.
+These are host observation times, not wire-level arrival measurements.
+
+The capture flags a protocol violation and never interprets a tensor result.
+This reproduces echo and rules out an intended FPGATop inference response;
+it does not distinguish a converter-side loopback, board short, different
+endpoint or FPGA running another image. Terminal line-discipline echo was off.
+No verified-net isolation has been performed, and no jumper was changed.
+
+All 31 original artifact files still match. The candidate bitstream remains
+`c4981f567c54ddd5cc4312a303c27e6d5d7f2d29065501a9253cd54139d54bad`;
+its current programming is unverified. No full tensor was sent: this short
+probe can leave the intended bridge partway through loading, so reset or
+reprogram before another model request. No new simulation or source change
+was necessary. Physical inference remains unobserved.
+
+**Next experiment:** identify the actual carrier/core-board revision and
+numbered UART jumper nets from its schematic/silkscreen, and reconnect JTAG.
+Then, with all power disconnected before changing links, open only the verified
+FPGA-TX→converter-RXD link while retaining converter-TXD→FPGA-RX and ground,
+reprogram the known image, and repeat the short capture in a new directory.
+Do not choose a cap by upper/lower/left/right position without that pinout.
+Unchanged echo across this break would place the return path on the adapter
+side; disappearing echo would establish dependence on the removed leg only.
+The board-specific isolation procedure awaits those identifiers and wiring
+evidence; no electrical source is assigned yet.

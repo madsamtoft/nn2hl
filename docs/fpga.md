@@ -51,3 +51,7 @@ Clock constraints must match the generated UART timing (100 MHz by default). The
 Linux/Windows programming uses Vivado hardware manager with `FPGA_HW_SERVER=localhost:3121`, `FPGA_HW_TARGET=*`, and `FPGA_HW_DEVICE=*`; narrow selectors if multiple devices are connected. macOS programming instead uses host `FPGA_OPENFPGALOADER=openFPGALoader`, optional `FPGA_BOARD`, and `FPGA_OPENFPGALOADER_ARGS`; Docker is used only for the build. Direct `program` has no rebuild dependency. Select a board/tool configuration before programming.
 
 Installation details are in [requirements](../notes/REQUIREMENTS.md).
+
+For a separate TX-only heartbeat image and receive-only host capture, see
+[UART heartbeat diagnostic](fpga-uart-heartbeat.md). `make fpga-uart-heartbeat`
+builds that isolated diagnostic without programming or generating model RTL.

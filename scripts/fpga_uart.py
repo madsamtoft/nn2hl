@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 
 import argparse
+import hashlib
 import json
+import math
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import serial
@@ -18,8 +21,146 @@ def parse_args():
     parser.add_argument("--input-format", choices=("hex", "decimal", "binary"), default="hex")
     parser.add_argument("--expected", type=Path, help="Optional expected output tensor")
     parser.add_argument("--timeout", type=float, default=10.0)
+    recording = parser.add_mutually_exclusive_group()
+    recording.add_argument("--diagnostic", type=Path, metavar="NEW_DIR",
+                           help="Record raw traffic without interpreting inference results")
+    recording.add_argument("--trace", type=Path, metavar="NEW_DIR",
+                           help="Record raw traffic while validating an inference response")
+    parser.add_argument("--guard-seconds", type=float, default=0.15,
+                        help="Listen with the final input byte withheld (default: 0.15 seconds)")
+    parser.add_argument("--diagnostic-prefix", type=int, default=16,
+                        help="Input bytes sent before the diagnostic pause (default: 16)")
+    parser.add_argument("--diagnostic-short-input", action="store_true",
+                        help="Allow a short diagnostic probe; reset FPGA before the next request")
+    parser.add_argument("--bitstream", type=Path, help="Record this file's hash; does not verify FPGA readback")
+    parser.add_argument("--wiring-state", choices=("unknown", "connected", "fpga-tx-disconnected"), default="unknown",
+                        help="Operator-reported state for physical isolation evidence (default: unknown)")
     parser.add_argument("--list-ports", action="store_true")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if (not math.isfinite(args.timeout) or not math.isfinite(args.guard_seconds) or
+            args.timeout <= 0 or args.guard_seconds <= 0 or args.baud <= 0 or args.diagnostic_prefix < 0):
+        parser.error("Timeout, guard and baud must be positive; diagnostic prefix must be nonnegative")
+    if args.diagnostic_short_input and not args.diagnostic:
+        parser.error("--diagnostic-short-input requires --diagnostic")
+    return args
+
+
+class ProtocolError(RuntimeError):
+    pass
+
+
+class TransactionTrace:
+    """Host observation timestamps, not wire-level or FPGA acceptance timestamps."""
+    def __init__(self, directory=None):
+        self.directory = directory
+        self.started = time.monotonic_ns()
+        self.tx = bytearray()
+        self.rx = bytearray()
+        self.early = bytearray()
+        self.stale = bytearray()
+        self.events = []
+        self.files = {}
+        if directory:
+            directory.mkdir(parents=True, exist_ok=False)
+            for name in ("tx.bin", "rx.bin", "events.jsonl"):
+                self.files[name] = (directory / name).open("xb")
+
+    def event(self, event, **fields):
+        record = {"event": event, "utc": datetime.now(timezone.utc).isoformat(),
+                  "elapsed_ns": time.monotonic_ns() - self.started, **fields}
+        self.events.append(record)
+        if self.files:
+            self.files["events.jsonl"].write((json.dumps(record) + "\n").encode())
+            self.files["events.jsonl"].flush()
+
+    def bytes(self, direction, data, phase):
+        target = self.tx if direction == "tx" else self.rx
+        offset = len(target)
+        target.extend(data)
+        if direction == "rx" and phase == "incomplete_input":
+            self.early.extend(data)
+        if direction == "rx" and phase == "before_transaction":
+            self.stale.extend(data)
+        self.event(direction, phase=phase, offset=offset, count=len(data), hex=data.hex(" "))
+        if self.files:
+            self.files[f"{direction}.bin"].write(data)
+            self.files[f"{direction}.bin"].flush()
+
+    def finish(self, status, **fields):
+        self.event("transaction_end", status=status, **fields)
+        summary = {"status": status, "tx_bytes": len(self.tx), "rx_bytes": len(self.rx),
+                   "early_rx_hex": self.early.hex(" "), "stale_rx_hex": self.stale.hex(" "),
+                   "timestamp_scope": "Host read/write observations; not UART bit arrival or FPGA acceptance",
+                   **fields}
+        if self.directory:
+            with (self.directory / "summary.json").open("x") as file:
+                json.dump(summary, file, indent=2)
+                file.write("\n")
+        for file in self.files.values():
+            file.close()
+
+
+def receive(uart, count, phase, trace=None):
+    data = uart.read(count)
+    if data and trace:
+        trace.bytes("rx", data, phase)
+    return data
+
+
+def collect(uart, seconds, phase, trace):
+    data = bytearray()
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        data.extend(receive(uart, 4096, phase, trace))
+    return bytes(data)
+
+
+def write_bytes(uart, data, phase, trace):
+    if not data:
+        return
+    trace.event("write_requested", phase=phase, count=len(data), hex=data.hex(" "))
+    written = uart.write(data)
+    trace.bytes("tx", data[:written], phase)
+    if written != len(data):
+        raise IOError(f"Only wrote {written}/{len(data)} bytes")
+    uart.flush()
+    trace.event("host_tx_drained", phase=phase)
+
+
+def transact(uart, data, output_elements, timeout, guard_seconds, trace,
+             diagnostic=False, diagnostic_prefix=16, input_elements=None):
+    if not data:
+        raise ValueError("Input tensor must be nonempty")
+    total = len(data) if input_elements is None else input_elements
+    short = len(data) < total
+    if len(data) > total or (short and not diagnostic):
+        raise ValueError("Incomplete tensors are allowed only as diagnostic probes")
+    trace.event("transaction_start", mode="diagnostic" if diagnostic else "inference",
+                model_input_elements=total, probe_elements=len(data), complete_tensor=not short)
+    # Preserve unsolicited bytes rather than silently flushing evidence.
+    stale = receive(uart, uart.in_waiting, "before_transaction", trace)
+    if stale and not diagnostic:
+        raise ProtocolError("Unsolicited bytes precede the request; reset/re-synchronize the FPGA before retrying")
+    prefix = min(diagnostic_prefix, len(data) if short else len(data) - 1) if diagnostic else len(data) - 1
+    write_bytes(uart, data[:prefix], "incomplete_input", trace)
+    trace.event("incomplete_input_guard_start", sent=prefix, total=total)
+    early = collect(uart, guard_seconds, "incomplete_input", trace)
+    trace.event("incomplete_input_guard_end", received=len(early))
+    if early and not diagnostic:
+        raise ProtocolError(f"Received {len(early)} bytes before the complete input tensor was sent; "
+                            "response rejected. Reset the FPGA before retrying this interrupted request")
+    write_bytes(uart, data[prefix:], "incomplete_input" if short else "complete_input", trace)
+    trace.event("short_probe_host_transmission_complete" if short else "request_host_transmission_complete",
+                count=len(data), model_input_elements=total, reset_required=short)
+    if diagnostic:
+        collect(uart, timeout, "incomplete_input" if short else "after_input", trace)
+        return None
+    result = read_exactly(uart, output_elements, timeout, trace)
+    extra = collect(uart, guard_seconds, "after_response", trace)
+    if extra:
+        raise ProtocolError(f"Received {len(extra)} trailing bytes beyond the {output_elements}-byte response")
+    trace.event("response_complete", count=len(result))
+    return result
 
 
 def tensor_elements(shape):
@@ -65,19 +206,17 @@ def load_tensor(path, tensor_format):
     return bytes(int8_to_byte(value) for value in values)
 
 
-def read_exactly(uart, count, timeout):
+def read_exactly(uart, count, timeout, trace=None):
     result = bytearray()
     deadline = time.monotonic() + timeout
 
     while len(result) < count:
-        chunk = uart.read(count - len(result))
-
-        if chunk:
-            result.extend(chunk)
-            continue
-
         if time.monotonic() >= deadline:
             raise TimeoutError(f"Received {len(result)}/{count} output bytes before timeout")
+        chunk = receive(uart, count - len(result), "response", trace)
+        result.extend(chunk)
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"Received {len(result)}/{count} output bytes after the response deadline")
 
     return bytes(result)
 
@@ -96,7 +235,7 @@ def main():
 
     if args.list_ports:
         for port in list_ports.comports():
-            print(f"{port.device}: {port.description}")
+            print(f"{port.device}: {port.description}; {port.hwid}")
         return
 
     if not args.port or not args.model or not args.input:
@@ -105,15 +244,29 @@ def main():
     input_elements, output_elements = load_tensor_sizes(args.model)
     input_data = load_tensor(args.input, args.input_format)
 
-    if len(input_data) != input_elements:
+    short_probe = args.diagnostic_short_input and 0 < len(input_data) < input_elements
+    if len(input_data) != input_elements and not short_probe:
         raise ValueError(f"Input contains {len(input_data)} elements, model requires {input_elements}")
+
+    expected = load_tensor(args.expected, "hex") if args.expected else None
+    if expected is not None and len(expected) != output_elements:
+        raise ValueError(f"Expected output contains {len(expected)} elements, model requires {output_elements}")
 
     print(f"Model: {args.model}")
     print(f"Input elements:  {input_elements}")
     print(f"Output elements: {output_elements}")
     print(f"UART: {args.port} @ {args.baud} baud")
+    if short_probe:
+        print(f"Short raw probe: {len(input_data)}/{input_elements} input bytes; reset FPGA before the next request")
 
-    with serial.Serial(
+    trace = TransactionTrace(args.diagnostic or args.trace)
+    files = [args.model, args.input, Path(__file__)]
+    files += [path for path in (args.expected, args.bitstream) if path]
+    try:
+        trace.event("artifacts", sha256={str(p.resolve()): hashlib.sha256(p.read_bytes()).hexdigest() for p in files},
+                    bitstream_limit="Supplied file hash; programming/readback verification is separate")
+        trace.event("physical_setup", wiring_state=args.wiring_state, source="Operator supplied; not electrically verified")
+        with serial.Serial(
             port=args.port,
             baudrate=args.baud,
             bytesize=serial.EIGHTBITS,
@@ -124,28 +277,41 @@ def main():
             xonxoff=False,
             rtscts=False,
             dsrdtr=False,
-    ) as uart:
-        uart.reset_input_buffer()
+            exclusive=True,
+        ) as uart:
+            flags = None
+            try:
+                import termios
+                local = termios.tcgetattr(uart.fileno())[3]
+                flags = {"ECHO": bool(local & termios.ECHO), "ICANON": bool(local & termios.ICANON)}
+            except (ImportError, OSError):
+                pass
+            trace.event("serial_open", port=args.port, settings=uart.get_settings(),
+                        terminal_flags=flags, dtr=uart.dtr, rts=uart.rts)
+            output_data = transact(uart, input_data, output_elements, args.timeout,
+                                   args.guard_seconds, trace, bool(args.diagnostic), args.diagnostic_prefix,
+                                   input_elements)
+    except BaseException as error:
+        trace.finish("error", error=str(error), error_type=type(error).__name__,
+                     result_interpreted=False, wiring_state=args.wiring_state)
+        raise
 
-        print(f"Sending {len(input_data)} bytes...")
-        written = uart.write(input_data)
+    if args.diagnostic:
+        trace.finish("diagnostic_capture", protocol_violation=bool(trace.early or trace.stale),
+                     result_interpreted=False, wiring_state=args.wiring_state,
+                     model_input_elements=input_elements, complete_input=not short_probe, reset_required=short_probe)
+        print(f"Raw diagnostic: transmitted {len(trace.tx)} bytes; received {len(trace.rx)} bytes; "
+              f"{len(trace.early)} bytes arrived during the incomplete-input guard")
+        print(f"Capture: {args.diagnostic}. Received bytes were not interpreted as inference results")
+        return
 
-        if written != len(input_data):
-            raise IOError(f"Only wrote {written}/{len(input_data)} bytes")
-
-        uart.flush()
-
-        print(f"Waiting for {output_elements} bytes...")
-        output_data = read_exactly(uart, output_elements, args.timeout)
+    matches = expected is None or output_data == expected
+    trace.finish("response_received" if expected is None else "match" if matches else "mismatch",
+                 result_interpreted=True, output_hex=output_data.hex(" "), wiring_state=args.wiring_state)
 
     print_tensor("FPGA output", output_data)
 
-    if args.expected:
-        expected = load_tensor(args.expected, "hex")
-
-        if len(expected) != output_elements:
-            raise ValueError(f"Expected output contains {len(expected)} elements, model requires {output_elements}")
-
+    if expected is not None:
         if output_data != expected:
             print_tensor("Expected output", expected)
 
@@ -166,4 +332,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ProtocolError as error:
+        raise SystemExit(f"Protocol error: {error}")
