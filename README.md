@@ -70,7 +70,7 @@ pip install -r training/requirements.txt
 
 ## Model Training and Extraction
 
-Train with CPU quantization-aware training (QAT), export, and extract a model:
+Train with quantization-aware training (QAT), export, and extract a model:
 
 ```bash
 make train-onnx MODEL=simple_mnist

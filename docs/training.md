@@ -2,7 +2,7 @@
 
 ## Overview
 
-Training prepares model data for the reusable Chisel generator. The implemented flow is CPU quantization-aware training (QAT) → ONNX with quantization metadata → extracted JSON and parameter HEX files → Scala model loading. Training and extraction do not execute hardware or establish numerical equivalence; continue with [verification](verification.md) after preparing artifacts.
+Training prepares model data for the reusable Chisel generator. The implemented flow is quantization-aware training (QAT) on the selected device → ONNX with quantization metadata → extracted JSON and parameter HEX files → Scala model loading. Training and extraction do not execute hardware or establish numerical equivalence; continue with [verification](verification.md) after preparing artifacts.
 
 The examples use root commands. [training/Makefile](../training/Makefile) owns training/export and shared Python dependency setup; [extract/Makefile](../extract/Makefile) owns extraction/inspection. The root Makefile delegates to them. Both include the same [config.mk](../config.mk), and command-line overrides propagate through recursive Make. Python runs from the repository root even with `make -C`, preserving imports and root-relative interpreter/input paths.
 
@@ -42,6 +42,7 @@ Training support exceeds hardware support. In particular, `small_resnet` needs u
 | `BATCH_SIZE` | `--batch-size` | 64 | Positive training batch size; does not change export batch size |
 | `EPOCHS` | `--epochs` | 5 | Positive epoch count |
 | `LEARNING_RATE` | `--learning-rate` | `1e-3` | Positive finite Adam learning rate |
+| `DEVICE` | `--device` | `auto` | Use CUDA when available, require CUDA, or force CPU (`auto`, `cuda`, `cpu`) |
 | No Make argument forwarding | `--max-batches` | Unset | Positive limit per epoch for a smoke run |
 | No Make argument forwarding | `--output-dir` | Repository-root `artifacts/` | Training/export destination |
 | `PYTHON` | Interpreter selection | `.venv/bin/python` on Linux, `.venv/Scripts/python.exe` on Windows, `python3` on macOS | Override if the selected interpreter differs from the prepared environment |
@@ -63,9 +64,9 @@ Standalone equivalents are `make -C training [train]`, `make -C extract [extract
 
 ## Quantization and export
 
-[training/quantization.py](../training/quantization.py) applies FX `prepare_qat_fx` with QNNPACK backend configuration. Moving-average min/max observers and fake quantization request signed INT8, per-tensor symmetric activations and weights, range `[-128, 127]`, zero-point zero, and observer epsilon `2**-12`. QAT runs on CPU. There is no `--qat` switch, floating-point-only training mode, post-training quantization target, or INT4 flow.
+[training/quantization.py](../training/quantization.py) applies FX `prepare_qat_fx` with QNNPACK backend configuration. Moving-average min/max observers and fake quantization request signed INT8, per-tensor symmetric activations and weights, range `[-128, 127]`, zero-point zero, and observer epsilon `2**-12`. QAT uses the device selected by `DEVICE`. There is no `--qat` switch, floating-point-only training mode, post-training quantization target, or INT4 flow.
 
-Training parameters remain floating point; fake quantization simulates rounding/clipping. Before export, observers are disabled to freeze statistics while fake quantization remains enabled. Thus `_qat.pt` holds a QAT state dictionary, and `_int8.onnx` is a QDQ (QuantizeLinear/DequantizeLinear) graph, not a guarantee that every ONNX operation or external input is integer. Quantization coverage and supported exported operators must be checked.
+Training parameters remain floating point; fake quantization simulates rounding/clipping. QAT can run on CUDA, while ONNX export moves the prepared model to CPU. Before export, observers are disabled to freeze statistics while fake quantization remains enabled. Thus `_qat.pt` holds a QAT state dictionary, and `_int8.onnx` is a QDQ (QuantizeLinear/DequantizeLinear) graph, not a guarantee that every ONNX operation or external input is integer. Quantization coverage and supported exported operators must be checked.
 
 [training/export.py](../training/export.py) exports on CPU in evaluation mode with ONNX opset 17, the legacy exporter (`dynamo=False`), input/output names `input` and `output`, embedded parameters (`external_data=False`), and fixed example shapes. No dynamic axes are declared.
 
