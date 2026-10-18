@@ -192,7 +192,7 @@ class MakefileTest(unittest.TestCase):
         self.assertNotIn('training.train', result.stdout)
         self.assertNotIn('training.extract', result.stdout)
 
-    def test_reference_count_controls_only_explicit_generation(self):
+    def test_reference_count_controls_generation_but_never_uart_selection(self):
         result = self.run_make('-n', 'reference-only', 'MODEL=mnist', 'TEST_VECTORS=17')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('--tests 17', result.stdout)
@@ -201,6 +201,35 @@ class MakefileTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertNotIn('--reference-vectors', result.stdout)
             self.assertNotIn('--tests', result.stdout)
+            if target == 'verify-uart':
+                self.assertNotIn('--prepare-vectors', result.stdout)
+                self.assertNotIn('--prepare-seed', result.stdout)
+            else:
+                self.assertIn('--prepare-vectors 17', result.stdout)
+                self.assertIn('--prepare-seed 0', result.stdout)
+
+    def test_physical_preparation_defaults_and_seed_override(self):
+        for target in ('fpga-verify', 'fpga-sweep'):
+            result = self.run_make('-n', target)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('--prepare-vectors 10 --prepare-seed 0', result.stdout)
+            result = self.run_make('-n', target, 'TEST_VECTORS=5', 'REFERENCE_SEED=42')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('--prepare-vectors 5 --prepare-seed 42', result.stdout)
+
+    def test_physical_runner_inherits_selected_python_and_training_options(self):
+        (self.directory / 'command_stub.py').write_text('''import json
+import os
+from pathlib import Path
+keys = ('PYTHON', 'DATASET', 'BATCH_SIZE', 'EPOCHS', 'LEARNING_RATE', 'DEVICE')
+Path(os.environ['MAKE_STUB_LOG']).write_text(json.dumps({k: os.environ.get(k) for k in keys}) + '\\n')
+''')
+        for target in ('fpga-verify', 'fpga-sweep'):
+            result = self.run_make(target, 'EPOCHS=2', 'BATCH_SIZE=7', 'LEARNING_RATE=0.005',
+                                   'DATASET=mnist', 'DEVICE=cpu')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(self.records(), [dict(PYTHON=self.python_command, DATASET='mnist',
+                             BATCH_SIZE='7', EPOCHS='2', LEARNING_RATE='0.005', DEVICE='cpu')])
 
     def vivado_stage_stub(self):
         (self.directory / 'vivado/Makefile').write_text('''include vivado/config.mk

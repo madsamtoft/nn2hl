@@ -61,6 +61,10 @@ class CampaignTest(unittest.TestCase):
         self.fixture.directory.rename(directory)
         self.fixture.directory = directory
         self.fixture.manifest_path = directory / 'reference.json'
+        self.fixture.model.update(name='fixture_int8', source='fixture_int8.onnx')
+        self.fixture.metadata.write_text(json.dumps(self.fixture.model))
+        self.fixture.manifest['model_sha256'] = v.sha256(self.fixture.metadata)
+        self.fixture.save()
         old = Path.cwd()
         os.chdir(self.root)
         self.addCleanup(os.chdir, old)
@@ -182,7 +186,7 @@ class CampaignTest(unittest.TestCase):
         (self.fixture.directory / 'output_001.hex').unlink()
         status, report, serial = self.run_campaign()
         self.assertEqual(status, 1)
-        self.assertEqual(report['configurations'][0]['category'], 'missing_vector_or_artifact')
+        self.assertEqual(report['configurations'][0]['category'], 'invalid_reference_provenance')
         serial.assert_not_called()
         self.assertEqual(self.fixture.manifest_path.read_bytes(), original)
         self.assertEqual(self.calls, [])
@@ -364,9 +368,9 @@ class CampaignTest(unittest.TestCase):
         self.assertEqual(c['recoveries'][0]['status'], 'FAIL')
         self.assertEqual(c['vectors'][1]['status'], 'SKIP')
 
-    def test_zero_vectors_missing_and_empty_directories_never_generate_references(self):
+    def test_uart_missing_and_empty_directories_never_generate_references(self):
         shutil.rmtree(self.fixture.directory)
-        for mode in ('uart', 'verify', 'sweep'):
+        for mode in ('uart',):
             for empty in (False, True):
                 with self.subTest(mode=mode, empty=empty):
                     self.args.mode = mode
@@ -396,6 +400,7 @@ class CampaignTest(unittest.TestCase):
         self.assertEqual(rows[1]['category'], 'lost_synchronization')
 
     def cohort(self, count):
+        self.fixture.directory.mkdir(parents=True, exist_ok=True)
         for path in self.fixture.directory.rglob('*.hex'):
             path.unlink()
         hashes = {}
@@ -403,6 +408,7 @@ class CampaignTest(unittest.TestCase):
         # by directory iteration or sorting unrelated lists cannot pass.
         for relative in reversed(list(fixtures.p.vector_paths(self.fixture.model, count))):
             target = self.fixture.directory / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(f'{int(relative.stem.split("_")[-1]) % 256:02x}\n02\n')
             hashes[relative.as_posix()] = v.sha256(target)
         self.fixture.manifest.update(tests=count, test_indices=list(range(count)), vector_sha256=hashes)
@@ -410,7 +416,7 @@ class CampaignTest(unittest.TestCase):
 
     def test_one_ten_and_arbitrary_counts_verify_every_pair_in_each_mode(self):
         for mode in ('uart', 'verify', 'sweep'):
-            for count in (1, 10, 17):
+            for count in (1, 5, 10, 20):
                 with self.subTest(mode=mode, count=count):
                     self.cohort(count)
                     self.args.mode = mode
@@ -423,6 +429,10 @@ class CampaignTest(unittest.TestCase):
                     self.assertEqual((config['discovered'], config['passed'], config['failed'], config['skipped']), (count, count, 0, 0))
                     self.assertEqual([row['index'] for row in config['vectors']], list(range(count)))
                     self.assertEqual(port.transactions, count)
+                    if mode != 'uart':
+                        prep = report['preparations'][0]
+                        self.assertEqual([prep[k] for k in ('training', 'extraction', 'references')], ['reused'] * 3)
+                        self.assertEqual(prep['vector_count'], count)
 
     def test_sweep_discovers_each_model_once_and_reuses_identities_and_hashes(self):
         self.cohort(17)
@@ -432,7 +442,9 @@ class CampaignTest(unittest.TestCase):
         shutil.copytree(self.root / 'artifacts/fixture_int8', self.root / 'artifacts/other_int8')
         shutil.copyfile(self.root / 'artifacts/fixture_int8.onnx', self.root / 'artifacts/other_int8.onnx')
         shutil.copytree(self.fixture.directory, self.fixture.directory.parent / 'other_int8')
-        manifest = dict(self.fixture.manifest, model='other_int8')
+        metadata = self.root / 'artifacts/other_int8/model.json'
+        metadata.write_text(json.dumps(dict(self.fixture.model, name='other_int8', source='other_int8.onnx')))
+        manifest = dict(self.fixture.manifest, model='other_int8', model_sha256=v.sha256(metadata))
         (self.fixture.directory.parent / 'other_int8/reference.json').write_text(json.dumps(manifest))
         with patch.object(v, 'discover', wraps=v.discover) as discover, \
                 patch.object(v, 'validate_references', wraps=v.validate_references) as validate:
@@ -460,6 +472,228 @@ class CampaignTest(unittest.TestCase):
         self.assertTrue(all(c['category'] == 'invalid_reference_provenance' for c in report['configurations']))
         serial.assert_not_called()
         self.assertEqual(self.calls, [])
+
+    def preparation_command(self):
+        """Stand in for existing Make recipes, producing real strict fixtures."""
+        artifacts = {p.relative_to(self.fixture.artifacts): p.read_bytes()
+                     for p in self.fixture.artifacts.rglob('*') if p.is_file()}
+        def command(argv, log, timeout, cwd):
+            target = argv[3]
+            settings = dict(a.split('=', 1) for a in argv[4:])
+            if target in ('train', 'extract', 'reference-only'):
+                self.calls.append(target)
+                log.write_text('mock preparation stage\n')
+                if target in ('train', 'extract'):
+                    for name, contents in artifacts.items():
+                        if (target == 'train') == (name.suffix == '.onnx'):
+                            path = self.fixture.artifacts / name
+                            path.parent.mkdir(parents=True, exist_ok=True)
+                            path.write_bytes(contents)
+                else:
+                    self.assertEqual(settings['REFERENCE_SOURCE'], 'integer')
+                    self.assertEqual(settings['ALLOW_LEGACY_REFERENCES'], 'false')
+                    self.cohort(int(settings['TEST_VECTORS']))
+                    self.fixture.manifest['seed'] = int(settings['REFERENCE_SEED'])
+                    self.fixture.save()
+                return 0
+            return self.command(argv, log, timeout, cwd)
+        return command
+
+    def test_clean_preparation_once_and_identical_generated_references_across_parallelisms(self):
+        command = self.preparation_command()
+        shutil.rmtree(self.fixture.artifacts)
+        shutil.rmtree(self.fixture.directory)
+        self.args.mode = 'sweep'
+        self.args.parallelisms = [1, 2, 4]
+        status, report, _ = self.run_campaign(Port(bytes([i, 2]) for _ in range(3) for i in range(10)), command)
+        self.assertEqual(status, 0)
+        self.assertEqual(self.calls, ['train', 'extract', 'reference-only'] + ['fpga-build', 'fpga-program'] * 3)
+        self.assertEqual(len(report['preparations']), 1)
+        prep = report['preparations'][0]
+        self.assertEqual([prep[k] for k in ('training', 'extraction', 'references')], ['generated'] * 3)
+        self.assertEqual(prep['vector_count'], 10)
+        self.assertEqual(prep['reference_manifest_sha256'], v.sha256(self.fixture.manifest_path))
+        self.assertEqual(prep['artifact_sha256'][str(self.fixture.onnx.relative_to(self.root))], v.sha256(self.fixture.onnx))
+        cohorts = [[(r['index'], r['input_sha256'], r['expected_sha256']) for r in c['vectors']]
+                   for c in report['configurations']]
+        self.assertEqual(cohorts[0], cohorts[1])
+        self.assertEqual(cohorts[0], cohorts[2])
+        self.assertEqual({c['reference_manifest_sha256'] for c in report['configurations']},
+                         {prep['reference_manifest_sha256']})
+        self.assertEqual(len(prep['stages']), 3)
+        self.assertTrue(all(Path(stage['log']).read_text() for stage in prep['stages']))
+        self.assertEqual(json.loads((self.dest / 'fixture/preparation/result.json').read_text()), prep)
+        rows = list(csv.DictReader(io.StringIO((self.dest / 'results.csv').read_text())))
+        self.assertTrue(all(r['references'] == 'generated' and r['discovered'] == '10' for r in rows))
+        self.assertIn(prep['reference_manifest_sha256'], (self.dest / 'summary.md').read_text())
+
+    def test_existing_model_generates_only_missing_references_with_configured_count_seed(self):
+        command = self.preparation_command()
+        snapshot = v.artifact_snapshot('fixture_int8')
+        shutil.rmtree(self.fixture.directory)
+        self.fixture.directory.mkdir()  # Empty directories are also safe to prepare.
+        self.args.mode = 'verify'
+        self.args.prepare_vectors, self.args.prepare_seed = 5, 42
+        status, report, _ = self.run_campaign(Port(bytes([i, 2]) for i in range(5)), command)
+        self.assertEqual(status, 0)
+        self.assertEqual(self.calls, ['reference-only', 'fpga-build', 'fpga-program'])
+        self.assertEqual(snapshot, v.artifact_snapshot('fixture_int8'))
+        prep = report['preparations'][0]
+        self.assertEqual([prep[k] for k in ('training', 'extraction', 'references')], ['reused', 'reused', 'generated'])
+        self.assertEqual(prep['vector_count'], 5)
+        self.assertEqual(json.loads(self.fixture.manifest_path.read_text())['seed'], 42)
+
+    def test_existing_onnx_extracts_only_missing_artifacts(self):
+        command = self.preparation_command()
+        original = self.fixture.onnx.read_bytes()
+        shutil.rmtree(self.fixture.model_dir)
+        shutil.rmtree(self.fixture.directory)
+        self.args.mode = 'verify'
+        status, report, _ = self.run_campaign(Port(bytes([i, 2]) for i in range(10)), command)
+        self.assertEqual(status, 0)
+        self.assertEqual(self.calls, ['extract', 'reference-only', 'fpga-build', 'fpga-program'])
+        self.assertEqual(report['preparations'][0]['training'], 'reused')
+        self.assertEqual(self.fixture.onnx.read_bytes(), original)
+
+    def test_missing_parameter_is_extracted_without_retraining(self):
+        command = self.preparation_command()
+        self.fixture.weight.unlink()
+        shutil.rmtree(self.fixture.directory)
+        self.args.mode = 'verify'
+        status, report, _ = self.run_campaign(Port(bytes([i, 2]) for i in range(10)), command)
+        self.assertEqual(status, 0)
+        self.assertEqual(self.calls, ['extract', 'reference-only', 'fpga-build', 'fpga-program'])
+        self.assertEqual(report['preparations'][0]['extraction'], 'generated')
+
+    def test_invalid_or_incomplete_datasets_never_invoke_preparation_recipes(self):
+        mutations = ('pair', 'node', 'marker', 'manifest', 'hash', 'identity')
+        for mutation in mutations:
+            with self.subTest(mutation=mutation):
+                self.cohort(2)
+                self.args.mode = 'sweep'
+                self.args.parallelisms = [1, 2, 4]
+                self.dest = self.root / f'build/invalid-{mutation}'
+                self.dest.mkdir()
+                if mutation == 'pair':
+                    (self.fixture.directory / 'output_001.hex').unlink()
+                elif mutation == 'node':
+                    (self.fixture.directory / 'nodes/view/input_000.hex').unlink()
+                elif mutation == 'marker':
+                    (self.fixture.directory / '.reference-in-progress').touch()
+                elif mutation == 'manifest':
+                    self.fixture.manifest_path.unlink()
+                elif mutation == 'hash':
+                    (self.fixture.directory / 'input_000.hex').write_text('ff\n02\n')
+                else:
+                    self.fixture.manifest['onnx_sha256'] = '0' * 64
+                    self.fixture.save()
+                evidence = {p: p.read_bytes() for p in self.fixture.directory.rglob('*') if p.is_file()}
+                status, report, serial = self.run_campaign()
+                self.assertEqual(status, 1)
+                self.assertEqual(self.calls, [])
+                serial.assert_not_called()
+                prep = report['preparations'][0]
+                self.assertEqual(prep['references'], 'failed')
+                self.assertEqual(prep['category'], 'invalid_reference_provenance')
+                self.assertEqual(prep['vector_count'], 2)
+                self.assertEqual({p: p.read_bytes() for p in self.fixture.directory.rglob('*') if p.is_file()}, evidence)
+                shutil.rmtree(self.fixture.directory)
+
+    def test_preparation_stage_failures_continue_to_next_model_and_preserve_reports(self):
+        for target, category in (('train', 'training_export_failure'), ('extract', 'extraction_failure'),
+                                 ('reference-only', 'reference_generation_failure')):
+            with self.subTest(target=target):
+                self.calls.clear()
+                self.args.mode = 'sweep'
+                self.args.models = ['missing', 'fixture']
+                self.args.parallelisms = [1, 2, 4]
+                self.dest = self.root / f'build/fail-{target}'
+                self.dest.mkdir()
+                def command(argv, log, timeout, cwd):
+                    if 'MODEL=missing' in argv:
+                        stage = argv[3]
+                        self.calls.append(stage)
+                        log.write_text('preparation failure evidence\n')
+                        if stage == target:
+                            return 7
+                        if stage == 'train':
+                            (self.fixture.artifacts / 'missing_int8.onnx').write_bytes(b'ONNX fixture')
+                        else:
+                            dest = self.fixture.artifacts / 'missing_int8'
+                            dest.mkdir(exist_ok=True)
+                            (dest / 'model.json').write_text(json.dumps(dict(self.fixture.model,
+                                name='missing_int8', source='missing_int8.onnx')))
+                            (dest / 'weight.hex').write_text('01\n')
+                        return 0
+                    return self.command(argv, log, timeout, cwd)
+                status, report, _ = self.run_campaign(Port([b'\x01\x02'] * 6), command)
+                self.assertEqual(status, 1)
+                self.assertEqual([c['result'] for c in report['configurations']], ['FAIL'] * 3 + ['PASS'] * 3)
+                self.assertTrue(all(c['category'] == category for c in report['configurations'][:3]))
+                self.assertTrue(all(c['stages'] == [] for c in report['configurations'][:3]))
+                prep = report['preparations'][0]
+                self.assertEqual(prep['status'], 'FAIL')
+                self.assertEqual(prep['stages'][-1]['exit_code'], 7)
+                self.assertIn('failure evidence', Path(prep['stages'][-1]['log']).read_text())
+                self.assertEqual(json.loads((self.dest / 'summary.json').read_text())['status'], 'FAIL')
+                self.assertEqual(self.calls.count(target), 1)
+                self.assertEqual(self.calls.count('fpga-build'), 3)
+                (self.fixture.artifacts / 'missing_int8.onnx').unlink(missing_ok=True)
+                shutil.rmtree(self.fixture.artifacts / 'missing_int8', ignore_errors=True)
+
+    def test_missing_onnx_with_existing_references_fails_without_training(self):
+        self.args.mode = 'verify'
+        self.fixture.onnx.unlink()
+        original = self.fixture.manifest_path.read_bytes()
+        status, report, serial = self.run_campaign()
+        self.assertEqual(status, 1)
+        self.assertEqual(report['preparations'][0]['category'], 'missing_model_artifacts')
+        self.assertEqual(self.calls, [])
+        serial.assert_not_called()
+        self.assertEqual(self.fixture.manifest_path.read_bytes(), original)
+
+    def test_reference_change_during_build_prevents_programming(self):
+        self.args.mode = 'verify'
+        def command(argv, *args):
+            result = self.command(argv, *args)
+            if argv[3] == 'fpga-build':
+                self.cohort(1)
+            return result
+        status, report, serial = self.run_campaign(command=command)
+        self.assertEqual(status, 1)
+        self.assertEqual(report['configurations'][0]['category'], 'invalid_reference_provenance')
+        self.assertEqual(self.calls, ['fpga-build'])
+        serial.assert_not_called()
+
+    def test_invalid_existing_artifact_identity_without_references_fails_without_generation(self):
+        self.args.mode = 'verify'
+        shutil.rmtree(self.fixture.directory)
+        self.fixture.model['source'] = 'another_model.onnx'
+        self.fixture.metadata.write_text(json.dumps(self.fixture.model))
+        status, report, serial = self.run_campaign()
+        self.assertEqual(status, 1)
+        prep = report['preparations'][0]
+        self.assertEqual(prep['category'], 'invalid_model_provenance')
+        self.assertIn('another_model.onnx', prep['error'])
+        self.assertEqual(self.calls, [])
+        serial.assert_not_called()
+
+    def test_interrupted_preparation_preserves_checkpoint_and_stage_log(self):
+        self.args.mode = 'verify'
+        shutil.rmtree(self.fixture.directory)
+        def command(argv, log, *args):
+            log.write_text('interrupted reference generation evidence')
+            raise KeyboardInterrupt()
+        status, report, serial = self.run_campaign(command=command)
+        self.assertEqual(status, 1)
+        self.assertEqual(report['status'], 'INTERRUPTED')
+        prep = report['preparations'][0]
+        self.assertEqual(prep['status'], 'INTERRUPTED')
+        self.assertEqual(prep['references'], 'failed')
+        self.assertEqual(prep['stages'][0]['status'], 'INTERRUPTED')
+        self.assertIn('evidence', Path(prep['stages'][0]['log']).read_text())
+        serial.assert_not_called()
+        self.assertEqual(json.loads((self.dest / 'summary.json').read_text())['status'], 'INTERRUPTED')
 
     def test_changed_snapshot_is_rejected_instead_of_selecting_new_vectors(self):
         self.args.mode = 'sweep'
@@ -558,13 +792,19 @@ class CampaignTest(unittest.TestCase):
 
 
 class SelectionTest(unittest.TestCase):
-    def test_verification_has_no_reference_generation_arguments(self):
+    def test_verification_needs_no_count_and_preparation_count_is_separate(self):
         for mode in ('uart', 'verify', 'sweep'):
             args = v.arguments([mode, '--models', 'mnist'])
             self.assertFalse(hasattr(args, 'reference_vectors'))
             self.assertFalse(hasattr(args, 'seed'))
+            self.assertEqual((args.prepare_vectors, args.prepare_seed), (10, 0))
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 v.arguments([mode, '--models', 'mnist', '--reference-vectors', '10'])
+        args = v.arguments(['verify', '--models', 'mnist', '--prepare-vectors', '20', '--prepare-seed', '42'])
+        self.assertEqual((args.prepare_vectors, args.prepare_seed), (20, 42))
+        for count in ('0', '-1'):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                v.arguments(['verify', '--models', 'mnist', '--prepare-vectors', count])
 
     def test_only_ch340_is_autoselected_and_override_is_explicit(self):
         digilent = SimpleNamespace(device='jtag', vid=0x0403, pid=0x6010)

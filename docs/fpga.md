@@ -10,7 +10,7 @@ generation dependencies. No dependency installation occurs implicitly.
 # Verify the currently programmed FPGA; never programs or resets it.
 make verify-uart MODEL=mnist
 
-# Build once, check, program SRAM, verify all existing trusted references.
+# Prepare missing artifacts/references, build, check, program SRAM and verify.
 make fpga-verify MODEL=mnist PARALLELISM=4
 
 # Explicitly requested unattended SRAM programming campaign.
@@ -30,22 +30,42 @@ sizes come from model metadata. Input/output files are paired by their vector
 identifier, and every manifest `test_indices` pair is verified without a count
 argument or limit. The current schema requires consecutive indices; gaps, aliases,
 stale files, incomplete node cohorts and hash mismatches fail validation. There
-is no legacy opt-in, tolerance, automatic training, or rewriting of existing
-references. Invalid cohorts are recorded as failures and never transmitted.
+is no legacy opt-in or tolerance. Invalid cohorts are recorded as failures and
+never transmitted or overwritten.
 
-All three commands require existing trusted references and fail with generation
-instructions when none exist. Reference generation is a separate explicit step:
+`verify-uart` is read-only with respect to models and references: it never trains,
+extracts or generates data, and fails clearly if no trusted vectors exist.
+`fpga-verify` and `fpga-sweep` prepare each model before any FPGA build. They reuse
+an existing quantized ONNX export; only a missing ONNX triggers the existing
+`train` target. Missing model JSON or parameters trigger `extract` on that ONNX.
+Malformed or incompatible existing artifacts fail explicitly. If references
+already exist, missing matching model artifacts fail without training/extracting
+over their identity; restore the matching artifacts first.
+
+An absent or completely empty reference directory triggers `reference-only`,
+with `TEST_VECTORS=10` and `REFERENCE_SEED=0` by default for physical workflows.
+For example, change the generation count/seed without limiting verification:
 
 ```bash
-make reference-only MODEL=mnist TEST_VECTORS=10 REFERENCE_SEED=0
+make fpga-sweep MODELS="simple_mnist mnist mlp gan" PARALLELISMS="1 2 4" \
+  TEST_VECTORS=20 REFERENCE_SEED=42
 ```
 
-`TEST_VECTORS` controls generation only in this workflow. Preserve trusted or
-failing data before deliberately regenerating it. Verification never trains,
-extracts, generates or replaces references. Each model's dataset is discovered
-and provenance-validated once per campaign; sweeps reuse the same identifiers,
-bytes and hashes across P=1/2/4. Hash and file-set guards before each configuration
-and transmission reject changes rather than selecting a new dataset.
+Five existing valid vectors mean five tests; twenty mean twenty tests, regardless
+of `TEST_VECTORS`. A partial dataset, missing/invalid manifest, in-progress marker,
+stale files or incompatible provenance fails preparation without regenerating
+references. Preserve trusted or failing data before deliberate regeneration with
+`make reference-only`. Training has no seed option; reference generation uses
+the selected deterministic seed and records it in the manifest.
+
+Each model's dataset is prepared, discovered and strictly validated once per
+campaign. Sweeps freeze its identities, bytes and hashes for P=1/2/4 without
+repeating preparation. Hash and file-set guards before each configuration,
+programming operation and transmission reject changes. Preparation failures skip
+that model's FPGA work and the sweep continues with the next model. Consolidated
+JSON/Markdown/CSV reports include reused/generated/failed preparation outcomes,
+actual vector counts, artifact and manifest hashes, and error reasons; preparation
+logs and `MODEL/preparation/result.json` remain alongside configuration results.
 
 ## Physical validation status
 

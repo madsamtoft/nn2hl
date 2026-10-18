@@ -56,8 +56,11 @@ make test-nodes MODEL=mnist TEST_VECTORS=3 PARALLELISM=1
 
 Inputs are uniformly sampled quantized integers shaped from JSON, not MNIST
 accuracy samples. `REFERENCE_SEED` fixes reference inputs, not model training.
-Make defaults to one vector and no seed; direct Python defaults to ten, direct
-Scala model tests to three. Pass counts explicitly when reproducing a run.
+Ordinary Make generation defaults to one vector and no seed; direct Python
+defaults to ten, direct Scala model tests to three. Physical `fpga-verify` and
+`fpga-sweep` prepare absent references with ten vectors and seed 0 by default,
+then verify all existing vectors regardless of `TEST_VECTORS`. `verify-uart`
+never generates data. Pass generation counts/seeds explicitly when reproducing a run.
 
 | Source | Directory | Model expectation |
 | --- | --- | --- |

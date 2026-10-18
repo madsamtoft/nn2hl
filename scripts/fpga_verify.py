@@ -41,6 +41,31 @@ def resolve_model(name):
     return name if name.endswith('_int8') else ('gan_generator_int8' if name == 'gan' else name + '_int8')
 
 
+def references_present(model):
+    directory = Path('verification/vectors') / model
+    # A marker, manifest, node directory or lone pair is evidence, never permission
+    # to regenerate. Only an absent or completely empty directory can be prepared.
+    return directory.exists() and (not directory.is_dir() or any(directory.iterdir()))
+
+
+def artifact_snapshot(model):
+    """Check extracted identities before generating references; never repair JSON."""
+    metadata = Path('artifacts') / model / 'model.json'
+    data = read_json(metadata)
+    for key, expected in (('name', model), ('source', model + '.onnx')):
+        if key in data and data[key] != expected:
+            raise ProvenanceError(f'Model artifact identity: {metadata} {key} expected={expected!r} '
+                                  f'observed={data.get(key)!r}')
+    identity = model_identity(model)
+    snapshot = {str(metadata): identity['model_sha256'],
+                str(Path('artifacts') / (model + '.onnx')): sha256(Path('artifacts') / (model + '.onnx'))}
+    snapshot.update({str(metadata.parent / name): digest for name, digest in identity['parameter_sha256'].items()})
+    for path in snapshot:
+        if Path(path).stat().st_size == 0:
+            raise ProvenanceError(f'Empty model artifact: {path}')
+    return snapshot
+
+
 def select_port(override=None, ports=None):
     if override:
         return override
@@ -63,7 +88,7 @@ def discover(model, precision, artifacts=Path('artifacts'), vectors=Path('verifi
                 f'`make reference-only MODEL={model} TEST_VECTORS=<count>` using existing artifacts; '
                 'preserve any trusted or failing references before regeneration.')
     if not directory.exists() or not any(directory.iterdir()):
-        raise Failure('missing_vector_or_artifact', guidance)
+        raise Failure('missing_references', guidance)
     if not (directory / 'reference.json').is_file():
         raise ProvenanceError(f'Missing reference manifest: {directory / "reference.json"}. {guidance}')
     manifest = read_json(directory / 'reference.json')
@@ -144,13 +169,26 @@ def counts(config):
 
 def save_report(directory, report):
     """Each file is atomically replaced; summary.json is the canonical checkpoint."""
-    lines = ['# FPGA physical verification', '', f"Run status: **{report['status']}**", '',
+    lines = ['# FPGA physical verification', '', f"Run status: **{report['status']}**", '']
+    if report.get('preparations'):
+        lines += ['| Model | Training/export | Extraction | References | Vectors | Manifest SHA256 | Error |',
+                  '| --- | --- | --- | --- | ---: | --- | --- |']
+        for prep in report['preparations']:
+            reason = prep.get('error', '').replace('|', '\\|').replace('\n', ' ')
+            lines.append(f"| {prep['model']} | {prep['training']} | {prep['extraction']} | {prep['references']} | "
+                         f"{prep['vector_count']} | {prep.get('reference_manifest_sha256', '')} | {reason} |")
+            dest = directory / prep['directory']
+            dest.mkdir(parents=True, exist_ok=True)
+            atomic_text(dest / 'result.json', json.dumps(prep, indent=2) + '\n')
+        lines += ['']
+    lines += [
              '| Model | P | Vectors | Passed | Failed | Skipped | Result |',
              '| --- | ---: | ---: | ---: | ---: | ---: | --- |']
     output = io.StringIO()
     fields = ['model', 'quantized_model', 'parallelism', 'discovered', 'passed', 'failed', 'skipped',
               'result', 'build_status', 'timing_status', 'programming_status', 'bitstream_sha256',
-              'fpga_top', 'board_profile', 'elapsed_seconds', 'category', 'error']
+              'fpga_top', 'board_profile', 'elapsed_seconds', 'category', 'error',
+              'training', 'extraction', 'references', 'reference_manifest', 'reference_manifest_sha256']
     writer = csv.DictWriter(output, fields)
     writer.writeheader()
     for config in report['configurations']:
@@ -242,18 +280,17 @@ class Campaign:
         self.root = Path.cwd()
         self.precision = {'requantize_fractional_bits': args.requantize, 'softmax_fractional_bits': args.softmax}
         self.report = {'schema_version': 1, 'started_utc': datetime.now(timezone.utc).isoformat(),
-                       'status': 'RUNNING', 'mode': args.mode, 'configurations': []}
+                       'status': 'RUNNING', 'mode': args.mode, 'preparations': [], 'configurations': []}
         self.config = None
         self.reference_cache = {}
         self.reference_inventories = {}
+        self.preparations = {}
 
     def checkpoint(self):
         save_report(self.directory, self.report)
 
     def stage(self, target, category, **overrides):
         c = self.config
-        number = len(c['stages']) + 1
-        log = self.directory / c['directory'] / f'{number:02d}-{target}.log'
         settings = dict(MODEL=c['model'], QUANT_MODEL=c['quantized_model'], PARALLELISM=c['parallelism'],
                         FPGA_PROFILE=PROFILE, FPGA_TOP=TOP, FPGA_PART=PART, FPGA_CLOCKING=1,
                         CLOCK_INPUT_MHZ=50, CLOCK_OUTPUT_MHZ=100, CLOCK_PRIMITIVE='PLL',
@@ -267,11 +304,16 @@ class Campaign:
                         REQUANTIZE_FRACTIONAL_BITS=self.args.requantize, SOFTMAX_FRACTIONAL_BITS=self.args.softmax,
                         FPGA_OPENFPGALOADER_ARGS='-c digilent')
         settings.update(overrides)
+        self.make_stage(c, target, category, settings)
+
+    def make_stage(self, record, target, category, settings):
+        number = len(record['stages']) + 1
+        log = self.directory / record['directory'] / f'{number:02d}-{target}.log'
         command = ['make', '--no-print-directory', '-j1', target] + [f'{k}={v}' for k, v in settings.items()]
         entry = {'stage': target, 'log': str(log), 'status': 'RUNNING'}
-        c['stages'].append(entry)
+        record['stages'].append(entry)
         self.checkpoint()
-        print(f"[{c['model']} P={c['parallelism']}] {target} (log: {log})", flush=True)
+        print(f"[{record['directory']}] {target} (log: {log})", flush=True)
         started = time.monotonic()
         try:
             entry['exit_code'] = run_command(command, log, self.args.stage_timeout, self.root)
@@ -287,14 +329,113 @@ class Campaign:
         if entry['status'] != 'PASS':
             raise Failure(category, f'{target} failed; see {log}')
 
+    def prepare_model(self, model, quantized):
+        """Prepare once, then freeze the same strictly validated cohort for every P."""
+        if quantized in self.preparations:
+            return
+        prep = dict(model=model, quantized_model=quantized, directory=f'{model}/preparation',
+                    training='NOT_RUN', extraction='NOT_RUN', references='NOT_RUN', vector_count=0,
+                    status='RUNNING', stages=[], requested_seed=self.args.prepare_seed,
+                    requested_vectors=self.args.prepare_vectors)
+        self.preparations[quantized] = prep
+        self.report['preparations'].append(prep)
+        self.checkpoint()
+        settings = dict(MODEL=model.removesuffix('_int8'), QUANT_MODEL=quantized,
+                        REFERENCE_SOURCE='integer', ALLOW_LEGACY_REFERENCES='false',
+                        REQUANTIZE_FRACTIONAL_BITS=self.args.requantize,
+                        SOFTMAX_FRACTIONAL_BITS=self.args.softmax)
+        current = 'training'
+        try:
+            onnx = Path('artifacts') / (quantized + '.onnx')
+            metadata = Path('artifacts') / quantized / 'model.json'
+            existing_references = references_present(quantized)
+            manifest = Path('verification/vectors') / quantized / 'reference.json'
+            if manifest.is_file():
+                prep.update(reference_manifest=str(manifest), reference_manifest_sha256=sha256(manifest))
+            if not onnx.exists():
+                if existing_references:
+                    raise Failure('missing_model_artifacts', f'Missing {onnx}; refusing to train over existing '
+                                  'references. Restore the matching ONNX artifact.')
+                self.make_stage(prep, 'train', 'training_export_failure', settings)
+                if not onnx.is_file() or onnx.stat().st_size == 0:
+                    raise Failure('training_export_failure', f'Training/export did not produce {onnx}')
+                prep['training'] = 'generated'
+            else:
+                if not onnx.is_file() or onnx.stat().st_size == 0:
+                    raise Failure('invalid_model_provenance', f'Invalid/empty ONNX artifact: {onnx}')
+                prep['training'] = 'reused'
+            current = 'extraction'
+            missing = prep['training'] == 'generated' or not metadata.exists()
+            if not missing:
+                try:
+                    artifact_snapshot(quantized)
+                except FileNotFoundError:
+                    missing = True
+            if missing:
+                if existing_references:
+                    raise Failure('missing_model_artifacts', 'Missing extracted model/parameters with existing '
+                                  'references; restore matching artifacts before verification.')
+                self.make_stage(prep, 'extract', 'extraction_failure', dict(settings, ONNX_FILES=str(onnx)))
+                prep['extraction'] = 'generated'
+            else:
+                prep['extraction'] = 'reused'
+            snapshot = artifact_snapshot(quantized)
+            prep['artifact_sha256'] = snapshot
+            current = 'references'
+            if not existing_references:
+                # Recheck immediately before invoking the destructive generator.
+                if references_present(quantized):
+                    raise Failure('invalid_reference_provenance', 'References appeared during preparation; refusing replacement')
+                self.make_stage(prep, 'reference-only', 'reference_generation_failure',
+                                dict(settings, TEST_VECTORS=self.args.prepare_vectors,
+                                     REFERENCE_SEED=self.args.prepare_seed))
+                prep['references'] = 'generated'
+            else:
+                prep['references'] = 'reused'
+            for path, digest in snapshot.items():
+                if sha256(path) != digest:
+                    raise ProvenanceError(f'Model artifact changed during preparation: {path}')
+            refs = self.discover_references(quantized)
+            self.reference_cache[quantized] = refs
+            prep.update(status='PASS', vector_count=len(refs['pairs']), reference_manifest=refs['manifest'],
+                        reference_manifest_sha256=refs['manifest_sha256'], quantized_model_identity=refs['identity'],
+                        reference_seed=read_json(refs['manifest']).get('seed'))
+        except Exception as error:
+            if not isinstance(error, Failure):
+                error_log = self.directory / prep['directory'] / 'preparation-error.log'
+                error_log.write_text(traceback.format_exc())
+                prep['error_log'] = str(error_log)
+                failed_stage = prep['stages'][-1] if prep['stages'] else None
+                if failed_stage and failed_stage['status'] == 'RUNNING':
+                    failed_stage.update(status='FAIL', error=str(error))
+                    category = {'train': 'training_export_failure', 'extract': 'extraction_failure',
+                                'reference-only': 'reference_generation_failure'}[failed_stage['stage']]
+                else:
+                    category = ('invalid_reference_provenance' if current == 'references' else
+                                'extraction_failure' if prep['extraction'] == 'generated' else 'invalid_model_provenance')
+                error = Failure(category, f'{type(error).__name__}: {error}')
+            prep.update(status='FAIL', category=error.category, error=str(error))
+            prep[current] = 'failed'
+            self.reference_cache[quantized] = error
+        except KeyboardInterrupt:
+            prep.update(status='INTERRUPTED', error='Interrupted')
+            prep[current] = 'failed'
+            raise
+        finally:
+            directory = Path('verification/vectors') / quantized
+            prep['vector_count'] = len({int(match[1]) for path in directory.glob('*.hex')
+                                       if (match := re.fullmatch(r'(?:input|output)_(\d+)\.hex', path.name))})
+            self.checkpoint()
+
     def references(self, model):
         directory = Path('verification/vectors') / model
-        if model not in self.reference_cache:
+        if model not in self.reference_inventories:
             # Inventory actual identifiers for failure reports as well. Aliases,
             # unpaired files and undeclared files still fail strict discovery.
             indices = sorted({int(match[1]) for path in directory.glob('*.hex')
                               if (match := re.fullmatch(r'(?:input|output)_(\d+)\.hex', path.name))})
             self.reference_inventories[model] = indices
+        if model not in self.reference_cache:
             try:
                 self.reference_cache[model] = self.discover_references(model)
             except Failure as error:
@@ -311,12 +452,10 @@ class Campaign:
         try:
             return discover(model, self.precision)
         except (OSError, ProvenanceError, ValueError, KeyError, TypeError) as error:
-            missing = (isinstance(error, FileNotFoundError) or "condition=missing/empty file" in str(error)
-                       or "observed='missing'" in str(error))
             message = (f'{error}\nNo vectors verified. Generate references explicitly with '
                        f'`make reference-only MODEL={model} TEST_VECTORS=<count>` using existing artifacts; '
                        'preserve trusted or failing references before regeneration.')
-            raise Failure('missing_vector_or_artifact' if missing else 'invalid_reference_provenance', message) from error
+            raise Failure('invalid_reference_provenance', message) from error
 
     def validate_build(self, refs):
         c = self.config
@@ -367,6 +506,10 @@ class Campaign:
 
     def program(self, recovery=False):
         c = self.config
+        try:
+            unchanged_references(self.reference_cache[c['quantized_model']])
+        except (OSError, ProvenanceError) as error:
+            raise Failure('invalid_reference_provenance', str(error)) from error
         # Recheck before every load, including recovery: never load a different image.
         if sha256(c['bitstream']) != c['bitstream_sha256']:
             raise Failure('build_identity_failure', 'Bitstream changed after validation')
@@ -471,6 +614,11 @@ class Campaign:
             'programming_status': 'EXTERNAL_UNKNOWN' if self.args.mode == 'uart' else 'NOT_RUN',
             'bitstream_sha256': None, 'result': 'RUNNING', 'elapsed_seconds': 0}
         self.report['configurations'].append(c)
+        prep = self.preparations.get(c['quantized_model'])
+        if prep:
+            c.update({key: prep[key] for key in ('training', 'extraction', 'references',
+                                               'reference_manifest', 'reference_manifest_sha256') if key in prep})
+            c['preparation'] = prep['directory'] + '/result.json'
         self.checkpoint()
         try:
             if parallelism not in (1, 2, 4):
@@ -516,7 +664,7 @@ class Campaign:
                 c['programming_status'] = 'FAIL'
             for row in c['vectors']:
                 if row['status'] == 'PENDING':
-                    row.update(status='FAIL' if c.get('category') in ('invalid_reference_provenance', 'missing_vector_or_artifact') else 'SKIP',
+                    row.update(status='FAIL' if c.get('category') in ('invalid_reference_provenance', 'missing_model_artifacts') else 'SKIP',
                                category=c.get('category', 'interrupted'), error=c.get('error', 'Interrupted'))
             c['elapsed_seconds'] = time.monotonic() - started
             self.checkpoint()
@@ -527,6 +675,8 @@ class Campaign:
         try:
             with hardware_lock(self.root):
                 for model in self.args.models:
+                    if self.args.mode != 'uart' and any(p in (1, 2, 4) for p in self.args.parallelisms):
+                        self.prepare_model(model, self.args.quant_model or resolve_model(model))
                     for parallelism in self.args.parallelisms:
                         self.configuration(model, parallelism)
             self.report['status'] = 'PASS' if all(c['result'] == 'PASS' for c in self.report['configurations']) else 'FAIL'
@@ -563,7 +713,12 @@ def arguments(argv=None):
     parser.add_argument('--recoveries', type=int, default=1)
     parser.add_argument('--requantize', type=int, default=32)
     parser.add_argument('--softmax', type=int, default=24)
+    parser.add_argument('--prepare-vectors', type=int, default=10,
+                        help='Generation count only when references are absent (never a verification limit)')
+    parser.add_argument('--prepare-seed', type=int, default=0)
     args = parser.parse_args(argv)
+    if args.prepare_vectors <= 0:
+        parser.error('--prepare-vectors must be positive')
     if any(not math.isfinite(v) or v <= 0 for v in (args.timeout, args.guard, args.stage_timeout)) or args.baud <= 0 or args.recoveries < 0:
         parser.error('Timeouts and baud must be positive; recoveries must be nonnegative')
     if args.mode != 'sweep' and (len(args.models) != 1 or len(args.parallelisms) != 1):
