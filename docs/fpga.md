@@ -285,13 +285,17 @@ Vivado Make requires already generated RTL with matching identity.
 settings. Each invocation retains a separate `board/logs/<flow>-<time>-<pid>.log`;
 run logs remain under the project's `.runs/` directory. Failed preparation/builds
 invalidate acceptance, preserve diagnostic logs and return nonzero through Make.
-`fpga-clean` removes only the selected, marked generated build tree, including
-its logs/IP/results. It refuses unmarked or unsafe paths and preserves other
-model/P trees. Root `clean` also removes Scala/generated outputs; `clean-all`
-additionally removes datasets. Neither deletes trained model artifacts or trusted
-references. Removing shared generated RTL/parameters makes dependent projects
-require regeneration. Isolated verification evidence is retained unless its
-build root is explicitly selected for `fpga-clean`.
+`fpga-clean` removes only the selected, marked generated Vivado build tree,
+including its logs/IP/results. It refuses unmarked or unsafe paths and preserves
+other model/P trees, generated RTL/parameters, models, references and campaigns
+outside that selected tree. Root `make clean` is the complete reset: it removes
+all generated models, references, shared RTL/parameter partitions, Scala/simulator
+outputs, all Vivado build trees (including legacy OOC outputs), and every campaign
+under `build/`. Tracked fixtures and README files are preserved. `clean-all` also
+removes datasets. Normal builds retain their existing reuse checks. Run cleanup
+separately from builds and ensure no other build/campaign is active. See
+[cleanup ownership](development.md#cleanup-ownership) for the full audit and
+custom-path limits.
 
 ## Platform tools
 

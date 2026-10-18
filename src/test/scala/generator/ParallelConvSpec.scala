@@ -296,6 +296,7 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
         f.length>=4 && f(0)=="inst" && f(2)=="of" && f(3).matches(name+"(?:_[0-9]+)?"))
       assert(count("Conv")==p && count("StoredConv")==0 && count("ActivationBank")==2*p)
       assert(count("ParameterMemory")==2*(p min channels))
+      assert(count("ParameterMemoryBank")==2*(p min channels))
       val depths="parameter DEPTH = ([0-9]+)".r.findAllMatchIn(rtl).map(_.group(1).toInt).sum
       assert(depths==channels*(w.taps+1)); assert(!rtl.contains("div(") && !rtl.contains("rem("))
     }

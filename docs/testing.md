@@ -1,5 +1,18 @@
 # Testing and reference validation
 
+Cleanup regression checks use disposable Git worktrees, dummy generated outputs
+for MNIST/simple MNIST/GAN and P=1/2/4, and no vendor tools or board access:
+
+```bash
+python3 -B -m unittest discover -s tests -p test_clean.py -v
+```
+
+They cover preservation, complete/idempotent/parallel reset, unsafe overrides,
+symlinks, missing outputs, failure propagation, scoped FPGA cleanup and previews.
+The full Python suite discovers them automatically. See
+[cleanup ownership](development.md#cleanup-ownership). Do not reset real artifacts
+to test cleanup unless deliberately authorized.
+
 Run from repo root with the [required environment](requirements.md). Choose the
 smallest relevant check; compilation, simulation, synthesis and physical execution
 are different evidence. Artifacts and references come from [training](training.md).
@@ -9,6 +22,7 @@ are different evidence. Artifacts and references come from [training](training.m
 | Change / purpose | Command | Scope |
 | --- | --- | --- |
 | Production Scala compile | `sbt compile` | Compilation only, no RTL/FPGA build |
+| Parameter ROM storage | `sbt -Dsimulator=verilator "testOnly memory.ParameterMemorySpec"` | Exact bank contents, large/partial depths, bank crossings, one-cycle enabled reads and output hold |
 | Operators | `make test-operators` | `operators.*`; no training or saved model data |
 | Addressing/controllers | `sbt "testOnly controller.PoolAddressSpec controller.ReadLayoutSpec operators.ParameterAddressSpec"` | Traversal, layouts and parameter-read cases |
 | Planner/memory connection | `sbt "testOnly generator.ExecutionPlanSpec generator.DirectMemoryReadSpec memory.TensorMemoryTest"` | Planning and storage contracts |

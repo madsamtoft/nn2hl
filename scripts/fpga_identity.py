@@ -5,7 +5,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 
 from verification.reference.provenance import read_json, sha256
 
@@ -42,6 +41,10 @@ def tcl_string(value):
 def project_inputs(destination, settings):
     """Content identity shared by project creation, build, reopening and checks."""
     root = Path.cwd().resolve()
+    if settings.get('CLEAN') == '1':
+        from scripts.clean import clean_fpga
+        clean_fpga(root, settings['BUILD_ROOT'])
+        return
     for key in ('BUILD_ROOT', 'BUILD_DIR', 'RTL_DIR', 'PARAMETER_DIR', 'WRAPPER_DIR', 'XDC_DIR', 'ASYNC_IO_TCL'):
         if settings.get(key):
             settings[key] = Path(settings[key]).resolve().relative_to(root).as_posix()
@@ -50,13 +53,6 @@ def project_inputs(destination, settings):
     if not ((len(relative) > 1 and relative[0] == 'build') or
             (len(relative) > 2 and relative[:2] == ('vivado', 'build'))):
         raise ValueError(f'Build root must be a generated directory under build/ or vivado/: {build_root}')
-    if settings.get('CLEAN') == '1':
-        marker = build_root / '.nn2hl-generated'
-        if build_root.exists() and not marker.is_file():
-            raise ValueError(f'Refusing cleanup of unmarked directory: {build_root}')
-        if marker.exists():
-            shutil.rmtree(build_root)
-        return
     model = settings['MODEL']
     rtl = Path(settings['RTL_DIR'])
     identity = read_json(rtl / 'identity.json')

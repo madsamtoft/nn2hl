@@ -147,6 +147,17 @@ Parameter requests follow accepted scalar work so values align with the existing
 one-cycle response/hold contract. Constant geometry is elaborated in Scala;
 runtime address updates and storage enables remain explicit hardware behavior.
 
+`memory.ParameterMemory` bounds each inferred ROM bank to 4,096 words. Larger
+initialization files are sliced, without padding or modifying the model files,
+into content-addressed HEX under `generated/parameters/rom/`. Each
+`ParameterMemoryBank` uses the synchronous enabled resource in
+`src/main/resources/ParameterMemory.v`. The bank tag is captured on the same
+edge as the enabled read; a combinational mux selects the bank response. There
+is no additional read cycle, and disabled banks/tag retain the output. This
+prevents deep 7-series hard cascades whose common address pins Vivado can
+incorrectly connect to separate register replicas (REQP-1962). The rule applies
+to all models and lane counts; it is independent of tensor/parameter lane banking.
+
 ## Quantization and numerical limits
 
 The production flow uses signed INT8 activations/weights and INT32 bias and

@@ -6,13 +6,20 @@
 .venv/
 __pycache__/
 *.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
 # MNIST dataset
 data/
 
 # Generated model artifacts
-artifacts/*
+artifacts/**
+!artifacts/**/
 !artifacts/.gitkeep
+!artifacts/**/README*
+!artifacts/**/readme*
 
 # Scala
 target/
@@ -72,6 +79,12 @@ bin/
 /nbdist/
 /.nb-gradle/
 build/
+!/build/
+/build/**
+!/build/**/
+!/build/**/README*
+!/build/**/readme*
+!/vivado/build/
 !**/src/main/**/build/
 !**/src/test/**/build/
 
@@ -83,18 +96,33 @@ build/
 
 ### Scala ###
 .bsp/
+.bloop/
+.metals/
 /src/test/resources/models/
 test_run_dir/
-/verification/vectors/
+/verification/vectors/**
+!/verification/vectors/**/
+!/verification/vectors/**/README*
+!/verification/vectors/**/readme*
 *.ses
-generated/
+/generated/**
+!/generated/**/
+!/generated/**/README*
+!/generated/**/readme*
 
 ### Vivado ###
 .Xil
 /clockInfo.txt
 /tight_setup_hold_pins.txt
 *.jou
-vivado/messages
+/vivado.str
+/vivado_pid*.str
+/vivado/vivado.str
+/vivado/vivado_pid*.str
+/vivado/messages/**
+!/vivado/messages/**/
+!/vivado/messages/**/README*
+!/vivado/messages/**/readme*
 vivado/local.mk
 /docs/linear-fc1-optimization-2026-10-15.md
 /docs/linear-mac-investigation-2026-10-15.md

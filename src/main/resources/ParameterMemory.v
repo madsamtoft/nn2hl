@@ -1,4 +1,4 @@
-module ParameterMemory #(
+module ParameterMemoryBank #(
   parameter integer DATA_WIDTH = 8,
   parameter integer DEPTH = 1,
   parameter integer ADDR_WIDTH = 1,
@@ -9,6 +9,8 @@ module ParameterMemory #(
   input wire [ADDR_WIDTH-1:0] address,
   output reg [DATA_WIDTH-1:0] data
 );
+  // The Chisel owner bounds each bank's address width to avoid deep hard
+  // cascades whose shared address pins can be split by register replication.
   (* ram_style = "block" *) reg [DATA_WIDTH-1:0] mem [0:DEPTH-1];
 
   initial begin

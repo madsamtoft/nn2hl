@@ -289,6 +289,7 @@ class ParallelLinearSpec extends AnyFlatSpec with ChiselScalatestTester {
         f.length>=4 && f(0)=="inst" && f(2)=="of" && f(3).matches(name+"(?:_[0-9]+)?"))
       assert(count("Linear")==p && count("StoredLinear")==0 && count("ActivationBank")==2*p)
       assert(count("ParameterMemory")==2*(p min n))
+      assert(count("ParameterMemoryBank")==2*(p min n))
       val depths="parameter DEPTH = ([0-9]+)".r.findAllMatchIn(rtl).map(_.group(1).toInt).sum
       assert(depths==n*8,s"Parameter capacity $depths != ${n*8}")
       assert(!rtl.contains("div(") && !rtl.contains("rem("))

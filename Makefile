@@ -1,5 +1,14 @@
 include config.mk
+ifneq ($(filter clean clean-all,$(MAKECMDGOALS)),)
+# Reset must also work with obsolete Vivado/local.mk settings. Never race a
+# destructive reset against another goal, regardless of -j or goal order.
+ifneq ($(filter-out clean clean-all,$(MAKECMDGOALS)),)
+$(error Run clean/clean-all separately from other goals)
+endif
+.NOTPARALLEL:
+else
 include vivado/targets.mk
+endif
 
 .DEFAULT_GOAL := all
 
@@ -182,7 +191,7 @@ help:
 	@echo "  UART_PORT=<port> UART_BAUD=115200 FPGA_REPORT_DIR=build/<new-run>"
 	@echo "  FPGA_RECOVERIES=1          Bounded SRAM reloads after UART faults (full workflows)"
 	@echo "  ensure-dependencies        Install shared Python requirements explicitly"
-	@echo "  clean / clean-all          Remove generated outputs / also datasets"
+	@echo "  clean / clean-all          Reset ALL generated models/references/builds / also datasets"
 	@echo "  Configuration: config.mk; REFERENCE_SOURCE=integer|onnx, REFERENCE_SEED=<n>"
 	@echo "  Details: make -C training help; make -C extract help; docs/testing.md"
 
@@ -193,9 +202,7 @@ help:
 .PHONY: clean clean-all
 
 clean:
-	$(RM) "$(TEST_MODELS_DIR)" "$(TEST_RUN_DIR)" \
-		$(foreach dir,$(BUILD_DIRS),"$(dir)")
-	$(MAKE) -f "$(VIVADO_DIR)/Makefile" clean QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)"
+	@echo "Reset ALL models/references, RTL/parameter partitions, Scala/simulation outputs, FPGA builds/reports and project caches; preserve tracked files, READMEs and tools; $(if $(filter clean-all,$(MAKECMDGOALS)),remove datasets,preserve datasets)."
+	python3 -B scripts/clean.py $(if $(filter clean-all,$(MAKECMDGOALS)),--datasets)
 
 clean-all: clean
-	$(RM) "$(DATA_DIR)"/*

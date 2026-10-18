@@ -26,6 +26,8 @@ class ProjectIdentityTest(unittest.TestCase):
         os.chdir(self.root)
         self.addCleanup(os.chdir, old)
         shutil.copytree(ROOT / 'vivado', 'vivado', ignore=shutil.ignore_patterns('build', 'messages', 'local.mk'))
+        subprocess.run(['git', 'init', '-q'], check=True, capture_output=True)
+        subprocess.run(['git', 'add', 'vivado'], check=True, capture_output=True)
         self.rtl = Path('generated/fpga/fixture_int8/p4')
         self.rtl.mkdir(parents=True)
         self.init = Path('generated/parameters/partition.hex')

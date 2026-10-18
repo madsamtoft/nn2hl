@@ -90,6 +90,32 @@ and independent headless project validation. GUI visual testing and a physical
 end-to-end run of the refactored automation remain pending.** Use the [FPGA guide](docs/fpga.md) for the small smoke test,
 clock/reset contract, programming, reports and evidence limits before a sweep.
 
+## Complete build reset
+
+`make clean` deletes **all generated models and references**, Chisel RTL and
+parameter partitions, Scala/simulator outputs, Vivado projects/IP/checkpoints/
+bitstreams and physical verification reports, across every model and parallelism.
+It preserves sources, tracked fixtures, README files, configuration (including
+`vivado/local.mk`), constraints, tools, virtual environments and downloaded data.
+`make clean-all` also removes downloaded data. `make fpga-clean` removes only the
+selected marked Vivado build tree; it preserves models, references and campaigns.
+
+```bash
+# Deliberately discard every generated model, reference and build result.
+make clean
+
+# Train/export/extract missing models, generate references, elaborate, build,
+# program SRAM and verify each configuration. Requires the board and tools.
+make fpga-sweep \
+  MODELS="simple_mnist mnist gan" \
+  PARALLELISMS="1 2 4"
+```
+
+Normal builds keep their existing content-based reuse. `verify-uart` remains
+read-only. See the [cleanup ownership and exclusions](docs/development.md#cleanup-ownership)
+before resetting valuable generated evidence. Preview with `make -n clean` or
+`python3 -B scripts/clean.py --preview`.
+
 ## Documentation
 
 [Documentation index](docs/README.md) links the authoritative guides for

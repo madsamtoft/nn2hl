@@ -15,6 +15,7 @@
     "generator.SharedConvSpec",
     "generator.StoredConvSpec",
     "memory.TensorMemoryTest",
+    "memory.ParameterMemorySpec",
     "memory.BankedActivationMemorySpec",
     "controller.LaneTraversalSpec",
     "generator.BankedReadDispatcherSpec",

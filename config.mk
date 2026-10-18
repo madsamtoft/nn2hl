@@ -52,7 +52,8 @@ TEST_MODELS_DIR  := src/test/resources/models
 TEST_RUN_DIR     := test_run_dir
 VERIFICATION_DIR := verification/vectors
 
-BUILD_DIRS := target project/target project/project/target generated
+# Cleanup ownership is fixed in scripts/clean.py; build-path overrides never
+# become deletion arguments.
 
 # ============================================================================
 # Tools
