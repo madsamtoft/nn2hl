@@ -1,6 +1,8 @@
 # Hardware architecture
 
-See [training](training.md) for artifact preparation, [verification](verification.md) for correctness checks, and [testing](testing.md) for development test selection.
+See [training](training.md) for artifacts, [testing](testing.md) for references and checks,
+and [FPGA operation](fpga.md) for the board boundary. Archived reports linked below
+provide historical measurements; this document describes the current source.
 
 ## Flow and source boundaries
 
@@ -27,7 +29,7 @@ Paths below are relative to `src/main/scala/` unless stated otherwise.
 
 - `ExecutionPlan` requires one input/output, batch size 1, and a single live tensor chain. Branches and skip connections require tensor-lifetime allocation beyond the current two-buffer scheme.
 - Each stage contains a memory-backed or sequential operator followed by compatible element-wise operators. `ModelExecutor` shares two activation tensor memories and switches ownership after the stage completes its final write.
-- Parallelism must be a positive power of two. P=1 retains the original scheduler and cycles; P=2/4/8 run independent scalar Conv/Linear/MaxPool/sequential chains with shared partitioned banks. `config.mk` still defaults to P=1. P=8 has exact MNIST and focused protocol coverage, but fails routed 100 MHz setup timing; see [P=8 validation](parallel-p8-validation.md). Higher powers remain structural elaboration coverage only.
+- Parallelism must be a positive power of two. P=1 retains the original scheduler and cycles; P=2/4/8 run independent scalar Conv/Linear/MaxPool/sequential chains with shared partitioned banks. `config.mk` still defaults to P=1. P=8 has exact MNIST and focused protocol coverage, but fails routed 100 MHz setup timing; see [P=8 validation](archive/parallel-p8-validation.md). Higher powers remain structural elaboration coverage only.
 - Softmax retains one complete scalar chain per stage in banked configurations, reported explicitly during elaboration. It must retain complete normalization groups. Unsupported scalar operator attributes still fail the existing validation rather than silently changing arithmetic.
 - P=1 convolution stages share a scalar `WindowControl`. Banked scalar fallbacks use their original traversal with reserved activation responses. Parallel windows use `LaneTraversal`.
 - Default activations/weights are signed INT8; biases/accumulators are INT32. Preserve quantization, rounding, shapes, and stream handshake semantics across hardware and software references.
@@ -41,8 +43,8 @@ Conv retains its response-hold registers; Linear retains its capture/commit/drai
 pipeline and exports its local feature/consume event as `LinearParameterProgress`.
 `generator.StoredConv` and `StoredLinear` own the original P=1 parameter ROMs and
 global parameter traversal without adding registers or changing enabled addresses.
-`NodeBuilder` uses those compatibility adapters. Future scalar lanes must share
-external parameter delivery rather than replicate these full-ROM adapters.
+`NodeBuilder` uses those compatibility adapters. Banked scalar lanes use shared external parameter delivery rather than
+replicating these full-ROM adapters.
 
 Banked Conv lanes instantiate `operators.Conv` directly. `ConvLaneTraversal`
 assigns complete windows `lane, lane+P, ...` and preserves input-channel/kernel
@@ -50,7 +52,7 @@ tap order. `ConvParameterDelivery` partitions kernels by output channel modulo P
 arbitrates divergent addresses and broadcasts identical reads. ROMs issue only
 on scalar input acceptance, retaining the core's one-cycle response and hold
 contract. Traversal and global output/parameter identities remain outside scalar
-arithmetic. See [parallel Conv](parallel-conv.md) for evidence and limitations.
+arithmetic. See [parallel Conv](archive/parallel-conv.md) for evidence and limitations.
 
 `generator.LaneWork`, `LaneOutput`, `LaneOutstanding`, and `LaneCompletion` are
 elaboration/reference contract descriptions only. They distinguish logical output
@@ -58,16 +60,16 @@ identity from physical destination, lane-local final from tensor final, and writ
 enqueue from commit. Their completion barrier requires every lane's chain and
 transactions to drain and every expected output to commit. They do not instantiate
 controllers or alter today's P=1 stage scheduling. See
-[scalar parameter delivery](scalar-parameter-delivery.md) for verification evidence.
+[scalar parameter delivery](archive/scalar-parameter-delivery.md) for verification evidence.
 
 `memory.BankedActivationMemory` provides a separate foundation with P partitioned
 banks per activation buffer, reserved and ordered read responses, conflict
 arbitration, addressed writes and physical commit accounting. P must be a power
 of two; the logical capacity remains unchanged. The P>1 executor uses this fabric;
 its variable-latency protocol is separate from `TensorReadPort`. See
-[banked activation memory](banked-activation-memory.md) for ownership, reset,
+[banked activation memory](archive/banked-activation-memory.md) for ownership, reset,
 compatibility and verification contracts, and
-[parallel scalar execution](parallel-scalar-execution.md) for lane integration,
+[parallel scalar execution](archive/parallel-scalar-execution.md) for lane integration,
 fallbacks, measured cycles and routed benchmark results.
 
 `Requantize` is a self-contained scalar operator with an elastic input buffer and an arithmetic register stage. It owns requantization arithmetic and aligned tensor metadata directly; any future parallel replication belongs above the scalar operator.
@@ -76,7 +78,7 @@ fallbacks, measured cycles and routed benchmark results.
 
 The following describes the retained P=1 path. Banked execution applies the same
 stage plan and whole-buffer ownership, with the separate physical commit barrier
-and lane-local final flags described in [parallel scalar execution](parallel-scalar-execution.md).
+and lane-local final flags described in [parallel scalar execution](archive/parallel-scalar-execution.md).
 
 `ExecutionPlan` groups operators during elaboration. `ModelExecutor` elaborates an `ExecutionStage` for every group and activates one stage at a time. The active stage traverses the current source tensor and writes only the final operator's complete result to the destination:
 
@@ -102,7 +104,7 @@ Grouping preserves node and quantization order without fusing numerical operatio
 
 `control.StorageLayout` is the elaboration-time physical counterpart of `ReadLayout`: packed storage or channel blocks with explicit element count and stride. `StagePlan.inputStorage` and `outputStorage` describe stored edges independently of logical `TensorLayout` shape. Conv retains its original addressed writes through view/element-wise tails; other stored stages write packed results. The executor uses the planned layout for each reader and final output drain, rather than inferring it from the previous stage's logical shape.
 
-Packed views preserve addresses for all supported consumers. Spaced flat readers, including Linear's repeated feature sweeps, use registered physical addresses with constant increments at block boundaries. Window and grouped readers retain a conservative one-physical-block-per-logical-channel rule. Planning looks through potential element-wise/view tails to the next memory-backed consumer; an incompatible view retains a stored compaction pass. View-only prefixes and final outputs are supported. See [tensor views](tensor-views.md) for rules, validation and measured results.
+Packed views preserve addresses for all supported consumers. Spaced flat readers, including Linear's repeated feature sweeps, use registered physical addresses with constant increments at block boundaries. Window and grouped readers retain a conservative one-physical-block-per-logical-channel rule. Planning looks through potential element-wise/view tails to the next memory-backed consumer; an incompatible view retains a stored compaction pass. View-only prefixes and final outputs are supported. See [tensor views](archive/tensor-views.md) for rules, validation and measured results.
 
 Only model input and stage outputs contribute to activation storage width. Internal accumulators retain their original widths even when all stored tensors are INT8. Capacity still includes convolution channel spacing. Chaining can therefore reduce storage width, but BRAM savings depend on actual synthesis mapping; it does not change memory banking or parameter storage.
 
@@ -112,18 +114,65 @@ Set `-Dnn2hl.chainOperators=false` to retain one stored stage per operator, or `
 
 The Scala loader accepts Conv, Linear (extracted ONNX Gemm), Flatten, MaxPool, Reshape, Softmax, Tanh, and explicit signed-INT8 Requantize transitions. Conv/Linear metadata expands fused ReLU and requantization into separate execution nodes. Extraction retains changed activation Q/DQ formats as ordered Requantize nodes, including around shape-only operators; identical formats add no stage. These transitions reuse existing traversal, memory ownership and integer arithmetic, with input-zero-point subtraction before scaling when needed. This does not establish asymmetric Conv/Linear support. Extraction also recognizes Add, LeakyRelu, Sigmoid, and standalone Relu, which the Scala loader does not accept as model node types. Extraction success alone does not establish hardware support. In particular, `small_resnet` requires Add and residual branches beyond the current executor. Attribute and shape restrictions are enforced in `ModelLoader`, `ModelInference`, and `NodeBuilder`.
 
-`compile-model` emits the complete `ShengtengMiniTop` board design into
-`generated/fpga/<QUANT_MODEL>/p<PARALLELISM>/`. The Mini boundary connects the
-50 MHz oscillator through the existing PLL to a single 100 MHz domain, converts
-the active-low board reset and holds the internal `FPGATop` in reset until lock.
-`FPGATop` retains asynchronous assertion and two-register synchronous release.
-It wraps `ModelTop` with the production fixed-length UART bridge. The host sends
-one complete signed INT8 tensor, then receives the complete output tensor before
-sending another request. UART is 115200/8N1 by default; protocol/framing faults
-latch until reset. Generic `FPGATop` is an internal module, not an elaboration
-entry point or physical target. Vivado Tcl owns the vendor PLL, verified clock
-periods and production asynchronous-input constraints. See [FPGA workflow](fpga.md)
-for strict physical verification and [FPGA clocking](fpga-clocking.md) for reset
-ownership and clock implementation.
+`compile-model` emits `ShengtengMiniTop` around internal `FPGATop` and
+`ModelTop`. Board clock/reset ownership, UART transport and pin constraints are
+authoritative in [FPGA operation](fpga.md). Model-only simulation does not exercise
+that physical boundary.
 
-`generator/LinearParameterBanks.scala` partitions Linear weights/biases at elaboration and supplies dedicated scalar-lane feeders. `LaneTraversal` repeats complete feature sweeps; the existing dispatcher broadcasts and retains activation responses. See [parallel Linear](parallel-linear.md) for assignments, capacity checks, cycle measurements and routed timing.
+`generator/LinearParameterBanks.scala` partitions Linear weights/biases at elaboration and supplies dedicated scalar-lane feeders. `LaneTraversal` repeats complete feature sweeps; the existing dispatcher broadcasts and retains activation responses. See [parallel Linear](archive/parallel-linear.md) for assignments, capacity checks, cycle measurements and routed timing.
+
+## Stream and memory contracts
+
+`TensorStreamPort` carries signed lane data, `laneValid` and tensor-final `last`.
+A beat transfers only on `valid && ready`; data and metadata must remain stable
+while stalled. Lane-local completion is distinct from the one tensor-final
+output. `TraversalStreamPort` adds traversal boundary metadata so arithmetic
+accepts the matching activation/parameter transaction. Reset cancels outstanding
+work; tests must verify clean restart rather than accepting stale outputs.
+
+P=1 uses the existing synchronous TensorMemory/read-response path. P>1 uses two
+activation buffers with P banks each: bank is the address's low bits and row is
+the remaining address. `BankedActivationMemory` reserves ordered transaction
+slots, arbitrates conflicts and handles variable-latency responses. A write
+queue's acceptance is not physical commit. Stage completion waits for every
+expected destination write to commit, lane pipelines and outstanding reads to
+drain; only then may whole-buffer ownership switch. Do not apply scalar fixed
+read-latency assumptions to the banked interface.
+
+Parameter HEX data initializes synchronous `ParameterMemory` resources.
+`StoredConv`/`StoredLinear` preserve the scalar read pipeline. Banked Linear
+partitions neuron weights/biases across lanes; Conv parameter delivery partitions
+by output channel, broadcasts identical reads and arbitrates divergent requests.
+Parameter requests follow accepted scalar work so values align with the existing
+one-cycle response/hold contract. Constant geometry is elaborated in Scala;
+runtime address updates and storage enables remain explicit hardware behavior.
+
+## Quantization and numerical limits
+
+The production flow uses signed INT8 activations/weights and INT32 bias and
+accumulation. Conv/Linear multiply quantized operands directly, consistent with
+symmetric QAT; arbitrary asymmetric input/weight zero points are not established
+as supported. Software handlers accumulate in INT64 then cast to INT32, while
+hardware uses finite signed widths. ReLU clamps at zero, MaxPool selects integer
+values, and views preserve order.
+
+Requantize subtracts input zero point, multiplies by a fixed-point scale, rounds
+runtime products to nearest/ties-even, adds output zero point and saturates.
+Changed Q/DQ formats remain explicit ordered conversions, including around views;
+relabeling metadata or combining conversions can change rounding/saturation.
+Requantize owns its two elastic register stages; parallel replication belongs
+above the scalar core. Softmax retains full normalization groups, quantized
+exponentials and rounded integer normalization; Tanh uses a hardware lookup table.
+
+`NumericalPrecision` and `NodeBuilder` pass precision into each operation.
+`REQUANTIZE_FRACTIONAL_BITS=32` and `SOFTMAX_FRACTIONAL_BITS=24` are shared defaults
+for Python and forked Scala tests/generation. Matching flags do not eliminate
+algorithmic differences: NumPy uses ties-even for constant construction whereas
+Scala `Math.round` uses half ties toward positive infinity; Tanh's software and
+lookup-table paths also differ. Bias representation and Softmax reciprocal
+approximation can produce exact ONNX differences. Large arbitrary precision is
+not guaranteed by the current Long-based constant construction.
+
+Hardware/reference comparisons remain exact. No tolerance or universal ONNX
+equivalence follows from sampled agreement; see [testing](testing.md) for oracle
+policy and the archived [MNIST numerical observations](archive/mnist-numerical-validation.md).

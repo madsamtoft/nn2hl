@@ -49,7 +49,7 @@ Do not replace exact integer verification with floating-point tolerance unless t
 
 ## Structural debugging
 
-For ordering or indexing mismatches, inspect the affected traversal in `control` and its connections in `generator/MemoryConnections`; use `docs/architecture.md` to locate ownership.
+For ordering or indexing mismatches, inspect the affected traversal in `control` and its connections in `generator/MemoryHandler.scala` and `generator/BankedReadDispatcher.scala`; use `docs/architecture.md` to locate ownership.
 
 For missing, duplicated, or shifted elements, verify valid/ready behavior and tensor lifetime ownership in `ModelExecutor` before changing memory release behavior.
 

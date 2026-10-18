@@ -1,186 +1,201 @@
-# Test selection and infrastructure
+# Testing and reference validation
 
-## Choose the smallest useful check
+Run from repo root with the [required environment](requirements.md). Choose the
+smallest relevant check; compilation, simulation, synthesis and physical execution
+are different evidence. Artifacts and references come from [training](training.md).
 
-For reference data flow, numerical comparison, and mismatch diagnosis, see [verification](verification.md); for artifact preparation, see [training](training.md).
+## Select tests
 
-Run commands from the repository root. Standalone Scala tests usually do not need training or model references. Make targets configure model verification properties through `config.mk`.
-
-| Change/check | Command | Side effects/prerequisites |
+| Change / purpose | Command | Scope |
 | --- | --- | --- |
-| One standalone suite | `sbt "testOnly controller.ConvChannelAddressSpec"` | Substitute the fully qualified suite from its package/class declaration |
-| Production UART cores and bridge | `sbt -Dsimulator=verilator "testOnly fpga.UartSpec fpga.TensorUartBridgeSpec"` | Exact real-baud framing/stop timing, RX synchronization/reset/errors, bridge stalls/faults/partial beats and repeated 784/10 requests at P=1/2/4; no saved model artifacts |
-| Mini PLL/reset | `make fpga-clock-sim MODEL=mnist` | Retained vendor PLL/UNISIM board simulation: output periods, lock/reset and UART idle; no programming. See [clocking](fpga-clocking.md) |
-| Planner or memory connection | `sbt "testOnly generator.ExecutionPlanSpec generator.DirectMemoryReadSpec"` | Standalone generator regression tests |
-| Chained execution and fallback | `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly model.SequentialExecutionSpec model.MemoryHandlerOperatorsSpec generator.SharedConvSpec generator.StoredConvSpec"` | Standalone stream stalls, quantization, ownership, reset/restart, spaced convolution writes and the original stored path |
-| Tensor memory | `sbt "testOnly memory.TensorMemoryTest"` | Standalone memory regression tests |
-| Banked activation foundation | `sbt -Dsimulator=verilator "testOnly memory.BankedActivationMemorySpec"` | Standalone P=1/2/4/8 protocol tests and P=1/2/4/8/16 RTL structure checks; does not establish routed model timing |
-| Scalar-lane execution | `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly controller.LaneTraversalSpec generator.BankedReadDispatcherSpec model.ParallelExecutionSpec model.MemoryHandlerOperatorsSpec"` | P=1/2/4/8 lane progression, pooling, stalls, reset, layouts, addressed writes and scalar fallbacks; see [measured integration](parallel-scalar-execution.md) and [P=8 validation](parallel-p8-validation.md) |
-| All operator suites | `make test-operators` | Selects `operators.*` only |
-| Scala compilation | `sbt compile` | Compiles production Scala; does not generate FPGA RTL |
-| Complete model | `make test-model MODEL=simple_mnist PARALLELISM=1` | Existing extracted model and matching reference vectors required |
-| Bounded transfer watchdogs | `sbt -Dsimulator=verilator "testOnly testutil.TensorTransferSpec"` | Four regressions exercise blocked load/drain, delayed readiness and strict phase budgets; no model artifacts |
-| Complete-model protocol stress | `sbt -Dsimulator=verilator -Dnn2hl.verify=true -Dmodel=mnist_int8 -Dtests=1 -Dparallelism=4 "testOnly top.ModelTopTest -- -z deterministic"` | Saved integer references; P=1/2/4 only; bubbles, sustained/final-beat stalls, repeated inferences and reset cancellation. Stress clocks are excluded from benchmarks |
-| Individual model nodes | `make test-nodes MODEL=simple_mnist PARALLELISM=1` | Existing extracted model and matching reference vectors required |
-| One trained model end to end | `make test-single MODEL=simple_mnist PARALLELISM=1` | Trains, extracts, generates references, verifies model and nodes |
-| Operator tests plus configured models | `make test MODEL=all PARALLELISM=1` | Retrains each configured model; does not select every Scala suite |
-| Every Scala suite | `sbt test` | Model-dependent suites need matching artifacts, references, and JVM properties |
+| Production Scala compile | `sbt compile` | Compilation only, no RTL/FPGA build |
+| Operators | `make test-operators` | `operators.*`; no training or saved model data |
+| Addressing/controllers | `sbt "testOnly controller.PoolAddressSpec controller.ReadLayoutSpec operators.ParameterAddressSpec"` | Traversal, layouts and parameter-read cases |
+| Planner/memory connection | `sbt "testOnly generator.ExecutionPlanSpec generator.DirectMemoryReadSpec memory.TensorMemoryTest"` | Planning and storage contracts |
+| Chaining/shared execution | `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly model.SequentialExecutionSpec model.MemoryHandlerOperatorsSpec generator.SharedConvSpec generator.StoredConvSpec"` | Stalls, resets, layouts and stored fallback |
+| Banked execution | `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly memory.BankedActivationMemorySpec generator.BankedReadDispatcherSpec controller.LaneTraversalSpec model.ParallelExecutionSpec model.ParallelLinearSpec model.ParallelConvSpec"` | Lane assignment, banking, arbitration and completion |
+| Views/format transitions | `sbt "testOnly model.TensorViewSpec model.QuantizationTransitionSpec operators.RequantizeTest"` | View/compaction and numerical boundaries |
+| Production UART | `sbt -Dsimulator=verilator "testOnly fpga.UartSpec fpga.TensorUartBridgeSpec"` | Framing, backpressure, faults/reset, repeated requests at P=1/2/4 |
+| Complete model | `make test-model MODEL=mnist PARALLELISM=1` | Saved-vector `top.ModelTopTest`; tensors, not UART |
+| Expanded model nodes | `make test-nodes MODEL=mnist PARALLELISM=1` | Every expanded node via `generator.ModelReferenceTest` |
+| Python suite | `python3 -B -m ci.run_python` | All discovered test modules; no FPGA access |
+| Make integration | `python3 -B -m unittest discover -s tests -p test_makefile.py -v` | Temporary trees and command stubs |
+| Physical orchestration | `python3 -B -m unittest discover -s tests -p 'test_fpga*.py' -v` | Mocked UART/subprocesses, failure/recovery and identity gates |
 
-For shared scheduling/storage changes, include affected `generator`, `controller`, and `memory` suites: `make test-operators` does not cover them. Broaden to model verification when integration behavior changes. Configured models may encounter current graph/operator constraints; see [architecture](architecture.md).
+Standalone suites normally need no training. For shared execution changes,
+operator tests alone are insufficient: include affected controller/memory/generator
+suites, then model/node comparisons at P=1/2/4 on identical saved vectors.
+[Architecture](architecture.md) distinguishes higher-P simulation/structure from
+physical support. BlackBox-dependent tests need Verilator.
 
-At P=1/2/4, `ModelTopTest` runs the ordinary saved-vector comparison and a
-separate deterministic stress test. To run the ordinary cycle measurement
-alone, append `-- -z reference` to `testOnly top.ModelTopTest`. Both input
-loading and output draining are bounded without adding handshake clocks.
-See [complete-model robustness](functional-robustness.md) for seeds, observed
-coverage, diagnostics, saved-artifact commands and validation results.
+`ModelTopTest` checks exact outputs, lengths, masks/last and idle state. At
+P=1/2/4 it additionally runs deterministic bubbles/backpressure/repeated-inference
+and reset-cancellation schedules against the same data. Loading/draining are
+bounded and report progress. Stress clocks are excluded from ordinary cycle
+records. Use `-- -z reference` after the suite name for the ordinary case only,
+or `-- -z deterministic` for stress; [historical coverage](archive/functional-robustness.md)
+records schedules and their original artifacts.
 
-Automatic chaining is enabled by default. For a comparison with one stored stage per operator, use `sbt -Dnn2hl.chainOperators=false -Dmodel=mnist_int8 -Dtests=1 -Dsimulator=verilator "testOnly top.ModelTopTest"`. The property is forwarded to forked tests and generators; `sbt -Dnn2hl.chainOperators=false "runMain top.ShengtengMiniTop mnist_int8 1"` emits the fallback FPGA implementation. Keep baseline/candidate RTL and reports in separate directories when comparing. The cycle comparison and routed evidence for this change are recorded in [operator chaining](operator-chaining.md).
+## References and software oracles
 
-## Configuration and prerequisites
+The generator is [verification/generate_reference.py](../verification/generate_reference.py).
+It needs `artifacts/<QUANT_MODEL>.onnx`, `artifacts/<QUANT_MODEL>/model.json` and
+all parameter files. `make reference-only` generates from existing artifacts;
+`make reference` trains/exports/extracts first. Both can replace the selected
+source's cohort: preserve trusted or failing data before deliberate regeneration.
+Do not manufacture trust by simply hashing old, unverified expected outputs.
 
-Tensor view elimination is enabled with operator chaining. Use
-`-Dnn2hl.eliminateViews=false` to compare against the retained chained implementation
-with stored Flatten/Reshape stages. `-Dnn2hl.chainOperators=false` retains every
-stored operator, including shape operations. The view switch is forwarded to
-forked tests and FPGA generators.
-
-`sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly generator.ExecutionPlanSpec model.TensorViewSpec controller.ReadLayoutSpec model.QuantizationTransitionSpec"`
-checks deterministic view planning, packed input/output aliases, spaced Linear
-sweeps, compaction fallback, ownership, stalls, reset/restart and quantization
-boundaries. Include the shared execution/memory suites above and saved-vector
-model/node comparisons when changing this behavior. Results and the matching
-100 MHz FPGA comparison are recorded in [tensor views](tensor-views.md).
-
-- `config.mk` defines model names and defaults: `MODEL=simple_mnist`, `TEST_VECTORS=1`, `PARALLELISM=1`, requantization fractional bits 32, and softmax fractional bits 24.
-- `QUANT_MODEL` defaults to `<MODEL>_int8`, except `gan` uses `gan_generator_int8`. `ModelLoader` reads `artifacts/<QUANT_MODEL>/model.json`.
-- Make passes model, vector count, parallelism, precision, and verification flags to sbt. The immutable Scala `NumericalPrecision` configuration reads the precision properties once at each model/node construction boundary and passes them to Requantize and Softmax. Direct Scala runs default to 32/24; use `-DrequantizeFractionalBits=<n> -DsoftmaxFractionalBits=<n>` when overriding them.
-- `top.ModelTopTest` measures actual P=1/2/4/8 execution against existing integer vectors; P>1 replicates scalar Conv/Linear/MaxPool/sequential chains and retains an explicit Softmax fallback. Saved node references also run at P=2/4/8 through isolated banked executors. A fallback-aware watchdog does not assume every stage scales with P. `make test-model MODEL=<name> PARALLELISM=2` consumes matching existing vectors without training. Repeat with P=4 or P=8; numerical support and routed timing acceptance are separate checks.
-- `reference-only` generates vectors from extracted artifacts. `test-model` and `test-nodes` consume existing artifacts and vectors; they do not regenerate either. `reference`, `test-single`, and `test MODEL=all` include training. Avoid these training targets for unrelated Scala changes.
-- `REFERENCE_SOURCE=integer` preserves legacy reference paths and expectations. `REFERENCE_SOURCE=onnx` selects original-ONNX model expectations under `verification/vectors/onnx/<model>`; node expectations remain integer. Use the same `REFERENCE_SEED` for identical inputs across sources. Direct sbt uses `-DreferenceSource=onnx`; see [verification](verification.md) for provenance and exact-difference diagnostics.
-- Python setup is in [README](../README.md) and [requirements](../notes/REQUIREMENTS.md). On macOS, Make defaults to `python3`; activate `.venv` or pass `PYTHON=.venv/bin/python`. Linux/Windows defaults point to the repository virtual environment.
-- Direct sbt runs using `testutil/SimulationBackend.scala` default to Treadle; Make passes `SIMULATOR=verilator` by default. Use `SIMULATOR=treadle` for Make or `sbt -Dsimulator=verilator "testOnly <package.Suite>"` for direct sbt. Check whether the selected suite uses the helper. `build.sbt` forwards the simulator property to forked tests.
-- Generated outputs include `artifacts/`, `verification/vectors/`, `src/test/resources/models/`, `test_run_dir/`, `generated/`, and sbt build directories. Fix source code and regenerate outputs.
-
-Use `make -n <target> ...` to inspect commands without executing recipes. Report the checks run and any failures or prerequisites that prevented validation.
-
-Run the complete supported Python suite with `python3 -B -m ci.run_python`.
-It discovers every `test_*.py` module under `tests/` and `verification/`, rejects
-empty modules, and fails on skips or expected failures. The reproducible CI
-environment uses `ci/requirements.txt` plus `ci/training-requirements.txt`;
-the [setup action](../.github/actions/setup-python/action.yml) specifies the CPU
-PyTorch installation. The developer training requirements are unpinned and do
-not include all test dependencies (for example, PyYAML). Check the selected
-interpreter with `python3 --version` and `python3 -m pip check`. Training tests
-use tiny synthetic datasets and temporary exports without downloading MNIST;
-extraction/reference tests use temporary artifacts rather than saved model data.
-
-For Makefile changes, run `python3 -B -m unittest discover -s tests -p test_makefile.py -v`. These tests use temporary Makefile trees and command stubs to check recursive overrides, standalone defaults, working directories, ordered preparation, failure propagation, and verification-only selection without training or installing dependencies. Training settings are isolated from the caller's environment; explicit environment/command-line precedence, including `DEVICE`, remains tested. See the [Python failure investigation](python-test-investigation.md) for the architecture-audit failures and their repair.
-
-Prepare references before testing existing models:
+For a new or explicitly replaceable dataset:
 
 ```bash
-make reference-only MODEL=simple_mnist
-make test-model MODEL=simple_mnist PARALLELISM=1
-make test-nodes MODEL=simple_mnist PARALLELISM=1
+make reference-only MODEL=mnist TEST_VECTORS=3 REFERENCE_SEED=42
+make test-model MODEL=mnist TEST_VECTORS=3 PARALLELISM=1
+make test-nodes MODEL=mnist TEST_VECTORS=3 PARALLELISM=1
 ```
 
-`make all` has independent `train-onnx` and `test` prerequisites and can train more than once; under `make -j` they can overlap. Use `train-onnx` followed by reference generation and testing, or the ordered `test-single` recipe. `verify` aliases `test-single`; `verify-model` and `verify-nodes` also retrain via `reference`. `coverage` invokes the `coverageTest` sbt alias, which cleans and runs all Scala suites, not only operators. CI uses the separate Python, Scala and generated-model jobs described in [CI regression coverage](ci.md); it does not invoke training Make targets.
+Inputs are uniformly sampled quantized integers shaped from JSON, not MNIST
+accuracy samples. `REFERENCE_SEED` fixes reference inputs, not model training.
+Make defaults to one vector and no seed; direct Python defaults to ten, direct
+Scala model tests to three. Pass counts explicitly when reproducing a run.
 
-Explicit `simulator=verilator` now adds the backend annotation even when a suite supplies only tracing annotations or no annotations. Both direct Conv suites also use the shared selector. The default remains Treadle for local callers; BlackBox-dependent tests require Verilator. ModelLoaderTest fails on missing artifacts rather than launching training, and ModelReferenceTest requires the requested number of vectors for every node. CI additionally checks compiled suite discovery and nonempty successful JUnit reports, so unmatched suite names cannot produce a green job.
+| Source | Directory | Model expectation |
+| --- | --- | --- |
+| `REFERENCE_SOURCE=integer` (default) | `verification/vectors/<QUANT_MODEL>/` | Extracted integer graph |
+| `REFERENCE_SOURCE=onnx` | `verification/vectors/onnx/<QUANT_MODEL>/` | Original ONNX final output, quantized to the hardware output format |
 
-## Complete Scala suite and host concurrency
+Both generation modes compute both final outputs and record exact differences.
+The ONNX oracle uses the CPU provider with `ORT_DISABLE_ALL` to retain original
+operators instead of approximate fused kernels. Use the same seed for matching
+inputs across modes. Generation reports differences but does not reject them;
+hardware comparison remains exact against its selected source. **Node vectors
+are always integer references**, including in ONNX directories. Passing nodes
+therefore does not establish ONNX intermediate equivalence.
 
-The complete supported suite can run in one forked test JVM. Prepare the
-synthetic CI fixtures/references, then run every discovered suite against the
-strict two-vector chain corpus:
+Each cohort contains `input_000.hex`, `output_000.hex`, subsequent canonical
+indices, `nodes/<sanitized-expanded-node>/input_000.hex` and corresponding outputs,
+plus `reference.json`. Each HEX line is a flattened C-order two's-complement
+value. INT8 commonly uses two digits and INT32 eight; semantic shape/width comes
+from model metadata, not filename or character count. Conv/Linear postprocessing
+expands into separate accumulator, activation and requantization references.
+
+The schema-v2 manifest binds model/ONNX/parameters and every model/node HEX file
+by SHA256; it records source, shape/quantization, output names, precision, seed,
+software versions and explicit `test_indices`. Generation leaves
+`.reference-in-progress` until success, prunes stale generated pairs/node
+directories and replaces the manifest atomically. Interrupted cohorts are invalid.
+
+## Provenance preflight and legacy compatibility
+
+[verification.reference.provenance](../verification/reference/provenance.py) is
+shared by ordinary Scala model/node tests, CI and physical verification. Strict
+validation checks:
+
+- Model/source identity, integer node origin, artifact/parameter hashes and the
+  exact parameter filename set.
+- V2 I/O shapes, quantization and output tensor identities against model JSON.
+- Requantization/Softmax precision and original-operator ONNX policy.
+- Positive cohort size, explicit consecutive indices, complete exact model/node
+  file sets, unique sanitized node directories and all vector hashes. Missing,
+  empty, stale, aliased or modified data fails; duplicate payload values at
+  different legitimate indices are allowed.
+
+A request for K of N vectors uses `0..K-1` when `0 < K <= N`; the **entire declared
+cohort** must remain valid. Physical verification selects all declared indices.
+Each preflight hashes a resolved path once, with no persistent trust cache.
+Scala decodes and validates tensor lengths before simulation and calls the
+standard-library Python validator with a 60-second bound. Override its interpreter
+with `-Dnn2hl.referencePython=/path/to/python` if needed.
+
+Read-only strict check for an existing one-vector MNIST dataset:
 
 ```bash
-python3 -B -m ci.generate_models
-python3 -B -m ci.check_references
-sbt -Dsimulator=verilator -Dmodel=ci_chain_int8 -Dtests=2 -Dparallelism=1 -DreferenceSource=integer -Dnn2hl.verify=true -DrequantizeFractionalBits=32 -DsoftmaxFractionalBits=24 ciDiscover test
+python3 -B -m verification.reference.provenance --model mnist_int8 --source integer --tests 1
 ```
 
-This selects all 44 suites with the current fixtures. `ciDiscover` writes `target/ci-suites.txt`;
-the reviewed classification is `ci/scala-suites.json`. CI's `ci.run_scala`
-entry points additionally validate exact suite/report coverage and provenance.
-They use the same test policy as direct sbt and Make; no suite batching or
-per-suite JVM grouping is configured. Existing trained-model verification
-remains a separate workflow using its own artifacts and strict references.
+Strict is the default. Only intentional historical **simulation** comparisons
+may use Make `ALLOW_LEGACY_REFERENCES=true`, sbt
+`-Dnn2hl.allowLegacyReferences=true`, or validator `--allow-legacy`. These report
+`UNVERIFIED legacy compatibility` and missing guarantees while still checking
+all available identities and exact layouts. Contradictions, incomplete v2
+manifests, unsupported versions and in-progress markers cannot be bypassed.
+Manifest-free integer compatibility requires exactly the requested canonical
+cohort. Legacy ONNX still requires explicit source/artifact/parameter/precision/
+policy identities; an integer directory is never substituted for ONNX data.
+CI and the physical runner have no legacy opt-in.
 
-`build.sbt` sets `Test / parallelExecution := false` and retains `fork := true`
-with the existing 4 GiB test heap. Explicit root test/verify/coverage Make goals
-also serialize their recipes under `make -j`, preventing simultaneous sbt
-processes from sharing simulator/build outputs. `PARALLELISM` selects hardware
-lanes and does not set host concurrency. Native compilation still uses
-ChiselTest's processor-count job bound. Run independent test commands one at
-a time in a shared checkout; this is not an interprocess lock. The documented
-`make all` preparation caveat still applies.
+Hashes prove consistency with a manifest, not authenticity or arithmetic
+correctness. Keep data immutable during tests; simulation preflight is a snapshot.
+The physical runner revalidates before each transaction. Historical cohorts in
+[the provenance audit](archive/reference-provenance-migration.md) are not evidence
+that today's saved artifacts share their identities.
 
-For Verilator, `testutil.SimulationBackend` uses the public context `threads(1)`
-API through a test-only C++ include before constructing each model, as well as
-explicit `--threads 1`. These models already use single-threaded native
-execution. Verilator 5.044 otherwise creates a host-sized context pool; with
-ChiselTest 0.6.2's library lifecycle on macOS those unused workers accumulate
-across simulations until native thread creation aborts. The context setting
-prevents their allocation without changing RTL, simulation cycles, assertions,
-tracing or the selected backend. The default Treadle selection remains available.
-`SimulationBackendSpec` observes the actual native context count and checks
-registered simulation behavior. See the [investigation](scala-test-investigation.md)
-for reproduction, resource measurements and repeated complete-run results.
+## Numerical comparison and failures
 
-## Verilator split-build compatibility
+Node/model assertions use exact integers, with no tolerance. Preserve inputs,
+expectations, manifest, parameters, precision, source revision and logs before
+changing anything. Missing artifacts, native compile failures, timeouts and
+numerical mismatches are different failures.
 
-ChiselTest 0.6.2 supplies `-include V<top>.h` globally. Verilator 5.044's split C++ build then appends `-include V<top>__pch.h.fast` or `.slow`. GCC cannot consume a PCH after the first header's C++ tokens; those fallback text files do not exist even when their `.gch` files were generated successfully. This produces a missing-header compilation failure before reference comparison. See [GCC's PCH constraints](https://gcc.gnu.org/onlinedocs/gcc/Precompiled-Headers.html).
+Find the first failing expanded node with `test-nodes`; if nodes pass and the
+model fails, inspect layout, scheduling and ownership. Check semantic widths,
+overflow, scale/zero point, rounding/saturation and accepted valid/ready beats.
+Never weaken assertions to accommodate an unexplained difference. See
+[arithmetic limitations](architecture.md#quantization-and-numerical-limits) and
+the [mismatch skill](../.agents/skills/debug-reference-mismatch/SKILL.md).
 
-`testutil.SimulationBackend` therefore appends zero-valued `--output-split`, `--output-split-cfuncs`, and `--output-split-ctrace` options for Verilator, overriding suite-specific splitting requests. This selects an aggregate C++ build without the incompatible PCH rules. It leaves RTL, simulator backend, tracing, assertions, and reference coverage unchanged. Larger aggregate translation units can cost compiler memory/time; remove the workaround only after validating an updated ChiselTest/Verilator combination. Suites bypassing this helper do not receive the compatibility options.
+Integer references mirror hardware assumptions and are not an independent proof
+of ONNX equivalence. Existing bias/Softmax approximations and constant-rounding
+differences can matter even at shared precision. Original sampled numerical
+baselines remain in [MNIST numerical validation](archive/mnist-numerical-validation.md).
+No current command measures model quality or proves exhaustive correctness.
 
-Run the artifact-independent regression with:
+## Simulator and host resources
 
-```bash
-sbt -Dsimulator=verilator "testOnly testutil.SimulationBackendSpec"
-```
+Make defaults to `SIMULATOR=verilator`; direct helper-based sbt tests default to
+Treadle. Pass `-Dsimulator=verilator` explicitly when required. `build.sbt` forwards
+model/count/P/source/precision/verification properties into forked JVMs.
+`test-model`, `test-nodes` and `test-operators` enable `nn2hl.verify`; it adds
+verification logic without selecting tests or generating expectations.
 
-The test requests splitting at one operation, checks simulated behavior, and checks that the effective generated Makefile uses `VM_PARALLEL_BUILDS = 0`. CI includes it after operator tests. It reproduces the missing-PCH failure with the old helper and passes with the compatibility options on Linux/GCC. This is separate from the previously observed Verilator 5.052 `WData` harness incompatibility; keep the documented 5.044 toolchain for now.
+[Test / parallelExecution](../build.sbt) is false, tests fork with a 4 GiB heap,
+and root test/verify/coverage recipes serialize under `make -j`. `PARALLELISM`
+selects hardware lanes, not host concurrency. Run independent sbt commands one
+at a time in a checkout; this is not an interprocess test lock.
 
-The investigation used the same existing artifacts/vectors, Verilator 5.044, and GCC 16.2.1 for current code and an isolated archive of `50afdb0` (before `9278882`, `123c0d6`, and `237e7aa`). That earlier revision also failed `mnist` compilation while `simple_mnist` passed: the smaller model had `VM_PARALLEL_BUILDS = 0`, while the larger model had 1. The PCH `.gch` files existed, the failure repeated with `make -j1`, and removing only the earlier forced top-header include let a failing translation unit compile. This establishes a build-strategy compatibility issue, not a dependence on test order or the latest architecture refactors. It does not identify the first affected repository/toolchain revision.
+[SimulationBackend](../src/test/scala/testutil/SimulationBackend.scala) retains
+two Verilator 5.044/ChiselTest 0.6.2 compatibility measures:
 
-On Linux, the fixed `simple_mnist` and `mnist` model tests both passed exact reference comparison independently and in consecutive runs using the same model-test directory. The tiny regression also passed with Clang 22.1.8 using matching compiler settings. A separate original split translation unit compiled with matched Clang PCH settings, which shows the reported GCC missing-header failure is compiler-sensitive. The simulator regression and the same model-verification workflow have also been validated on macOS with Verilator 5.044.
+- Aggregate C++ output (`--output-split* 0`) avoids GCC's forced-header/PCH build
+  conflict. Larger translation units may cost compiler time/memory.
+- `--threads 1` plus the test-only C++ context header sets `threads(1)` before
+  model construction, preventing unused host-sized context pools accumulating
+  across simulations. Native compile-job limits remain separate.
 
-Additional Linux validation used one existing vector per model/node: all 6 `simple_mnist` node cases and all 15 `mnist` node cases passed exact comparison. The `operators.ConvTest`, `operators.MaxPoolTest`, and `operators.SoftmaxTest` suites passed all 25 cases. Only those two models had extracted artifacts available; no training or reference regeneration was needed.
+These settings do not alter RTL or assertions. `testutil.SimulationBackendSpec`
+checks effective generated-build behavior and native context count;
+`testutil.TensorTransferSpec` checks bounded progress. Retain them until an
+updated simulator pairing is validated. Historical resource measurements are
+in [the Scala investigation](archive/scala-test-investigation.md).
 
-## Reference-source regression tests
+## Broader checks and command side effects
 
-Run `python3 -B -m unittest discover -s verification -p 'test_*.py' -v` for synthetic ONNX/integer generation, deterministic inputs, serialization, provenance isolation, and Make argument propagation. These tests create temporary artifacts and do not train models. Run `sbt "testOnly testutil.ReferenceSourceSpec"` for Scala vector-path selection, and repeat with `-DreferenceSource=onnx` to check the selected source in forked tests.
+`test-single` validates a configured training name, then runs `reference`,
+`test-model`, `test-nodes` in order. `test` selects it, except `MODEL=all` selects
+`test-all`: operators, then retraining/testing each configured model. `verify`
+aliases `test-single`; `verify-model` and `verify-nodes` also retrain. These are
+not the same as `verify-uart` or the physical workflows in [fpga.md](fpga.md).
+`coverage` runs sbt clean, all tests and coverage reporting; `sbt test` needs
+prepared model-dependent data. `make all` can repeat preparation under parallel
+Make; prefer explicit commands.
 
-The same selections now cover the shared strict provenance preflight, vector
-hashes, exact canonical indices, identity/precision failures and explicit legacy
-compatibility. Ordinary saved artifacts with older manifests need an intentional
-`ALLOW_LEGACY_REFERENCES=true` Make override or
-`-Dnn2hl.allowLegacyReferences=true` for sbt; logs label them UNVERIFIED and
-available identity mismatches still fail. See [the provenance policy](verification.md#provenance-preflight-and-legacy-compatibility).
+The complete CI fixture workflow is in [CI](ci.md). It prepares synthetic data
+without training production models and checks compiled suite inventory, nonempty
+JUnit results and every expanded node. The Python runner discovers all test
+modules, rejecting skips and expected failures. Python training tests use tiny
+temporary synthetic datasets; no MNIST download is needed. Setup must include
+both training and CI test dependencies, including pyserial/PyYAML.
 
-The same Python command covers extraction of equal/changed Q/DQ formats, ordered conversions around shape nodes, signed values, zero points, rounding and saturation against original ONNX quantizer outputs. `sbt "testOnly model.QuantizationTransitionSpec operators.RequantizeTest"` covers explicit-node loading, existing requantization arithmetic, stalls, shape changes and restart without model artifacts. For affected existing models, re-extract only their ONNX (for example `python3 -B -m training.extract artifacts/mnist_int8.onnx`), regenerate both source directories with the same seed, then run `test-nodes` and `test-model`. This does not require training or an FPGA build.
-
-Parallel Linear: `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly model.ParallelLinearSpec model.TensorViewSpec"` covers neuron partitioning, parameter/activation alignment, stalls, layouts, restart, capacity and cycle scaling. See [parallel Linear](parallel-linear.md). Existing node/model references can be consumed with `make test-nodes MODEL=<name> PARALLELISM=2` and P=4; banked node cycle boundaries include loading/gather, while P=1 retains its original streaming/stored boundary.
-
-Parallel Conv: `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly model.ParallelConvSpec"`
-covers complete-window assignment, shared channel-banked parameters, broadcast,
-divergent scalar stalls, odd/partial tensors, padding/stride, channel spacing,
-delayed responses/writes, reset/restart, chained/stored tails, capacity and cycle
-scaling. Include the affected banked fabric/dispatcher/controller/chaining suites
-above and saved node/model comparisons at P=1/2/4. The reproducible synthetic
-benchmark is `python3 -m verification.benchmarks.parallel_conv`; existing MNIST
-artifacts and reference vectors must be reused without training or regeneration.
-See [parallel Conv](parallel-conv.md) for measurement boundaries and routed evidence.
-
-## Physical FPGA infrastructure
-
-`python3 -B -m unittest discover -s tests -p 'test_fpga*.py' -v` runs mocked
-serial transactions, strict discovery, failure/recovery/order/report tests and
-build-identity gates without accessing hardware. Make integration is covered by
-`test_makefile.py`. The full Python runner includes these tests. No production
-UART core, framing/ready-valid or tensor-bridge regressions were removed; only
-standalone heartbeat/echo harnesses were retired. The Mini vendor PLL/reset
-bench remains `make fpga-clock-sim`. Physical smoke commands and the explicit
-sweep operation are documented in [FPGA workflow](fpga.md).
+Normal outputs include `test_run_dir/`, `target/`, generated RTL, artifacts and
+reference directories. `make clean` deletes artifacts, vectors, test resources
+and ordinary Vivado/build outputs; preserve evidence first. It does not remove
+unique physical verification report directories under `build/`.

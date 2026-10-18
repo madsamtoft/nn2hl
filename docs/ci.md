@@ -6,17 +6,17 @@
 
 | Job | Selection | Coverage |
 | --- | --- | --- |
-| Python regressions and deterministic fixtures | `python -m ci.run_python` | Original baseline: 8 discovered modules, 43 cases: extraction, inspection, export manifests, Make orchestration, synthetic QAT training/export, integer/ONNX references, quantization transitions, CI failure guards |
+| Python regressions and deterministic fixtures | `python -m ci.run_python` | All discovered Python modules: extraction/export, references/provenance, Make, mocked UART/FPGA orchestration, synthetic training and CI failure guards; runner reports actual counts |
 | Scala and Chisel unit/integration tests | `python -m ci.run_scala unit` | Every registered unit suite, including bounded load/drain failure regressions in `testutil.TensorTransferSpec`; actual case counts come from JUnit |
 | Generated model and node verification | Five `ci.run_scala model` invocations | Loader, every expanded node and complete model. Chain/integer runs at P=1/2/4; chain/ONNX and Softmax/integer run at P=1. Each invocation includes ordinary and deterministic-stress complete-model tests using the same two saved vectors |
 
-All compiled Scala suite classes are classified in `ci/scala-suites.json`. `sbt ciDiscover` supplies compiled `Test / definedTests`; added, renamed, removed or unclassified suites fail the inventory check. Each invocation removes stale JUnit reports and requires exactly the selected suite names, positive case counts, complete case records, and no failures/errors/skips. Node test counts must equal the expanded model graph; complete-model reports must contain both the ordinary and stress cases. Unit case counts above are the observed baseline, not an excuse to skip newly added tests. Python discovery visits every `test_*.py` module in tests/ and verification/, requires nonzero cases in each, and rejects skips, expected failures and failures.
+All compiled Scala suite classes are classified in `ci/scala-suites.json`. `sbt ciDiscover` supplies compiled `Test / definedTests`; added, renamed, removed or unclassified suites fail the inventory check. Each invocation removes stale JUnit reports and requires exactly the selected suite names, positive case counts, complete case records, and no failures/errors/skips. Node test counts must equal the expanded model graph; complete-model reports must contain both the ordinary and stress cases. Python discovery visits every `test_*.py` module in tests/ and verification/, requires nonzero cases in each, and rejects skips, expected failures and failures.
 
 ## Artifacts without model training
 
 The Python job generates all required artifacts with `python -m ci.generate_models`, using NumPy/ONNX graph construction and the production extractor. No checkpoints, local model artifacts, datasets, network dataset downloads or training commands are used for hardware fixtures. The produced archive is uploaded once and downloaded into the two hardware jobs; numerical reports and JUnit results are retained separately.
 
-Four fixtures are copied to the previously missing `src/test/resources/models/` locations:
+Four fixtures are provisioned under `src/test/resources/models/` locations:
 
 - `simple_mnist_int8`: a synthetic 28×28 Conv/Flatten/Linear planner fixture with ten outputs; it is not the trained production model.
 - `tiny_conv_int8`: 4×4 input, one 2×2 filter, bias and stored requantized results.
@@ -25,7 +25,7 @@ Four fixtures are copied to the previously missing `src/test/resources/models/` 
 
 Two separate models under `artifacts/ci_*` drive hardware node/model verification. `ci_chain_int8` covers Conv, fused ReLU, MaxPool, Flatten, an explicit quantization transition, Reshape, Linear, Tanh and Softmax. `ci_softmax_int8` isolates the documented reciprocal-scale approximation. Fixture coefficients/scales are explicit and deterministic; the generator does not modify production model definitions. Fixture-generation tests compare complete generated file contents across fresh temporary directories.
 
-References are generated with seed 42 and two vectors at requantization F=32 and Softmax F=24. The integer chain runs at P=1/2/4; other model selections run at P=1. Both reference directories use the original ONNX graph with `ORT_DISABLE_ALL` for the semantic oracle. Before simulation, `ci.check_references` checks manifests, artifact/parameter hashes, source/mode/precision/seed, nonempty input/output files for every expanded node, and identical inputs across modes. Missing node vectors now also fail the Scala suite directly.
+References are generated with seed 42 and two vectors at requantization F=32 and Softmax F=24. The integer chain runs at P=1/2/4; other model selections run at P=1. Both reference directories use the original ONNX graph with `ORT_DISABLE_ALL` for the semantic oracle. Before simulation, `ci.check_references` checks manifests, artifact/parameter hashes, source/mode/precision/seed, nonempty input/output files for every expanded node, and identical inputs across modes. Missing node vectors fail the Scala suite directly.
 
 Integer references remain the primary exact hardware test. The chain also passes exact ONNX output verification. The separate Softmax fixture runs hardware against integer references; both integer and ONNX software outputs are compared element by element with the reviewed arrays in ci/check_references.py. Expected differences are two elements in vector 0 and one in vector 1, each one unit. A change anywhere in either output fails; there is no tolerance, blanket expected-failure flag or `continue-on-error`. The Python report prints both arrays so the approximation remains visible.
 
@@ -34,7 +34,7 @@ CI and ordinary Scala node/model verification now share
 artifact identities, explicit indices and model/node HEX hashes. Both reference
 sources pass strict validation before CI compares their outputs; CI has no
 legacy opt-in. This identity check does not replace the reviewed numerical
-difference policy. See [provenance and legacy compatibility](verification.md#provenance-preflight-and-legacy-compatibility).
+difference policy. See [provenance and legacy compatibility](testing.md#provenance-preflight-and-legacy-compatibility).
 
 ## Toolchain and simulator
 
@@ -64,12 +64,14 @@ These commands create only generated fixtures, references, simulator outputs and
 
 No existing suite is excluded. CI uses synthetic representative model data rather than retraining or assuming availability of ignored trained MNIST/other production artifacts. It does not measure training accuracy, universal ONNX equivalence, universal operator/graph coverage at any P, board/UART operation or Vivado resource/timing results. Those remain separate workflows. Cached toolchains are an optimization; every job must also work with a cold cache and network access to the pinned dependencies.
 
-Each model invocation writes reports to `build/ci-results/model-<model>-<source>-p<P>/`, so parallelism comparisons are preserved. Complete-model stress coverage, schedule seeds and local P=1/2/4 results are documented in [functional robustness](functional-robustness.md).
+Each model invocation writes reports to `build/ci-results/model-<model>-<source>-p<P>/`, so parallelism comparisons are preserved. Complete-model stress coverage, schedule seeds and local P=1/2/4 results are documented in [functional robustness](archive/functional-robustness.md).
 
-## Initial local validation record
+## Evidence and pending platform validation
 
-Validation used isolated source-only copies with no pre-existing model artifacts, test resources, vectors or build output. Python: 43/43 passed. Scala unit/integration: 145/145 across all 29 suites passed. Generated-model selections: 13/13 chain/integer, 13/13 chain/ONNX and 3/3 Softmax/integer passed. Both complete chain runs measured 297 cycles for the first vector and 296 for the second; Softmax measured 435/434. These include setup/input/compute/output at the tensor interface, excluding compilation and UART.
-
-All numerical preflight checks passed. The same fixture archive command used by CI was executed, restored into another empty directory and checked against all artifact/parameter/reference hashes. Actionlint 1.7.7 accepted tests.yml; Python tests also checked triggers, job structure, suite inventory drift, missing/empty/skipped/failed reports, fixture repeatability, compatibility entry points and rejection of changes at every known-Softmax output position. `git diff --check` passed.
-
-The local machine uses Java 17, Verilator 5.044 and the pinned numerical libraries, but macOS/Python 3.13 rather than the hosted Ubuntu/Python 3.12 environment. The hosted workflow and a cold-cache Linux Verilator build have not been executed locally; their first GitHub run remains the platform validation. Primary Python numerical dependencies are pinned; transitive dependencies and runner-provided compiler patch versions are logged rather than fully locked.
+[Initial local measurements](archive/ci-initial-validation.md) retain their
+original fixture/revision and test counts; they are not the current inventory.
+Hosted/cold-cache success has not been established by the documentation audit.
+The setup action currently omits pyserial from its installed dependency lists,
+although the full Python suite imports UART tests. See [requirements](requirements.md)
+for the local workaround and [development](development.md) for the separate code
+follow-up. No FPGA implementation or physical test runs in CI.

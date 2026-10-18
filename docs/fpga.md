@@ -40,6 +40,25 @@ Generation defaults to seed 0 and ten vectors (`FPGA_REFERENCE_SEED` and
 `verify-uart` requires existing trusted references. The ordinary `reference`
 target retains its train/extract behavior unless preparation-only is explicit.
 
+## Physical validation status
+
+The user demonstrated Mini UART communication at the native 50 MHz clock and
+PLL-generated 100 MHz operation, followed by integer-exact `simple_mnist_int8`
+P=1 and `mnist_int8` P=1/P=4 inference. Those results predate the consolidated
+verification runner. The retained host captures include four matches and one
+earlier mismatch; the failed experiment remains evidence, not a passing result.
+[The archive index](archive/README.md#physical-capture-index) identifies their
+paths, model identities and limitations.
+
+**The current automation has software/mocked validation only. A fresh Vivado
+build and end-to-end physical test through these new commands remain pending.**
+[The cleanup validation record](archive/fpga-toolchain-validation.md) records
+116 Python tests, 14 production UART/bridge Scala tests, Mini P=4 RTL elaboration
+and a stubbed Tcl receipt check; none is a new physical inference run.
+Historical captures do not identify P or bitstream hash by UART alone, and some
+older local evidence paths are absent from this checkout. Do not attribute
+historical results to the final automation.
+
 ## Serial transactions and recovery
 
 Autodetection selects exactly one CH340 USB adapter with VID:PID `1A86:7523`.
@@ -75,8 +94,8 @@ allows the next configuration. No failed build/programming stage can reach UART.
 ## Build identity, ordering and programming
 
 The default elaboration is always `ShengtengMiniTop → FPGATop → ModelTop`.
-`FPGATop` remains an internal module. Legacy/Pro profiles, generic physical tops,
-other parts and clock architectures are rejected. No top, PLL, XDC or UART
+`FPGATop` remains an internal module. Other board profiles, physical tops, parts
+and clock architectures are rejected. No top, PLL, XDC or UART
 selection is needed for a normal command. `vivado/config.mk` loads optional
 `vivado/local.mk`; remove obsolete profile settings there.
 
@@ -86,7 +105,13 @@ RTL hashes. Tcl selects Mini constraints, generates the existing PLL, verifies
 clock domains and applies **production** `vivado/clocking/async_io.tcl` after
 synthesis. That script retains UART synchronizer properties, first-stage RX
 exceptions, reset assertion exceptions, jitter and TX asynchronous treatment.
-PLL lock and synchronized reset release are unchanged.
+`ShengtengMiniTop` feeds `!RESET || !locked` to `FPGATop`, which owns
+asynchronous assertion and two-edge synchronous release. All model/UART logic
+uses that generated domain. Clocking Wizard's `PRIM_SOURCE=No_buffer` leaves
+input IBUF inference to the top; XDC owns the primary 20 ns clock and vendor IP
+supplies generated clocks. The clock-IP signature includes tool version, part,
+settings and Tcl source; `clock-output-hz.txt` rejects stale UART frequency
+metadata. No fabric clock multiplier or behavioral synthesis fallback exists.
 
 Each full configuration builds in its own report directory with fresh RTL,
 bitstream and a unique verification token. A success receipt records the actual
@@ -134,7 +159,7 @@ opening/guards, and `nominal_uart_transfer_seconds` is observed byte count × 10
 baud. None is pure inference latency. Actual model execution cycles are `null`;
 the production protocol does not expose them.
 
-## Lower-level commands and tools
+## Lower-level commands
 
 | Root target | Action | Direct `make -f vivado/Makefile` target |
 | --- | --- | --- |
@@ -156,10 +181,16 @@ The bitstream is `board/nn_<quantized-model>.bit`. The XDC directory is
 separate from routed acceptance. Root `make clean` still deletes the ordinary
 Vivado outputs; verification report directories are preserved.
 
+## Platform tools
+
 Linux/WSL uses native `FPGA_VIVADO_LINUX=vivado`. Windows uses GNU Make/Bash with
 `FPGA_VIVADO_WINDOWS=C:/Xilinx/2026.1/Vivado/bin/vivado.bat`. macOS uses
 `vivado/docker/vivado-docker`, the existing 2026.1 runtime/install/user volumes and
-`FPGA_LICENSE_FILE`. See [requirements](../notes/REQUIREMENTS.md). Hardware-manager
+`FPGA_LICENSE_FILE`. Defaults are image `vivado-runtime:2026.1-rosetta`, volumes
+`vivado-2026.1` / `vivado-2026.1-user`, settings
+`/opt/Xilinx/2026.1/Vivado/settings64.sh` and license
+`~/.licenses/xilinx/Xilinx.lic`; override the corresponding `FPGA_DOCKER_*`
+variables or `FPGA_LICENSE_FILE`. See [requirements](requirements.md). Hardware-manager
 selectors are `FPGA_HW_SERVER`, `FPGA_HW_TARGET`, `FPGA_HW_DEVICE`; select exactly
 one device. The normal macOS programmer is `FPGA_OPENFPGALOADER`.
 
@@ -190,6 +221,6 @@ for review: the existing asynchronous UART pin can report CDC-1 despite its
 explicit first-stage exception; the automated gate is not a general CDC signoff
 or an electrical metastability measurement.
 
-Historical bring-up documents and original physical evidence remain available;
-see [verification history](fpga-verification-history.md). Heartbeat/echo targets,
-source implementations and their dedicated harnesses have been retired.
+Historical measurements and raw-evidence locations are separated in the
+[evidence archive](archive/README.md). Retired bring-up procedures are not
+supported operating instructions.
