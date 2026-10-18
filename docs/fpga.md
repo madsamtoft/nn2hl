@@ -10,7 +10,7 @@ generation dependencies. No dependency installation occurs implicitly.
 # Verify the currently programmed FPGA; never programs or resets it.
 make verify-uart MODEL=mnist
 
-# Prepare references if absent, build once, check, program SRAM, verify.
+# Build once, check, program SRAM, verify all existing trusted references.
 make fpga-verify MODEL=mnist PARALLELISM=4
 
 # Explicitly requested unattended SRAM programming campaign.
@@ -26,19 +26,26 @@ parallelisms are 1, 2, 4; other values are reported as unsupported.
 
 The three commands share `scripts/fpga_verify.py`. It uses the strict existing
 reference validator and `scripts/fpga_uart.py` transaction implementation. Tensor
-sizes come from model metadata, and all manifest `test_indices` are verified in
-manifest order. The current schema requires consecutive indices; gaps, aliases,
+sizes come from model metadata. Input/output files are paired by their vector
+identifier, and every manifest `test_indices` pair is verified without a count
+argument or limit. The current schema requires consecutive indices; gaps, aliases,
 stale files, incomplete node cohorts and hash mismatches fail validation. There
 is no legacy opt-in, tolerance, automatic training, or rewriting of existing
 references. Invalid cohorts are recorded as failures and never transmitted.
 
-For an entirely missing or empty integer-reference directory, full verification
-calls `reference REFERENCE_PREPARE_ONLY=1`, which selects `reference-only` without
-training/extraction. Existing model JSON, ONNX and parameter artifacts are required.
-Generation defaults to seed 0 and ten vectors (`FPGA_REFERENCE_SEED` and
-`FPGA_REFERENCE_VECTORS`). These settings affect new datasets only. Standalone
-`verify-uart` requires existing trusted references. The ordinary `reference`
-target retains its train/extract behavior unless preparation-only is explicit.
+All three commands require existing trusted references and fail with generation
+instructions when none exist. Reference generation is a separate explicit step:
+
+```bash
+make reference-only MODEL=mnist TEST_VECTORS=10 REFERENCE_SEED=0
+```
+
+`TEST_VECTORS` controls generation only in this workflow. Preserve trusted or
+failing data before deliberately regenerating it. Verification never trains,
+extracts, generates or replaces references. Each model's dataset is discovered
+and provenance-validated once per campaign; sweeps reuse the same identifiers,
+bytes and hashes across P=1/2/4. Hash and file-set guards before each configuration
+and transmission reject changes rather than selecting a new dataset.
 
 ## Physical validation status
 
@@ -114,8 +121,14 @@ settings and Tcl source; `clock-output-hz.txt` rejects stale UART frequency
 metadata. No fabric clock multiplier or behavioral synthesis fallback exists.
 
 Each full configuration builds in its own report directory with fresh RTL,
-bitstream and a unique verification token. A success receipt records the actual
-synthesized top, part, model, P, clocks, constraints and token. Before programming,
+bitstream and a unique verification token. A success receipt records the configured
+RTL `top=ShengtengMiniTop`, part, model, P, clocks, constraints and token. Vivado's
+internal design-object name (such as `design_1`) is recorded separately as
+`design_name`. Synthesis independently checks the sources-fileset top and the
+presence of the synthesized `FPGATop` and `ModelTop` hierarchy before accepting
+the build. The hierarchy queries use Vivado's
+[REF_NAME/ORIG_REF_NAME properties](https://docs.amd.com/r/2024.1-English/ug912-vivado-properties/REF_NAME).
+Before programming,
 the runner checks the receipt and RTL/model identities, routed setup/hold/pulse
 width acceptance, internal constraint coverage and fully routed status. Standard
 bitstream DRCs remain enabled. It saves routed-report hashes and bitstream SHA256,

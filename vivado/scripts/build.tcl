@@ -1,4 +1,23 @@
-namespace eval build {}
+namespace eval build { variable sources_top; variable synthesized_hierarchy }
+
+proc build::verify_identity {} {
+    variable sources_top
+    variable synthesized_hierarchy
+    set sources_top [get_property TOP [get_filesets sources_1]]
+    if {$sources_top ne [cfg::require TOP]} {
+        error "Sources top '$sources_top' differs from configured RTL top '[cfg::require TOP]'"
+    }
+    if {[cfg::require PROFILE] eq "shengteng_mini"} {
+        if {[cfg::require TOP] ne "ShengtengMiniTop"} { error "Mini requires TOP=ShengtengMiniTop" }
+        # Query the synthesized netlist independently of configuration and the
+        # internal design-object NAME (which Vivado may call design_1).
+        foreach module {FPGATop ModelTop} {
+            set cells [get_cells -quiet -hierarchical -filter "REF_NAME == $module || ORIG_REF_NAME == $module"]
+            if {[llength $cells] != 1} { error "Expected one synthesized $module instance; found [llength $cells]" }
+        }
+    }
+    set synthesized_hierarchy PASS
+}
 
 proc build::report {stage} {
     set report_dir [file join [file normalize [cfg::require BUILD_DIR]] reports]
@@ -24,6 +43,7 @@ proc build::synthesize {} {
     if {![string is integer -strict $threads] || $threads < 1} { error "THREADS must be a positive integer" }
     set_param general.maxThreads $threads
     synth_design -top [cfg::require TOP] -part [cfg::require PART] -mode [cfg::require MODE]
+    build::verify_identity
     if {[cfg::bool CLOCKING]} {
         source [file normalize [cfg::get ASYNC_IO_TCL [file join $::repo_root vivado clocking async_io.tcl]]]
     }
@@ -36,6 +56,8 @@ proc build::synthesize {} {
 }
 
 proc build::run {} {
+    variable sources_top
+    variable synthesized_hierarchy
     if {[cfg::require MODE] ne "default"} { error "A board bitstream requires MODE=default" }
     set build_dir [file normalize [cfg::require BUILD_DIR]]
     set bitstream [file join $build_dir "[cfg::require PROJECT].bit"]
@@ -65,7 +87,8 @@ proc build::run {} {
     # Receipt is written only after successful bitstream generation. Python
     # binds this actual implementation to the RTL/model hashes and bitstream.
     set fd [open [file join $build_dir build-receipt.txt] w]
-    foreach {key value} [list top [get_property NAME [current_design]] \
+    foreach {key value} [list top [cfg::require TOP] design_name [get_property NAME [current_design]] \
+        sources_top $sources_top synthesized_hierarchy $synthesized_hierarchy \
         part [get_property PART [current_project]] profile [cfg::require PROFILE] \
         model [cfg::require MODEL] parallelism [cfg::require PARALLELISM] \
         verification_id [cfg::get VERIFICATION_ID ""] \

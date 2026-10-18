@@ -170,6 +170,9 @@ class MakefileTest(unittest.TestCase):
             self.assertIn('-m scripts.fpga_verify ' + mode, result.stdout)
             self.assertIn('--port "fake"', result.stdout)
             self.assertNotIn('runMain', result.stdout)
+            self.assertNotIn('--reference-vectors', result.stdout)
+            self.assertNotIn('--seed', result.stdout)
+            self.assertNotIn('--tests', result.stdout)
             if mode == 'sweep':
                 self.assertIn('--models mnist gan', result.stdout)
                 self.assertIn('--parallelisms 1 4', result.stdout)
@@ -188,6 +191,16 @@ class MakefileTest(unittest.TestCase):
         self.assertIn('verification/generate_reference.py', result.stdout)
         self.assertNotIn('training.train', result.stdout)
         self.assertNotIn('training.extract', result.stdout)
+
+    def test_reference_count_controls_only_explicit_generation(self):
+        result = self.run_make('-n', 'reference-only', 'MODEL=mnist', 'TEST_VECTORS=17')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('--tests 17', result.stdout)
+        for target in ('verify-uart', 'fpga-verify', 'fpga-sweep'):
+            result = self.run_make('-n', target, 'MODEL=mnist', 'TEST_VECTORS=17', 'FPGA_REFERENCE_VECTORS=3')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn('--reference-vectors', result.stdout)
+            self.assertNotIn('--tests', result.stdout)
 
     def test_dependency_installation_is_explicit(self):
         result = self.run_make('ensure-dependencies')

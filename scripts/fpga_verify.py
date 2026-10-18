@@ -59,9 +59,18 @@ def discover(model, precision, artifacts=Path('artifacts'), vectors=Path('verifi
     directory order, silently accept gaps, or validate only a convenient prefix.
     """
     directory = vectors / model
+    guidance = (f'No valid reference vectors available in {directory}. Generate them explicitly with '
+                f'`make reference-only MODEL={model} TEST_VECTORS=<count>` using existing artifacts; '
+                'preserve any trusted or failing references before regeneration.')
+    if not directory.exists() or not any(directory.iterdir()):
+        raise Failure('missing_vector_or_artifact', guidance)
+    if not (directory / 'reference.json').is_file():
+        raise ProvenanceError(f'Missing reference manifest: {directory / "reference.json"}. {guidance}')
     manifest = read_json(directory / 'reference.json')
     if not isinstance(manifest, dict):
         raise ProvenanceError('Reference manifest must be an object')
+    if type(manifest.get('tests')) is int and manifest['tests'] == 0:
+        raise ProvenanceError(f'Invalid manifest: tests must be positive. {guidance}')
     result = validate_references(model, 'integer', manifest.get('tests'), precision,
                                  directory, artifacts, allow_legacy=False)
     metadata = artifacts / model / 'model.json'
@@ -80,16 +89,45 @@ def discover(model, precision, artifacts=Path('artifacts'), vectors=Path('verifi
     pairs = []
     for index in manifest['test_indices']:
         inp, out = (directory / f'{kind}_{index:03d}.hex' for kind in ('input', 'output'))
-        tx, expected = host.load_tensor(inp, 'hex'), host.load_tensor(out, 'hex')
+        tensors = []
+        for path in (inp, out):
+            tokens = path.read_text().split()
+            if not tokens or any(not re.fullmatch(r'(?:0[xX])?[0-9a-fA-F]{1,2}', token) for token in tokens):
+                raise ProvenanceError(f'Malformed INT8 reference: vector={index} file={path}')
+            tensors.append(bytes(int(token, 16) for token in tokens))
+        tx, expected = tensors
         if len(tx) != input_count or len(expected) != output_count:
             raise Failure('invalid_reference_provenance', f'Vector {index} length disagrees with model I/O')
         pairs.append({'index': index, 'input': str(inp), 'expected_reference': str(out),
                       'input_sha256': manifest['vector_sha256'][inp.name],
                       'expected_sha256': manifest['vector_sha256'][out.name],
                       'tx': tx, 'expected_bytes': expected})
-    return {'manifest': str(directory / 'reference.json'), 'manifest_sha256': sha256(directory / 'reference.json'),
-            'provenance': result, 'identity': model_identity(model, artifacts),
+    identity = model_identity(model, artifacts)
+    snapshot = {str(directory / name): digest for name, digest in manifest['vector_sha256'].items()}
+    snapshot.update({str(metadata): identity['model_sha256'],
+                     str(artifacts / (model + '.onnx')): manifest['onnx_sha256']})
+    snapshot.update({str(artifacts / model / name): digest for name, digest in identity['parameter_sha256'].items()})
+    snapshot[str(directory / 'reference.json')] = sha256(directory / 'reference.json')
+    return {'manifest': str(directory / 'reference.json'), 'manifest_sha256': snapshot[str(directory / 'reference.json')],
+            'provenance': result, 'identity': identity, 'snapshot': snapshot,
             'input_elements': input_count, 'output_elements': output_count, 'pairs': pairs}
+
+
+def unchanged_references(refs):
+    """Guard the validated snapshot without rediscovering or selecting a new cohort."""
+    directory = Path(refs['manifest']).parent
+    if (directory / '.reference-in-progress').exists():
+        raise ProvenanceError(f'Reference generation started during campaign: {directory}')
+    expected_paths = {Path(p) for p in refs['snapshot'] if Path(p).is_relative_to(directory) and p.endswith('.hex')}
+    if set(directory.rglob('*.hex')) != expected_paths:
+        raise ProvenanceError(f'Reference file set changed during campaign: {directory}')
+    expected_dirs = {p.parent for p in expected_paths if p.parent != directory}
+    actual_dirs = {p for p in (directory / 'nodes').iterdir() if p.is_dir()} if (directory / 'nodes').exists() else set()
+    if actual_dirs != expected_dirs:
+        raise ProvenanceError(f'Reference node directories changed during campaign: {directory}')
+    for path, digest in refs['snapshot'].items():
+        if sha256(path) != digest:
+            raise ProvenanceError(f'Reference or model changed during campaign: {path}')
 
 
 def atomic_text(path, text):
@@ -140,7 +178,7 @@ def save_report(directory, report):
     atomic_text(directory / 'results.csv', output.getvalue())
     vector_output = io.StringIO()
     vector_fields = ['model', 'parallelism', 'index', 'status', 'category', 'input_sha256', 'expected_sha256',
-                     'expected_output', 'received_output', 'mismatch_count', 'first_mismatch',
+                     'expected_output', 'received_output', 'mismatch_count', 'first_mismatch', 'mismatches',
                      'host_end_to_end_seconds', 'host_tx_drain_seconds', 'nominal_uart_transfer_seconds', 'trace', 'error']
     vector_writer = csv.DictWriter(vector_output, vector_fields)
     vector_writer.writeheader()
@@ -206,6 +244,8 @@ class Campaign:
         self.report = {'schema_version': 1, 'started_utc': datetime.now(timezone.utc).isoformat(),
                        'status': 'RUNNING', 'mode': args.mode, 'configurations': []}
         self.config = None
+        self.reference_cache = {}
+        self.reference_inventories = {}
 
     def checkpoint(self):
         save_report(self.directory, self.report)
@@ -249,22 +289,34 @@ class Campaign:
 
     def references(self, model):
         directory = Path('verification/vectors') / model
-        # Only generate an entirely absent/empty cohort. Never overwrite invalid,
-        # stale, legacy, incomplete, or previously trusted data automatically.
-        if self.args.mode != 'uart' and (not directory.exists() or not any(directory.iterdir())):
-            if not (Path('artifacts') / model / 'model.json').is_file() or not (Path('artifacts') / (model + '.onnx')).is_file():
-                raise Failure('reference_preparation_failure', 'Missing extracted model/ONNX for deterministic references')
-            self.stage('reference', 'reference_preparation_failure', REFERENCE_PREPARE_ONLY=1,
-                       TEST_VECTORS=self.args.reference_vectors, REFERENCE_SEED=self.args.seed)
+        if model not in self.reference_cache:
+            # Inventory actual identifiers for failure reports as well. Aliases,
+            # unpaired files and undeclared files still fail strict discovery.
+            indices = sorted({int(match[1]) for path in directory.glob('*.hex')
+                              if (match := re.fullmatch(r'(?:input|output)_(\d+)\.hex', path.name))})
+            self.reference_inventories[model] = indices
+            try:
+                self.reference_cache[model] = self.discover_references(model)
+            except Failure as error:
+                self.reference_cache[model] = error
+        self.config['discovered'] = len(self.reference_inventories[model])
+        self.config['vectors'] = [{'index': i, 'status': 'PENDING', 'uart_response_status': 'not_sent'}
+                                  for i in self.reference_inventories[model]]
+        refs = self.reference_cache[model]
+        if isinstance(refs, Failure):
+            raise refs
+        return refs
+
+    def discover_references(self, model):
         try:
             return discover(model, self.precision)
-        except FileNotFoundError as error:
-            raise Failure('missing_vector_or_artifact', str(error)) from error
-        except ProvenanceError as error:
-            missing = "condition=missing/empty file" in str(error) or "observed='missing'" in str(error)
-            raise Failure('missing_vector_or_artifact' if missing else 'invalid_reference_provenance', str(error)) from error
-        except (ValueError, KeyError, TypeError) as error:
-            raise Failure('invalid_reference_provenance', str(error)) from error
+        except (OSError, ProvenanceError, ValueError, KeyError, TypeError) as error:
+            missing = (isinstance(error, FileNotFoundError) or "condition=missing/empty file" in str(error)
+                       or "observed='missing'" in str(error))
+            message = (f'{error}\nNo vectors verified. Generate references explicitly with '
+                       f'`make reference-only MODEL={model} TEST_VECTORS=<count>` using existing artifacts; '
+                       'preserve trusted or failing references before regeneration.')
+            raise Failure('missing_vector_or_artifact' if missing else 'invalid_reference_provenance', message) from error
 
     def validate_build(self, refs):
         c = self.config
@@ -278,6 +330,7 @@ class Campaign:
             raise Failure('build_identity_failure', 'Emitted RTL identity differs from selected model/configuration')
         receipt = dict(line.split('=', 1) for line in (board / 'build-receipt.txt').read_text().splitlines())
         required = {'top': TOP, 'part': PART, 'profile': PROFILE, 'model': c['quantized_model'],
+                    'sources_top': TOP, 'synthesized_hierarchy': 'PASS',
                     'parallelism': str(c['parallelism']), 'verification_id': c['verification_id'],
                     'clock_input_mhz': '50', 'clock_output_mhz': '100', 'primitive': 'PLL',
                     'timing': 'PASS', 'implementation': 'PASS',
@@ -339,11 +392,9 @@ class Campaign:
                     self.checkpoint()
                     continue
                 print(f"[{c['model']} P={c['parallelism']}] vector {row['index']}", flush=True)
-                # Revalidate the full cohort immediately before each transmission.
+                # Recheck hashes against the cached cohort; never select new vectors.
                 try:
-                    current = discover(c['quantized_model'], self.precision)
-                    if current['manifest_sha256'] != refs['manifest_sha256'] or current['identity'] != refs['identity']:
-                        raise ProvenanceError('References or model changed during campaign')
+                    unchanged_references(refs)
                 except (OSError, ValueError, KeyError, TypeError, ProvenanceError, Failure) as error:
                     row.update(status='FAIL', category='invalid_reference_provenance', error=str(error))
                     self.checkpoint()
@@ -418,20 +469,6 @@ class Campaign:
         try:
             if parallelism not in (1, 2, 4):
                 raise Failure('unsupported', 'Physical campaign supports PARALLELISM=1, 2, 4')
-            manifest_path = Path('verification/vectors') / c['quantized_model'] / 'reference.json'
-            if manifest_path.is_file():
-                try:
-                    inventory = read_json(manifest_path)
-                    indices = inventory.get('test_indices', [])
-                    if (isinstance(indices, list) and len(indices) <= 100000 and
-                            all(type(i) is int and i >= 0 for i in indices) and len(set(indices)) == len(indices)):
-                        c['discovered'] = len(indices)
-                        c['vectors'] = [{'index': i, 'status': 'PENDING', 'uart_response_status': 'not_sent',
-                                         'input': str(manifest_path.parent / f'input_{i:03d}.hex'),
-                                         'expected_reference': str(manifest_path.parent / f'output_{i:03d}.hex')}
-                                        for i in indices]
-                except (OSError, ValueError, TypeError, AttributeError):
-                    pass  # The strict validator below records the actual failure.
             refs = self.references(c['quantized_model'])
             c.update(discovered=len(refs['pairs']), reference_manifest=refs['manifest'],
                      reference_manifest_sha256=refs['manifest_sha256'], quantized_model_identity=refs['identity'],
@@ -440,6 +477,10 @@ class Campaign:
                                 status='PENDING', expected_output=signed(pair['expected_bytes']), received_output=[],
                                 uart_response_status='not_sent') for pair in refs['pairs']]
             self.checkpoint()
+            try:
+                unchanged_references(refs)
+            except (OSError, ProvenanceError) as error:
+                raise Failure('invalid_reference_provenance', str(error)) from error
             if self.args.mode != 'uart':
                 # fpga-build already depends on compile-model: exactly one elaboration/build.
                 c['build_status'] = 'RUNNING'
@@ -514,13 +555,11 @@ def arguments(argv=None):
     parser.add_argument('--stage-timeout', type=float, default=7200)
     parser.add_argument('--report-dir', type=Path)
     parser.add_argument('--recoveries', type=int, default=1)
-    parser.add_argument('--reference-vectors', type=int, default=10)
-    parser.add_argument('--seed', type=int, default=0)
     parser.add_argument('--requantize', type=int, default=32)
     parser.add_argument('--softmax', type=int, default=24)
     args = parser.parse_args(argv)
-    if any(not math.isfinite(v) or v <= 0 for v in (args.timeout, args.guard, args.stage_timeout)) or args.baud <= 0 or args.recoveries < 0 or args.reference_vectors <= 0:
-        parser.error('Timeouts, baud and vector count must be positive; recoveries must be nonnegative')
+    if any(not math.isfinite(v) or v <= 0 for v in (args.timeout, args.guard, args.stage_timeout)) or args.baud <= 0 or args.recoveries < 0:
+        parser.error('Timeouts and baud must be positive; recoveries must be nonnegative')
     if args.mode != 'sweep' and (len(args.models) != 1 or len(args.parallelisms) != 1):
         parser.error('uart/verify require exactly one model and parallelism')
     if args.mode == 'sweep' and args.quant_model:

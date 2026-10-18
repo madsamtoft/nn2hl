@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -98,7 +99,8 @@ class CampaignTest(unittest.TestCase):
             board = Path(settings['FPGA_BUILD_ROOT']) / 'board'
             (board / 'reports').mkdir(parents=True)
             (board / ('nn_' + settings['QUANT_MODEL'] + '.bit')).write_bytes(b'configuration-specific bitstream')
-            receipt = dict(top=v.TOP, part=v.PART, profile=v.PROFILE, model=settings['QUANT_MODEL'],
+            receipt = dict(top=v.TOP, design_name='design_1', sources_top=v.TOP, synthesized_hierarchy='PASS',
+                           part=v.PART, profile=v.PROFILE, model=settings['QUANT_MODEL'],
                            parallelism=settings['PARALLELISM'], verification_id=settings['FPGA_VERIFICATION_ID'],
                            clock_input_mhz='50', clock_output_mhz='100', primitive='PLL', timing='PASS',
                            implementation='PASS', xdc=str(v.XDC), async_io_tcl=str(v.ASYNC_IO))
@@ -144,6 +146,9 @@ class CampaignTest(unittest.TestCase):
         row = config['vectors'][0]
         self.assertEqual(row['first_mismatch'], {'index': 0, 'expected': 1, 'actual': -1})
         self.assertEqual(row['mismatch_count'], 2)
+        self.assertEqual(row['mismatches'], [row['first_mismatch'], {'index': 1, 'expected': 2, 'actual': -128}])
+        csv_row = list(csv.DictReader(io.StringIO((self.dest / 'vectors.csv').read_text())))[0]
+        self.assertEqual(json.loads(csv_row['mismatches']), row['mismatches'])
         self.assertEqual(port.transactions, 2)
 
     def test_protocol_faults_preserve_bytes_and_skip_without_reprogramming(self):
@@ -206,6 +211,8 @@ class CampaignTest(unittest.TestCase):
         config = report['configurations'][0]
         self.assertEqual(config['build_status'], 'PASS')
         self.assertEqual(config['timing_status'], 'PASS')
+        self.assertEqual(config['build_receipt']['top'], v.TOP)
+        self.assertEqual(config['build_receipt']['design_name'], 'design_1')
         self.assertEqual(config['programming_records'][0]['bitstream_sha256'], config['bitstream_sha256'])
         for filename in ('summary.md', 'summary.json', 'results.csv', 'vectors.csv', 'fixture/p1/result.json'):
             self.assertTrue((self.dest / filename).is_file(), filename)
@@ -274,6 +281,28 @@ class CampaignTest(unittest.TestCase):
         serial.assert_not_called()
         self.assertNotIn('fpga-program', self.calls)
 
+    def test_incorrect_receipt_configuration_is_rejected_despite_valid_design_name(self):
+        self.args.mode = 'verify'
+        for key, wrong in (('top', 'FPGATop'), ('sources_top', 'FPGATop'), ('model', 'other_int8'),
+                           ('parallelism', '4'), ('synthesized_hierarchy', 'FAIL'), ('timing', 'FAIL')):
+            with self.subTest(key=key):
+                self.dest = self.root / f'build/wrong-{key}'
+                self.dest.mkdir()
+                self.calls.clear()
+                def command(argv, *args):
+                    result = self.command(argv, *args)
+                    if argv[3] == 'fpga-build':
+                        path = self.dest / 'fixture/p1/vivado/board/build-receipt.txt'
+                        receipt = dict(line.split('=', 1) for line in path.read_text().splitlines())
+                        receipt[key] = wrong
+                        path.write_text('\n'.join(f'{k}={value}' for k, value in receipt.items()))
+                    return result
+                status, report, serial = self.run_campaign(command=command)
+                self.assertEqual(status, 1)
+                self.assertEqual(report['configurations'][0]['category'], 'build_identity_failure')
+                serial.assert_not_called()
+                self.assertNotIn('fpga-program', self.calls)
+
     def test_bounded_sram_recovery_then_next_vector(self):
         self.args.mode = 'verify'
         ports = [Port((b'',)), Port((b'\x01\x02',))]
@@ -330,25 +359,26 @@ class CampaignTest(unittest.TestCase):
         self.assertEqual(c['recoveries'][0]['status'], 'FAIL')
         self.assertEqual(c['vectors'][1]['status'], 'SKIP')
 
-    def test_missing_reference_uses_deterministic_preparation_then_validates(self):
-        self.args.mode = 'verify'
-        saved = {p.relative_to(self.fixture.directory): p.read_bytes() for p in self.fixture.directory.rglob('*') if p.is_file()}
-        import shutil
+    def test_zero_vectors_missing_and_empty_directories_never_generate_references(self):
         shutil.rmtree(self.fixture.directory)
-        def command(argv, log, timeout, cwd):
-            if argv[3] == 'reference':
-                self.calls.append('reference')
-                self.assertIn('REFERENCE_PREPARE_ONLY=1', argv)
-                self.assertIn('REFERENCE_SEED=0', argv)
-                for relative, data in saved.items():
-                    target = self.fixture.directory / relative
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(data)
-                return 0
-            return self.command(argv, log, timeout, cwd)
-        status, _, _ = self.run_campaign(command=command)
-        self.assertEqual(status, 0)
-        self.assertEqual(self.calls, ['reference', 'fpga-build', 'fpga-program'])
+        for mode in ('uart', 'verify', 'sweep'):
+            for empty in (False, True):
+                with self.subTest(mode=mode, empty=empty):
+                    self.args.mode = mode
+                    self.dest = self.root / f'build/{mode}-{empty}'
+                    self.dest.mkdir()
+                    if empty:
+                        self.fixture.directory.mkdir()
+                    status, report, serial = self.run_campaign()
+                    config = report['configurations'][0]
+                    self.assertEqual(status, 1)
+                    self.assertEqual((config['discovered'], config['passed'], config['failed'], config['skipped']), (0, 0, 0, 0))
+                    self.assertIn('No valid reference vectors', config['error'])
+                    self.assertIn('make reference-only MODEL=fixture_int8 TEST_VECTORS=<count>', config['error'])
+                    serial.assert_not_called()
+                    self.assertEqual(self.calls, [])
+                    if empty:
+                        self.fixture.directory.rmdir()
 
     def test_serial_open_failure_is_recorded_and_remaining_vectors_skipped(self):
         with patch.object(v.host.serial, 'Serial', side_effect=OSError('port disconnected')):
@@ -360,14 +390,126 @@ class CampaignTest(unittest.TestCase):
         self.assertEqual(rows[0]['category'], 'serial_port_failure')
         self.assertEqual(rows[1]['category'], 'lost_synchronization')
 
-    def test_reference_preparation_failure_prevents_build(self):
-        self.args.mode = 'verify'
-        import shutil
-        shutil.rmtree(self.fixture.directory)
-        status, report, serial = self.run_campaign(command=lambda *args: 8)
+    def cohort(self, count):
+        for path in self.fixture.directory.rglob('*.hex'):
+            path.unlink()
+        hashes = {}
+        # Create vectors in reverse order with distinct expected values: pairing
+        # by directory iteration or sorting unrelated lists cannot pass.
+        for relative in reversed(list(fixtures.p.vector_paths(self.fixture.model, count))):
+            target = self.fixture.directory / relative
+            target.write_text(f'{int(relative.stem.split("_")[-1]) % 256:02x}\n02\n')
+            hashes[relative.as_posix()] = v.sha256(target)
+        self.fixture.manifest.update(tests=count, test_indices=list(range(count)), vector_sha256=hashes)
+        self.fixture.save()
+
+    def test_one_ten_and_arbitrary_counts_verify_every_pair_in_each_mode(self):
+        for mode in ('uart', 'verify', 'sweep'):
+            for count in (1, 10, 17):
+                with self.subTest(mode=mode, count=count):
+                    self.cohort(count)
+                    self.args.mode = mode
+                    self.dest = self.root / f'build/{mode}-{count}'
+                    self.dest.mkdir()
+                    port = Port(bytes([i, 2]) for i in range(count))
+                    status, report, _ = self.run_campaign(port)
+                    config = report['configurations'][0]
+                    self.assertEqual(status, 0)
+                    self.assertEqual((config['discovered'], config['passed'], config['failed'], config['skipped']), (count, count, 0, 0))
+                    self.assertEqual([row['index'] for row in config['vectors']], list(range(count)))
+                    self.assertEqual(port.transactions, count)
+
+    def test_sweep_discovers_each_model_once_and_reuses_identities_and_hashes(self):
+        self.cohort(17)
+        self.args.mode = 'sweep'
+        self.args.models = ['fixture', 'other']
+        self.args.parallelisms = [1, 2, 4]
+        shutil.copytree(self.root / 'artifacts/fixture_int8', self.root / 'artifacts/other_int8')
+        shutil.copyfile(self.root / 'artifacts/fixture_int8.onnx', self.root / 'artifacts/other_int8.onnx')
+        shutil.copytree(self.fixture.directory, self.fixture.directory.parent / 'other_int8')
+        manifest = dict(self.fixture.manifest, model='other_int8')
+        (self.fixture.directory.parent / 'other_int8/reference.json').write_text(json.dumps(manifest))
+        with patch.object(v, 'discover', wraps=v.discover) as discover, \
+                patch.object(v, 'validate_references', wraps=v.validate_references) as validate:
+            status, report, _ = self.run_campaign(Port(bytes([i, 2]) for _ in range(6) for i in range(17)))
+        self.assertEqual(status, 0)
+        self.assertEqual(discover.call_count, 2)
+        self.assertEqual(validate.call_count, 2)
+        for start in (0, 3):
+            configs = report['configurations'][start:start + 3]
+            cohorts = [[(r['index'], r['input_sha256'], r['expected_sha256'], r['expected_output'])
+                        for r in c['vectors']] for c in configs]
+            self.assertEqual(cohorts[0], cohorts[1])
+            self.assertEqual(cohorts[1], cohorts[2])
+            self.assertEqual({c['reference_manifest_sha256'] for c in configs}, {configs[0]['reference_manifest_sha256']})
+            self.assertTrue(all(c['discovered'] == c['passed'] == 17 for c in configs))
+
+    def test_invalid_cohort_is_validated_once_across_parallelisms(self):
+        self.args.mode = 'sweep'
+        self.args.parallelisms = [1, 2, 4]
+        self.fixture.weight.write_text('FF\n')
+        with patch.object(v, 'discover', wraps=v.discover) as discover:
+            status, report, serial = self.run_campaign()
         self.assertEqual(status, 1)
-        self.assertEqual(report['configurations'][0]['category'], 'reference_preparation_failure')
+        self.assertEqual(discover.call_count, 1)
+        self.assertTrue(all(c['category'] == 'invalid_reference_provenance' for c in report['configurations']))
         serial.assert_not_called()
+        self.assertEqual(self.calls, [])
+
+    def test_changed_snapshot_is_rejected_instead_of_selecting_new_vectors(self):
+        self.args.mode = 'sweep'
+        self.args.parallelisms = [1, 2, 4]
+        original = v.Campaign.uart_vectors
+        def mutate(campaign, refs):
+            original(campaign, refs)
+            self.cohort(1)  # A newly generated, individually valid cohort.
+        with patch.object(v.Campaign, 'uart_vectors', mutate), patch.object(v, 'discover', wraps=v.discover) as discover:
+            status, report, serial = self.run_campaign()
+        self.assertEqual(status, 1)
+        self.assertEqual(discover.call_count, 1)
+        self.assertEqual([c['result'] for c in report['configurations']], ['PASS', 'FAIL', 'FAIL'])
+        self.assertTrue(all(c['discovered'] == 2 for c in report['configurations']))
+        cohorts = [[(r['index'], r['input_sha256'], r['expected_sha256']) for r in c['vectors']]
+                   for c in report['configurations']]
+        self.assertEqual(cohorts[0], cohorts[1])
+        self.assertEqual(cohorts[0], cohorts[2])
+        self.assertEqual(self.calls, ['fpga-build', 'fpga-program'])
+        serial.assert_called_once()
+
+    def test_invalid_pairs_manifests_and_malformed_hashed_files_are_reported(self):
+        for mutation in ('missing_input', 'missing_output', 'orphan_input', 'orphan_output',
+                         'duplicate', 'malformed', 'length', 'zero_manifest', 'no_manifest', 'bad_json'):
+            with self.subTest(mutation=mutation):
+                self.cohort(2)
+                self.dest = self.root / f'build/{mutation}'
+                self.dest.mkdir()
+                if mutation.startswith('missing_'):
+                    (self.fixture.directory / f'{mutation[8:]}_001.hex').unlink()
+                elif mutation.startswith('orphan_'):
+                    (self.fixture.directory / f'{mutation[7:]}_002.hex').write_text('01\n02\n')
+                elif mutation == 'duplicate':
+                    (self.fixture.directory / 'input_0000.hex').write_text('01\n02\n')
+                elif mutation in ('malformed', 'length'):
+                    path = self.fixture.directory / 'input_001.hex'
+                    path.write_text('GG\n02\n' if mutation == 'malformed' else '01\n')
+                    self.fixture.manifest['vector_sha256'][path.name] = v.sha256(path)
+                    self.fixture.save()
+                elif mutation == 'zero_manifest':
+                    self.fixture.manifest.update(tests=0, test_indices=[])
+                    self.fixture.save()
+                elif mutation == 'no_manifest':
+                    self.fixture.manifest_path.unlink()
+                else:
+                    self.fixture.manifest_path.write_text('{"tests":2,"tests":2}')
+                status, report, serial = self.run_campaign()
+                config = report['configurations'][0]
+                self.assertEqual(status, 1)
+                self.assertEqual(config['result'], 'FAIL')
+                self.assertEqual(config['discovered'], 3 if mutation.startswith('orphan') else 2)
+                self.assertEqual(config['failed'], config['discovered'])
+                self.assertTrue(config['error'])
+                serial.assert_not_called()
+                self.assertEqual(self.calls, [])
 
     def test_unsupported_and_serial_failure_are_explicit(self):
         self.args.parallelisms = [8]
@@ -411,6 +553,14 @@ class CampaignTest(unittest.TestCase):
 
 
 class SelectionTest(unittest.TestCase):
+    def test_verification_has_no_reference_generation_arguments(self):
+        for mode in ('uart', 'verify', 'sweep'):
+            args = v.arguments([mode, '--models', 'mnist'])
+            self.assertFalse(hasattr(args, 'reference_vectors'))
+            self.assertFalse(hasattr(args, 'seed'))
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                v.arguments([mode, '--models', 'mnist', '--reference-vectors', '10'])
+
     def test_only_ch340_is_autoselected_and_override_is_explicit(self):
         digilent = SimpleNamespace(device='jtag', vid=0x0403, pid=0x6010)
         ch340 = SimpleNamespace(device='uart', vid=0x1A86, pid=0x7523)

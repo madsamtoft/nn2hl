@@ -34,8 +34,6 @@ UART_TIMEOUT ?= 30
 FPGA_STAGE_TIMEOUT ?= 7200
 PARALLELISMS ?= 1 2 4
 FPGA_REPORT_DIR ?=
-FPGA_REFERENCE_VECTORS ?= 10
-FPGA_REFERENCE_SEED ?= 0
 FPGA_RECOVERIES ?= 1
 
 # Python serializes stages and holds an interprocess lock across programming/UART.
@@ -51,6 +49,5 @@ verify-uart fpga-verify fpga-sweep:
 		--parallelisms $(if $(filter fpga-sweep,$@),$(PARALLELISMS),$(PARALLELISM)) \
 		$(if $(strip $(UART_PORT)),--port "$(UART_PORT)") --baud $(UART_BAUD) \
 		--timeout $(UART_TIMEOUT) --stage-timeout $(FPGA_STAGE_TIMEOUT) \
-		--reference-vectors $(FPGA_REFERENCE_VECTORS) --seed $(FPGA_REFERENCE_SEED) \
 		--recoveries $(FPGA_RECOVERIES) --requantize $(REQUANTIZE_FRACTIONAL_BITS) --softmax $(SOFTMAX_FRACTIONAL_BITS) \
 		$(if $(strip $(FPGA_REPORT_DIR)),--report-dir "$(FPGA_REPORT_DIR)")
