@@ -104,6 +104,11 @@ class CampaignTest(unittest.TestCase):
                            parallelism=settings['PARALLELISM'], verification_id=settings['FPGA_VERIFICATION_ID'],
                            clock_input_mhz='50', clock_output_mhz='100', primitive='PLL', timing='PASS',
                            implementation='PASS', xdc=str(v.XDC), async_io_tcl=str(v.ASYNC_IO))
+            (board / 'project').mkdir()
+            (board / 'project' / ('nn_' + settings['QUANT_MODEL'] + '.xpr')).write_text('mock persistent project')
+            receipt.update(rtl_identity_sha256=v.sha256(rtl / 'identity.json'),
+                           project=(board / 'project' / ('nn_' + settings['QUANT_MODEL'] + '.xpr')).as_posix(),
+                           bitstream_sha256=v.sha256(board / ('nn_' + settings['QUANT_MODEL'] + '.bit')))
             (board / 'build-receipt.txt').write_text('\n'.join(f'{k}={val}' for k, val in receipt.items()))
             (board / 'reports/route_timing.rpt').write_text('All user specified timing constraints are met.')
             (board / 'reports/route_check_timing.rpt').write_text('\n'.join('checking ' + k + ' (0)' for k in (

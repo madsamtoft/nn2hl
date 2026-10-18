@@ -1,7 +1,11 @@
 """Bind emitted Mini RTL to the model, parameters and elaboration settings."""
 import argparse
+import hashlib
 import json
+import os
 from pathlib import Path
+import re
+import shutil
 
 from verification.reference.provenance import read_json, sha256
 
@@ -19,15 +23,134 @@ def rtl_hashes(directory):
             for p in sorted(directory.rglob('*')) if p.suffix in ('.v', '.sv', '.vhd', '.vhdl')}
 
 
+def elaboration_sources():
+    return {str(p): sha256(p) for p in sorted(Path('src/main').rglob('*')) if p.is_file()} | {
+        str(p): sha256(p) for p in [Path('build.sbt'), *sorted(Path('project').glob('*'))]
+        if p.is_file() and p.suffix in ('.sbt', '.scala', '.properties')}
+
+
+def initialization_hashes(directory):
+    files = {Path(name) for source in directory.rglob('*') if source.suffix in ('.v', '.sv')
+             for name in re.findall(r'\.INIT_FILE\("([^"]+)"\)', source.read_text())}
+    return {str(p): sha256(p) for p in sorted(files)}
+
+
+def tcl_string(value):
+    return '"' + ''.join('\\' + c if c in '\\"$[]' else c for c in str(value)) + '"'
+
+
+def project_inputs(destination, settings):
+    """Content identity shared by project creation, build, reopening and checks."""
+    root = Path.cwd().resolve()
+    for key in ('BUILD_ROOT', 'BUILD_DIR', 'RTL_DIR', 'PARAMETER_DIR', 'WRAPPER_DIR', 'XDC_DIR', 'ASYNC_IO_TCL'):
+        if settings.get(key):
+            settings[key] = Path(settings[key]).resolve().relative_to(root).as_posix()
+    build_root = Path(settings['BUILD_ROOT']).resolve()
+    relative = build_root.relative_to(root).parts if build_root.is_relative_to(root) else ()
+    if not ((len(relative) > 1 and relative[0] == 'build') or
+            (len(relative) > 2 and relative[:2] == ('vivado', 'build'))):
+        raise ValueError(f'Build root must be a generated directory under build/ or vivado/: {build_root}')
+    if settings.get('CLEAN') == '1':
+        marker = build_root / '.nn2hl-generated'
+        if build_root.exists() and not marker.is_file():
+            raise ValueError(f'Refusing cleanup of unmarked directory: {build_root}')
+        if marker.exists():
+            shutil.rmtree(build_root)
+        return
+    model = settings['MODEL']
+    rtl = Path(settings['RTL_DIR'])
+    identity = read_json(rtl / 'identity.json')
+    expected = dict(model_identity(model), model=model, parallelism=int(settings['PARALLELISM']),
+                    top=settings['TOP'], profile=settings['PROFILE'], clock_input_mhz=int(settings['CLOCK_INPUT_MHZ']),
+                    clock_output_mhz=int(settings['CLOCK_OUTPUT_MHZ']), primitive=settings['CLOCK_PRIMITIVE'],
+                    baud=int(settings['BAUD']), precision={
+                        'requantize_fractional_bits': int(settings['REQUANTIZE']),
+                        'softmax_fractional_bits': int(settings['SOFTMAX'])}, rtl_sha256=rtl_hashes(rtl))
+    if identity != expected or settings['TOP'] + '.sv' not in expected['rtl_sha256']:
+        raise ValueError(f'RTL identity differs from selected model/configuration: {rtl / "identity.json"}')
+    paths = {rtl / 'identity.json', rtl / 'clock-output-hz.txt', Path('artifacts') / model / 'model.json'}
+    paths.update(Path('artifacts') / model / p for p in expected['parameter_sha256'])
+    for directory, suffixes in ((rtl, {'.v', '.sv', '.vhd', '.vhdl', '.vh', '.svh', '.hex', '.mem'}),
+                                (Path(settings['PARAMETER_DIR']), {'.hex', '.mem'}),
+                                (Path(settings['WRAPPER_DIR']), {'.v', '.sv', '.vhd', '.vhdl', '.vh', '.svh'}),
+                                (Path(settings['XDC_DIR']), {'.xdc'}),
+                                (Path('vivado/scripts'), {'.tcl'})):
+        paths.update(p for p in directory.rglob('*') if p.is_file() and p.suffix.lower() in suffixes)
+    paths.add(Path(settings['ASYNC_IO_TCL']))
+    paths.add(Path('vivado/sim/clock_board_tb.sv'))
+    for source in list(paths):
+        if source.suffix in ('.v', '.sv'):
+            paths.update(Path(p) for p in re.findall(r'\.INIT_FILE\("([^"]+)"\)', source.read_text()))
+    hashes = {}
+    for path in sorted(paths):
+        if not path.resolve().is_relative_to(root):
+            raise ValueError(f'Project source must remain inside the repository: {path}')
+        if not path.is_file() or path.stat().st_size == 0:
+            raise ValueError(f'Missing/empty project source or initialization file: {path}')
+        hashes[path.as_posix()] = sha256(path)
+    signature = hashlib.sha256(json.dumps({'settings': settings, 'sha256': hashes}, sort_keys=True).encode()).hexdigest()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    build_root.mkdir(parents=True, exist_ok=True)
+    (build_root / '.nn2hl-generated').write_text('Generated Vivado outputs; selected fpga-clean scope.\n')
+    lines = [f'set ::repo_root [file normalize [file join [file dirname [info script]] {tcl_string(os.path.relpath(root, destination.parent))}]]',
+             f'set ::project_signature {tcl_string(signature)}',
+             f'set ::project_rtl_identity_sha256 {tcl_string(sha256(rtl / "identity.json"))}',
+             'set ::project_settings [list ' + ' '.join(tcl_string(f'{k}={v}') for k, v in sorted(settings.items())) + ']',
+             'set ::project_files [list ' + ' '.join(tcl_string(p) for p in hashes) + ']']
+    destination.write_text('\n'.join(lines) + '\n')
+
+
+def receipt_hashes(directory, check=False, expected=None):
+    path = directory / 'build-receipt.txt'
+    receipt = {}
+    for line in path.read_text().splitlines():
+        key, value = line.split('=', 1)
+        if key in receipt:
+            raise ValueError(f'Duplicate receipt key {key}: {path}')
+        receipt[key] = value
+    for key, value in (expected or {}).items():
+        if receipt.get(key.lower()) != str(value):
+            raise ValueError(f'Build receipt selection mismatch: {key} expected={value} in {path}')
+    bitstream = directory / receipt['bitstream_file']
+    if bitstream.parent != directory or bitstream.suffix != '.bit':
+        raise ValueError(f'Invalid receipt bitstream path: {bitstream}')
+    hashes = {'bitstream_sha256': sha256(bitstream),
+              'post_synth_sha256': sha256(directory / 'post_synth.dcp'),
+              'post_route_sha256': sha256(directory / 'post_route.dcp')}
+    if check:
+        for key, value in hashes.items():
+            if receipt.get(key) != value:
+                raise ValueError(f'Completed build output hash mismatch: {key} in {path}')
+    else:
+        receipt.update(hashes)
+        temporary = path.with_suffix('.tmp')
+        temporary.write_text(''.join(f'{key}={value}\n' for key, value in receipt.items()))
+        temporary.replace(path)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--model', required=True)
-    parser.add_argument('--parallelism', required=True, type=int)
-    parser.add_argument('--rtl-dir', required=True, type=Path)
-    parser.add_argument('--baud', required=True, type=int)
-    parser.add_argument('--requantize', required=True, type=int)
-    parser.add_argument('--softmax', required=True, type=int)
+    parser.add_argument('--model')
+    parser.add_argument('--parallelism', type=int)
+    parser.add_argument('--rtl-dir', type=Path)
+    parser.add_argument('--baud', type=int)
+    parser.add_argument('--requantize', type=int)
+    parser.add_argument('--softmax', type=int)
+    parser.add_argument('--check', action='store_true')
+    parser.add_argument('--project-inputs', type=Path)
+    parser.add_argument('--settings', nargs='*')
+    parser.add_argument('--receipt', type=Path)
+    parser.add_argument('--verify-receipt', action='store_true')
     args = parser.parse_args()
+    if args.receipt:
+        receipt_hashes(args.receipt, args.verify_receipt,
+                       dict(value.split('=', 1) for value in (args.settings or [])))
+        return
+    if args.project_inputs:
+        project_inputs(args.project_inputs, dict(value.split('=', 1) for value in args.settings))
+        return
+    if any(getattr(args, name) is None for name in ('model', 'parallelism', 'rtl_dir', 'baud', 'requantize', 'softmax')):
+        parser.error('RTL identity requires --model, --parallelism, --rtl-dir, --baud, --requantize and --softmax')
     identity = dict(model_identity(args.model), model=args.model, parallelism=args.parallelism,
                     top='ShengtengMiniTop', profile='shengteng_mini', clock_input_mhz=50,
                     clock_output_mhz=100, primitive='PLL', baud=args.baud,
@@ -36,7 +159,16 @@ def main():
                     rtl_sha256=rtl_hashes(args.rtl_dir))
     if 'ShengtengMiniTop.sv' not in identity['rtl_sha256']:
         raise ValueError('Missing Mini RTL')
+    stamp = args.rtl_dir / 'elaboration.json'
+    elaboration = {'identity': identity, 'source_sha256': elaboration_sources(),
+                   'initialization_sha256': initialization_hashes(args.rtl_dir),
+                   'clock_output_sha256': sha256(args.rtl_dir / 'clock-output-hz.txt')}
+    if args.check:
+        if read_json(args.rtl_dir / 'identity.json') != identity or read_json(stamp) != elaboration:
+            raise SystemExit(1)
+        return
     (args.rtl_dir / 'identity.json').write_text(json.dumps(identity, indent=2) + '\n')
+    stamp.write_text(json.dumps(elaboration, indent=2) + '\n')
 
 
 if __name__ == '__main__':

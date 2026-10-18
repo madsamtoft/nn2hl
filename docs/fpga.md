@@ -57,8 +57,10 @@ earlier mismatch; the failed experiment remains evidence, not a passing result.
 [The archive index](archive/README.md#physical-capture-index) identifies their
 paths, model identities and limitations.
 
-**The current automation has software/mocked validation only. A fresh Vivado
-build and end-to-end physical test through these new commands remain pending.**
+**The persistent project flow passed a fresh MNIST P=4 Vivado 2026.1 build and
+independent batch reopening on 2026-10-18, including synthesized/routed designs,
+clock/constraint checks and regenerated timing/utilization reports. GUI visual
+testing and a physical end-to-end run of the refactored campaign remain pending.**
 [The cleanup validation record](archive/fpga-toolchain-validation.md) records
 116 Python tests, 14 production UART/bridge Scala tests, Mini P=4 RTL elaboration
 and a stubbed Tcl receipt check; none is a new physical inference run.
@@ -172,27 +174,104 @@ opening/guards, and `nominal_uart_transfer_seconds` is observed byte count × 10
 baud. None is pure inference latency. Actual model execution cycles are `null`;
 the production protocol does not expose them.
 
-## Lower-level commands
+## Persistent project and inspection
+
+```bash
+make fpga-project MODEL=mnist PARALLELISM=4
+make fpga-project-check MODEL=mnist PARALLELISM=4
+make -j4 fpga-build fpga-project-check MODEL=mnist PARALLELISM=4
+# On a supported native graphical runtime:
+make -j4 fpga-build fpga-gui MODEL=mnist PARALLELISM=4
+```
+
+All board commands select the same project:
+`vivado/build/<quantized-model>/p<P>/xc7a200tfbv484-2/ShengtengMiniTop/board/project/nn_<quantized-model>.xpr`.
+The RTL lives in `generated/fpga/<quantized-model>/p<P>/`. Model/P directories
+isolate projects even though the project basename is shared across parallelisms.
+`FPGA_BUILD_ROOT` and `FPGA_RTL_DIR` can select other persistent directories inside
+the repository; build roots must be below `vivado/build/` or `build/`.
+
+`vivado/config.mk` supplies the board, tool version, clocks, constraints and paths.
+`project.tcl` registers RTL, BlackBoxes, headers, model parameters, referenced
+initialization partitions, simulation bench, XDC and Clocking Wizard IP. It
+creates real project runs, `synth_1` and `impl_1`. `build.tcl` launches/waits for
+those runs and exports the accepted bitstream as `board/nn_<quantized-model>.bit`.
+The GUI's **Open Synthesized Design** and **Open Implemented Design** therefore
+open the exact runs used to create the bitstream. Run reports and the exported
+`board/reports/` include hierarchy, utilization, timing, clocks, exceptions,
+CDC and methodology. There is no second implementation for inspection.
+
+The unchanged production `clocking/async_io.tcl` is sourced by an
+implementation-only, late unmanaged Tcl constraint loader, so it applies after
+synthesis in both `open_run` and implementation. It retains full Tcl semantics;
+the restricted XDC parser cannot execute its hierarchy checks and list operations.
+This follows Vivado's [Tcl constraint-set workflow](https://docs.amd.com/r/en-US/ug903-vivado-using-constraints/Entering-XDC-Constraints).
+Run hooks retain initialization layout/checkpoints/reports
+and gate routed timing; opened designs verify the hierarchy/PLL/domains.
+Initialization files keep their original RTL names; the synthesis pre-hook copies
+their repository-relative layout into the persistent run directory. The project
+references the original, hashed files. Keep the repository, generated RTL,
+parameter partitions, project and IP products together; the `.xpr` is not a
+standalone archive. Generated hooks and IP must be opened through the same
+runtime/layout that created them. Docker always mounts this checkout at
+`/workspace`; macOS host paths must not be used inside Vivado. Absolute paths
+inside the checkout are translated by the wrapper, and project input paths are
+stored relative to the repository. Moving to a native installation requires
+cleaning that selected generated tree with `fpga-clean`, then using `fpga-project`
+to recreate paths/IP for that runtime before rebuilding.
+
+The earlier GUI target searched both OOC and board directories without ordering,
+and the direct synthesis/place/route commands never populated the project's
+runs. The new GUI target uses the exact board `.xpr` and explicit Make dependencies.
+Combined goals (including reversed goal order and `-j`) wait for the build and
+perform it once. `fpga-gui` alone prepares/reuses a project without launching
+implementation; `fpga-gui-only` requires an existing project and never builds.
+Both open completed `impl_1` when an accepted build exists.
+
+`fpga-project-check` requires an existing `.xpr`. It invokes Vivado 2026.1
+`open_project`, checks the part/top, model/P/content identity, registered and
+readable sources, initialization files, constraints, compile order and PLL
+configuration. For a completed build it verifies receipt/output hashes, checks
+run freshness and uses `open_run` for both synthesis and implementation. It
+verifies physical clocks/hierarchy and regenerates `check_synth_*` and
+`check_route_*` reports, including routed timing and utilization. A project-only
+check reports unstarted runs without asserting implementation or timing success.
+
+## Lower-level commands and incremental builds
 
 | Root target | Action | Direct `make -f vivado/Makefile` target |
 | --- | --- | --- |
-| `compile-model` | Generate Mini RTL and identity from existing artifacts | — |
-| `fpga-project` | Generate RTL, create OOC project | `project` |
-| `fpga-synth` | Generate RTL, OOC synthesis and reports | `synth` |
-| `fpga-build` | Generate RTL, normal synthesis/place/route/bitstream | `build` |
+| `compile-model` | Reuse matching RTL or elaborate from existing artifacts | — |
+| `fpga-project` | Prepare/reuse the persistent board project | `project` |
+| `fpga-synth` | Complete/reuse its board synthesis run | `synth` |
+| `fpga-build` | Complete/reuse synthesis, implementation and bitstream | `build` |
+| `fpga-project-check` | Reopen and check an existing project/results | `check` |
+| `fpga-gui` / `fpga-gui-only` | Prepare then open / open existing project | `gui` |
 | `fpga-program` | Build, then program SRAM | `program` |
 | `fpga-program-only` | Program existing bitstream without rebuilding | `program` |
-| `fpga-clock-sim` | Vendor Mini PLL/reset simulation | `clock-sim` |
-| `fpga-reports` / `fpga-clean` | List reports / delete Vivado outputs | `reports` / `clean` |
+| `fpga-clock-sim` | Separate vendor PLL/reset simulation project | `clock-sim` |
+| `fpga-reports` / `fpga-clean` | List reports / delete selected generated tree | `reports` / `clean` |
 
-Direct Vivado Make reuses existing RTL. Lower-level paths default to
-`generated/fpga/<quantized-model>/p<P>/` and
-`vivado/build/<quantized-model>/p<P>/xc7a200tfbv484-2/ShengtengMiniTop/`.
-The bitstream is `board/nn_<quantized-model>.bit`. The XDC directory is
-`vivado/constraints/`. `FPGA_THREADS=6`, `FPGA_PHYS_OPT=1`, and
-`FPGA_FAIL_TIMING=1` retain normal implementation defaults. OOC estimates are
-separate from routed acceptance. Root `make clean` still deletes the ordinary
-Vivado outputs; verification report directories are preserved.
+RTL reuse compares model/parameter identities, elaboration settings, production
+Scala/resource/build sources, emitted RTL and referenced initialization hashes.
+Project reuse compares configuration and content hashes of all relevant inputs,
+including RTL, parameters, constraints and Tcl. Changed inputs invalidate the
+accepted receipt/bitstream and reset project results; unchanged completed runs
+are reopened without rerunning synthesis or implementation. Clock IP has its own
+version/part/settings/source signature and reuses matching products. Direct
+Vivado Make requires already generated RTL with matching identity.
+
+`FPGA_THREADS=6`, `FPGA_PHYS_OPT=1` and `FPGA_FAIL_TIMING=1` retain the implementation
+settings. Each invocation retains a separate `board/logs/<flow>-<time>-<pid>.log`;
+run logs remain under the project's `.runs/` directory. Failed preparation/builds
+invalidate acceptance, preserve diagnostic logs and return nonzero through Make.
+`fpga-clean` removes only the selected, marked generated build tree, including
+its logs/IP/results. It refuses unmarked or unsafe paths and preserves other
+model/P trees. Root `clean` also removes Scala/generated outputs; `clean-all`
+additionally removes datasets. Neither deletes trained model artifacts or trusted
+references. Removing shared generated RTL/parameters makes dependent projects
+require regeneration. Isolated verification evidence is retained unless its
+build root is explicitly selected for `fpga-clean`.
 
 ## Platform tools
 
@@ -203,7 +282,18 @@ Linux/WSL uses native `FPGA_VIVADO_LINUX=vivado`. Windows uses GNU Make/Bash wit
 `vivado-2026.1` / `vivado-2026.1-user`, settings
 `/opt/Xilinx/2026.1/Vivado/settings64.sh` and license
 `~/.licenses/xilinx/Xilinx.lic`; override the corresponding `FPGA_DOCKER_*`
-variables or `FPGA_LICENSE_FILE`. See [requirements](requirements.md). Hardware-manager
+variables or `FPGA_LICENSE_FILE`. `FPGA_RUNTIME=docker|native` makes runtime
+selection explicit. The wrapper checks Docker service, image, volumes, license
+and settings before starting Vivado; it never installs or starts services.
+
+GUI launching is unavailable in the current macOS/Colima runtime. `fpga-gui`
+prints the exact host `.xpr` path and a headless check command, then fails clearly
+without attempting X11. Use `make fpga-build fpga-project-check MODEL=mnist
+PARALLELISM=4` there. Native Linux/Windows GUI launch uses the same checked project;
+it requires an installed graphical Vivado runtime. GUI visual behavior is not
+established by batch validation alone.
+
+See [requirements](requirements.md). Hardware-manager
 selectors are `FPGA_HW_SERVER`, `FPGA_HW_TARGET`, `FPGA_HW_DEVICE`; select exactly
 one device. The normal macOS programmer is `FPGA_OPENFPGALOADER`.
 
@@ -214,6 +304,7 @@ First run the mocked infrastructure tests without accessing hardware:
 ```bash
 python3 -B -m unittest discover -s tests -p 'test_fpga*.py' -v
 python3 -B -m unittest discover -s tests -p test_makefile.py -v
+python3 -B -m unittest discover -s tests -p test_vivado_integration.py -v
 ```
 
 For the already programmed, known `mnist_int8` P=4 Mini, the small physical smoke

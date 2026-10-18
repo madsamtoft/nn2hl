@@ -334,6 +334,8 @@ class Campaign:
                     'parallelism': str(c['parallelism']), 'verification_id': c['verification_id'],
                     'clock_input_mhz': '50', 'clock_output_mhz': '100', 'primitive': 'PLL',
                     'timing': 'PASS', 'implementation': 'PASS',
+                    'rtl_identity_sha256': sha256(rtl / 'identity.json'),
+                    'project': (board / 'project' / ('nn_' + c['quantized_model'] + '.xpr')).relative_to(self.root).as_posix(),
                     'xdc': XDC.as_posix(), 'async_io_tcl': ASYNC_IO.as_posix()}
         if any(receipt.get(k) != v for k, v in required.items()):
             raise Failure('build_identity_failure', f'Vivado receipt does not match requested configuration: {receipt}')
@@ -354,6 +356,10 @@ class Campaign:
         bitstream = board / ('nn_' + c['quantized_model'] + '.bit')
         if not bitstream.is_file() or bitstream.stat().st_size == 0:
             raise Failure('missing_vector_or_artifact', f'Missing/empty bitstream: {bitstream}')
+        if receipt.get('bitstream_sha256') != sha256(bitstream):
+            raise Failure('build_identity_failure', 'Bitstream hash differs from Vivado build receipt')
+        if not (board / 'project' / ('nn_' + c['quantized_model'] + '.xpr')).is_file():
+            raise Failure('build_identity_failure', 'Missing persistent Vivado project for the accepted build')
         c.update(bitstream=str(bitstream), bitstream_sha256=sha256(bitstream), build_identity=identity,
                  build_receipt=receipt, timing_status='PASS', build_status='PASS',
                  xdc_sha256=sha256(XDC), async_io_sha256=sha256(ASYNC_IO))

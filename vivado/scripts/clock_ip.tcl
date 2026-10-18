@@ -53,8 +53,8 @@ proc clock_ip::prepare {} {
     }
     set ip [get_ips nn2hl_clock_wizard]
     if {[get_property IS_LOCKED $ip]} { error "Clocking Wizard IP is locked; regenerate with this tool version" }
-    # Synthesize the generated implementation with the existing top-level
-    # synth_design flow, rather than leaving an unresolved OOC synthesis stub.
+    # Synthesize the generated implementation with the top-level synthesis run,
+    # rather than leaving an unresolved OOC synthesis stub.
     set_property generate_synth_checkpoint false [get_files $xci]
     generate_target all $ip
     report_property -all -file [file join $dir properties.rpt] $ip
@@ -97,4 +97,19 @@ proc clock_ip::verify {} {
     }
     if {$checked == 0} { error "No sequential clock pins were verified" }
     puts "CLOCK VERIFIED: input=$input_period ns output=$output_period ns primitive=$ref sequential_clock_pins=$checked"
+}
+
+proc clock_ip::check_configuration {} {
+    set ip [get_ips -quiet nn2hl_clock_wizard]
+    if {[llength $ip] != 1 || [get_property IS_LOCKED $ip]} { error "Missing or locked nn2hl_clock_wizard IP" }
+    foreach {key expected} [list CONFIG.PRIMITIVE [cfg::require CLOCK_PRIMITIVE] \
+        CONFIG.PRIM_SOURCE No_buffer CONFIG.PRIM_IN_FREQ [clock_ip::frequency CLOCK_INPUT_MHZ] \
+        CONFIG.CLKOUT1_REQUESTED_OUT_FREQ [clock_ip::frequency CLOCK_OUTPUT_MHZ] \
+        CONFIG.USE_LOCKED true CONFIG.USE_RESET true] {
+        set actual [get_property $key $ip]
+        if {[string is double -strict $expected] && [string is double -strict $actual]} {
+            if {abs($actual - $expected) < 0.001} { continue }
+        } elseif {[string equal -nocase $actual $expected]} { continue }
+        error "Clock IP property $key differs: expected=$expected actual=$actual"
+    }
 }

@@ -19,6 +19,15 @@ proc build::verify_identity {} {
     set synthesized_hierarchy PASS
 }
 
+proc build::verify_constraints {} {
+    foreach pattern {*/receiver/rxMeta_reg */receiver/rxSync_reg */modelReset_resetMeta_reg */modelReset_reg} {
+        set cells [get_cells -quiet -hierarchical -filter "NAME =~ $pattern"]
+        if {[llength $cells] != 1 || ![get_property ASYNC_REG $cells]} {
+            error "Production asynchronous constraints are missing at $pattern"
+        }
+    }
+}
+
 proc build::report {stage} {
     set report_dir [file join [file normalize [cfg::require BUILD_DIR]] reports]
     file mkdir $report_dir
@@ -38,21 +47,48 @@ proc build::report {stage} {
     }
 }
 
-proc build::synthesize {} {
+proc build::launch {run {step ""}} {
     set threads [cfg::require THREADS]
     if {![string is integer -strict $threads] || $threads < 1} { error "THREADS must be a positive integer" }
     set_param general.maxThreads $threads
-    synth_design -top [cfg::require TOP] -part [cfg::require PART] -mode [cfg::require MODE]
+    set object [get_runs $run]
+    if {[get_property NEEDS_REFRESH $object]} { reset_run $run }
+    set status [get_property STATUS $object]
+    if {[get_property PROGRESS $object] eq "100%" &&
+        [string match *Complete* $status] && ($step eq "" || [string match "$step Complete*" $status])} {
+        puts "Reusing completed run: $run ($status)"
+        return
+    }
+    if {[string match *ERROR* $status] || [string match *Failed* $status]} { reset_run $run }
+    set args [list $run -jobs 1]
+    if {$step ne ""} { lappend args -to_step $step }
+    launch_runs {*}$args
+    wait_on_run $run
+    if {[get_property PROGRESS $object] ne "100%" || ![string match *Complete* [get_property STATUS $object]]} {
+        error "Vivado run $run failed: [get_property STATUS $object]; inspect [get_property DIRECTORY $object]/runme.log"
+    }
+}
+
+proc build::synthesize {} {
+    build::launch synth_1
+    open_run synth_1
     build::verify_identity
-    if {[cfg::bool CLOCKING]} {
-        source [file normalize [cfg::get ASYNC_IO_TCL [file join $::repo_root vivado clocking async_io.tcl]]]
-    }
-    if {[cfg::require MODE] eq "out_of_context" && [llength [get_ports -quiet [cfg::require CLOCK_PORT]]] != 1} {
-        error "CLOCK_PORT must identify one top-level clock port; check FPGA_CLOCK_PORT."
-    }
-    if {[llength [get_clocks -quiet]] == 0} { error "No clocks are constrained. Add the actual clock constraints before continuing." }
-    write_checkpoint -force [file join [file normalize [cfg::require BUILD_DIR]] post_synth.dcp]
+    clock_ip::verify
+    build::verify_constraints
+    write_checkpoint -force [file join [cfg::require BUILD_DIR] post_synth.dcp]
     build::report synth
+    close_design
+}
+
+proc build::accept_timing {} {
+    set timing_failed 0
+    foreach delay_type {max min} {
+        if {[llength [get_timing_paths -quiet -delay_type $delay_type -max_paths 1 -slack_lesser_than 0]] > 0} {
+            set timing_failed 1
+        }
+    }
+    if {$timing_failed && [cfg::bool FAIL_TIMING 1]} { error "Timing failed. See reports/route_timing.rpt." }
+    return $timing_failed
 }
 
 proc build::run {} {
@@ -61,34 +97,22 @@ proc build::run {} {
     if {[cfg::require MODE] ne "default"} { error "A board bitstream requires MODE=default" }
     set build_dir [file normalize [cfg::require BUILD_DIR]]
     set bitstream [file join $build_dir "[cfg::require PROJECT].bit"]
-    # A failed rebuild must not leave a stale bitstream at this output path.
-    file delete -force $bitstream
     build::synthesize
-    opt_design
-    place_design
-    if {[cfg::bool PHYS_OPT 1]} { phys_opt_design }
-    write_checkpoint -force [file join $build_dir post_place.dcp]
-    route_design
-    write_checkpoint -force [file join $build_dir post_route.dcp]
-    build::report route
-    report_drc -file [file join $build_dir reports route_drc.rpt]
-
-    set timing_failed 0
-    foreach delay_type {max min} {
-        set paths [get_timing_paths -quiet -delay_type $delay_type -max_paths 1 -slack_lesser_than 0]
-        if {[llength $paths] > 0} {
-            puts "WARNING: Negative $delay_type delay slack: [get_property SLACK [lindex $paths 0]] ns"
-            set timing_failed 1
-        }
-    }
-    if {$timing_failed && [cfg::bool FAIL_TIMING 1]} { error "Timing failed. See reports/route_timing.rpt." }
-    # Standard DRCs, including missing pins and I/O standards, remain enabled.
-    write_bitstream -force $bitstream
+    build::launch impl_1 write_bitstream
+    open_run impl_1
+    build::verify_identity
+    clock_ip::verify
+    build::verify_constraints
+    set timing_failed [build::accept_timing]
+    set run_dir [get_property DIRECTORY [get_runs impl_1]]
+    file copy -force [util::require_file [file join $run_dir "[cfg::require TOP].bit"]] $bitstream
     # Receipt is written only after successful bitstream generation. Python
     # binds this actual implementation to the RTL/model hashes and bitstream.
     set fd [open [file join $build_dir build-receipt.txt] w]
     foreach {key value} [list top [cfg::require TOP] design_name [get_property NAME [current_design]] \
         sources_top $sources_top synthesized_hierarchy $synthesized_hierarchy \
+        project [string range [project::path] [expr {[string length $::repo_root] + 1}] end] \
+        project_signature $::project_signature rtl_identity_sha256 $::project_rtl_identity_sha256 bitstream_file [file tail $bitstream] \
         part [get_property PART [current_project]] profile [cfg::require PROFILE] \
         model [cfg::require MODEL] parallelism [cfg::require PARALLELISM] \
         verification_id [cfg::get VERIFICATION_ID ""] \

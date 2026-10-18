@@ -202,6 +202,88 @@ class MakefileTest(unittest.TestCase):
             self.assertNotIn('--reference-vectors', result.stdout)
             self.assertNotIn('--tests', result.stdout)
 
+    def vivado_stage_stub(self):
+        (self.directory / 'vivado/Makefile').write_text('''include vivado/config.mk
+.PHONY: project synth build gui check
+project synth build gui check:
+\t$(PYTHON) -m vivado_stage $@ --model "$(QUANT_MODEL)" --p "$(PARALLELISM)" --xpr "$(FPGA_PROJECT_FILE)"
+''')
+
+    def test_build_and_gui_run_once_in_dependency_order_under_parallel_make(self):
+        self.vivado_stage_stub()
+        for goals in (('fpga-build', 'fpga-gui'), ('-j4', 'fpga-build', 'fpga-gui'),
+                      ('-j4', 'fpga-gui', 'fpga-build'), ('-j4', 'fpga-build', 'fpga-project-check')):
+            with self.subTest(goals=goals):
+                self.log_path.unlink(missing_ok=True)
+                result = self.run_make(*goals, 'MODEL=mnist', 'PARALLELISM=4')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                records = self.records()
+                check = [r for r in records if '--check' in r['args']]
+                self.assertEqual(len(check), 2)  # one start and one finish, one RTL check
+                stages = [r for r in records if r['args'][:2] == ['-m', 'vivado_stage']]
+                last = 'check' if 'fpga-project-check' in goals else 'gui'
+                self.assertEqual([(r['event'], r['args'][2]) for r in stages],
+                                 [('start', 'build'), ('finish', 'build'), ('start', last), ('finish', last)])
+                for record in stages:
+                    self.assertIn('mnist_int8', record['args'])
+                    self.assertIn('4', record['args'])
+                    self.assertIn('vivado/build/mnist_int8/p4/xc7a200tfbv484-2/ShengtengMiniTop/board/project/nn_mnist_int8.xpr', record['args'])
+
+    def test_gui_project_creation_and_existing_only_have_distinct_dependencies(self):
+        self.vivado_stage_stub()
+        for target, expected in (('fpga-gui', ['project', 'gui']), ('fpga-gui-only', ['gui']),
+                                 ('fpga-project-check', ['check'])):
+            with self.subTest(target=target):
+                self.log_path.unlink(missing_ok=True)
+                result = self.run_make('-j4', target, 'MODEL=mnist', 'PARALLELISM=4')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual([r['args'][2] for r in self.records()
+                                  if r['event'] == 'start' and r['args'][:2] == ['-m', 'vivado_stage']], expected)
+
+    def test_failed_build_cannot_launch_gui(self):
+        self.vivado_stage_stub()
+        result = self.run_make('-j4', 'fpga-build', 'fpga-gui', fail_module='vivado_stage')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(r['args'][:3] == ['-m', 'vivado_stage', 'gui'] for r in self.records()))
+
+    def test_vivado_failure_invalidates_acceptance_and_keeps_diagnostics(self):
+        shutil.copy2(ROOT / 'vivado/Makefile', self.directory / 'vivado/Makefile')
+        scripts = self.directory / 'vivado/scripts'
+        scripts.mkdir()
+        shutil.copy2(ROOT / 'vivado/scripts/collect_messages.sh', scripts / 'collect_messages.sh')
+        fake = self.directory / 'fake-vivado'
+        fake.write_text('''#!/usr/bin/env python3
+from pathlib import Path
+import sys
+Path(sys.argv[sys.argv.index('-log') + 1]).write_text('ERROR: simulated Vivado execution failure\\n')
+raise SystemExit(7)
+''')
+        fake.chmod(0o755)
+        board = self.directory / 'vivado/build/selected/p4/board'
+        board.mkdir(parents=True)
+        (board / 'build-receipt.txt').write_text('old success')
+        (board / 'nn_simple_mnist_int8.bit').write_text('old bitstream')
+        result = self.run_make('-f', 'vivado/Makefile', 'build', 'FPGA_RUNTIME=native',
+                               'FPGA_BUILD_ROOT=vivado/build/selected/p4', f'FPGA_VIVADO_LINUX={fake}')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((board / 'build-receipt.txt').exists())
+        self.assertFalse((board / 'nn_simple_mnist_int8.bit').exists())
+        logs = list((board / 'logs').glob('build-*.log'))
+        self.assertEqual(len(logs), 1)
+        self.assertIn('simulated Vivado execution failure', logs[0].read_text())
+
+    def test_gui_runtime_selection_uses_exact_project_and_native_windows_arguments(self):
+        shutil.copy2(ROOT / 'vivado/Makefile', self.directory / 'vivado/Makefile')
+        for settings, expected in ((('FPGA_RUNTIME=native', 'FPGA_VIVADO_LINUX=/tools/vivado'), '"/tools/vivado" -mode gui'),
+                                   (('FPGA_RUNTIME=native', 'OS=Windows_NT'), 'MSYS2_ARG_CONV_EXCL'),
+                                   (('FPGA_RUNTIME=docker',), 'GUI launching is unavailable')):
+            with self.subTest(settings=settings):
+                result = self.run_make('-n', 'fpga-gui-only', 'MODEL=mnist', 'PARALLELISM=4', *settings)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(expected, result.stdout)
+                self.assertIn('mnist_int8/p4/xc7a200tfbv484-2/ShengtengMiniTop/board/project/nn_mnist_int8.xpr', result.stdout)
+                self.assertNotIn('find ', result.stdout)
+
     def test_dependency_installation_is_explicit(self):
         result = self.run_make('ensure-dependencies')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

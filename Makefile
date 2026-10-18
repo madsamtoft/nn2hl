@@ -54,8 +54,15 @@ reference-only:
 		--softmax-fractional-bits $(SOFTMAX_FRACTIONAL_BITS)
 
 compile-model:
-	$(SBT) "runMain top.ShengtengMiniTop $(QUANT_MODEL) $(PARALLELISM) $(CLOCK_OUTPUT_MHZ) $(FPGA_BAUD_RATE) $(FPGA_RTL_DIR)"
-	$(PYTHON) -m scripts.fpga_identity --model "$(QUANT_MODEL)" --parallelism $(PARALLELISM) --rtl-dir "$(FPGA_RTL_DIR)" --baud $(FPGA_BAUD_RATE) --requantize $(REQUANTIZE_FRACTIONAL_BITS) --softmax $(SOFTMAX_FRACTIONAL_BITS)
+	@if $(PYTHON) -m scripts.fpga_identity $(RTL_IDENTITY_ARGS) --check >/dev/null 2>&1; then \
+		echo "Reusing RTL: $(FPGA_RTL_DIR)"; \
+	else \
+		if $(SBT) "runMain top.$(FPGA_TOP) $(QUANT_MODEL) $(PARALLELISM) $(CLOCK_OUTPUT_MHZ) $(FPGA_BAUD_RATE) $(FPGA_RTL_DIR)" && \
+			$(PYTHON) -m scripts.fpga_identity $(RTL_IDENTITY_ARGS); then :; \
+		else rm -f "$(FPGA_BUILD_ROOT)/board/build-receipt.txt"; exit 1; fi; \
+	fi
+
+RTL_IDENTITY_ARGS = --model "$(QUANT_MODEL)" --parallelism $(PARALLELISM) --rtl-dir "$(FPGA_RTL_DIR)" --baud $(FPGA_BAUD_RATE) --requantize $(REQUANTIZE_FRACTIONAL_BITS) --softmax $(SOFTMAX_FRACTIONAL_BITS)
 
 # ============================================================================
 # Individual Tests
@@ -165,6 +172,8 @@ help:
 	@echo "  coverage                   Run the sbt coverageTest alias"
 	@echo "  fpga-project / fpga-synth / fpga-build / fpga-program"
 	@echo "  fpga-program-only / fpga-reports / fpga-clean"
+	@echo "  fpga-gui / fpga-gui-only   Open selected project / require existing project"
+	@echo "  fpga-project-check         Reopen and validate selected project headlessly"
 	@echo "  fpga-clock-sim             Mini vendor PLL/reset simulation"
 	@echo "  verify-uart                Verify the programmed Mini against all trusted vectors"
 	@echo "  fpga-verify                Build, check, program SRAM and verify MODEL/PARALLELISM"
@@ -183,8 +192,6 @@ help:
 .PHONY: clean clean-all
 
 clean:
-	$(RM) "$(ARTIFACTS)"/*
-	$(RM) "$(VERIFICATION_DIR)"/*
 	$(RM) "$(TEST_MODELS_DIR)" "$(TEST_RUN_DIR)" \
 		$(foreach dir,$(BUILD_DIRS),"$(dir)")
 	$(MAKE) -f "$(VIVADO_DIR)/Makefile" clean QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)"

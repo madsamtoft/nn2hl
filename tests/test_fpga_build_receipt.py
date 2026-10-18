@@ -17,6 +17,11 @@ set ::actual_top [lindex $argv 4]
 set ::missing_module [lindex $argv 5]
 source [file join $::repo_root vivado scripts common.tcl]
 source [file join $::repo_root vivado scripts build.tcl]
+source [file join $::repo_root vivado scripts project.tcl]
+namespace eval clock_ip {}
+proc clock_ip::verify {} {}
+set ::project_signature fixture-signature
+set ::project_rtl_identity_sha256 fixture-rtl-hash
 cfg::parse TOP=$configured_top PART=xc7a200tfbv484-2 PROFILE=shengteng_mini \
     MODEL=mnist_int8 PARALLELISM=4 PROJECT=nn_mnist_int8 BUILD_DIR=$build_dir \
     MODE=default THREADS=1 CLOCKING=0 CLOCK_INPUT_MHZ=50 CLOCK_OUTPUT_MHZ=100 \
@@ -25,10 +30,10 @@ cfg::parse TOP=$configured_top PART=xc7a200tfbv484-2 PROFILE=shengteng_mini \
     ASYNC_IO_TCL=[file join $::repo_root vivado clocking async_io.tcl]
 
 proc set_param {args} {}
-proc synth_design {args} {
-    set ::requested_synth_top [lindex $args [expr {[lsearch -exact $args -top] + 1}]]
-}
 proc get_filesets {name} { return $name }
+proc get_runs {name} { return $name }
+proc open_run {name} { lappend ::opened_runs $name }
+proc close_design {} {}
 proc current_design {} { return design_object }
 proc current_project {} { return project_object }
 proc get_property {property object} {
@@ -36,11 +41,17 @@ proc get_property {property object} {
         NAME { return design_1 }
         TOP { return $::sources_top }
         PART { return xc7a200tfbv484-2 }
+        NEEDS_REFRESH { return 0 }
+        PROGRESS { return 100% }
+        STATUS { return {write_bitstream Complete!} }
+        DIRECTORY { return $::build_dir }
+        ASYNC_REG { return 1 }
         default { error "Unexpected property: $property" }
     }
 }
 proc get_cells {args} {
     set filter [lindex $args end]
+    if {[string first {NAME =~ } $filter] == 0} { return synchronizer }
     if {[string first "REF_NAME == FPGATop " $filter] >= 0} { set module FPGATop } \
     elseif {[string first "REF_NAME == ModelTop " $filter] >= 0} { set module ModelTop } \
     else { error "Unexpected hierarchy query: $args" }
@@ -48,29 +59,55 @@ proc get_cells {args} {
     if {$module eq "FPGATop" && $::actual_top ne "ShengtengMiniTop"} { return {} }
     return [list cell_$module]
 }
-proc get_clocks {args} { return core_clock }
 proc write_checkpoint {args} {}
 proc build::report {stage} {}
-proc opt_design {} {}
-proc place_design {} {}
-proc phys_opt_design {} {}
-proc route_design {} {}
-proc report_drc {args} {}
 proc get_timing_paths {args} { return {} }
-proc write_bitstream {args} {
-    set fd [open [lindex $args end] w]
-    puts $fd "stub bitstream"
-    close $fd
-}
+set fd [open [file join $build_dir ShengtengMiniTop.bit] w]
+puts $fd {stub bitstream}
+close $fd
 if {[catch {build::run} message]} {
     puts stderr $message
     exit 1
 }
-if {$::requested_synth_top ne $configured_top} { error "Incorrect synth_design -top argument" }
+if {$::opened_runs ne {synth_1 impl_1}} { error "Incorrect project runs opened" }
 '''
 
 
 class BuildReceiptTest(unittest.TestCase):
+    def test_runs_reuse_completed_results_reset_stale_runs_and_propagate_failure(self):
+        harness = r'''
+source [lindex $argv 0]
+source [lindex $argv 1]
+set mode [lindex $argv 2]
+cfg::parse THREADS=6
+proc set_param {args} {}
+proc get_runs {name} { return $name }
+proc get_property {key object} {
+    switch -- $key {
+        NEEDS_REFRESH { return [expr {$::mode eq "stale"}] }
+        STATUS { return [expr {$::mode in {cached stale} ? "write_bitstream Complete!" : "Not started"}] }
+        PROGRESS { return [expr {$::mode in {cached stale} ? "100%" : "0%"}] }
+        DIRECTORY { return /run/diagnostics }
+    }
+}
+proc reset_run {name} { puts RESET; set ::mode fresh }
+proc launch_runs {args} { puts LAUNCH }
+proc wait_on_run {name} { if {$::mode ne "failure"} { set ::mode cached } }
+if {[catch {build::launch impl_1 write_bitstream} message]} { puts stderr $message; exit 1 }
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / 'runs.tcl'
+            script.write_text(harness)
+            for mode in ('cached', 'stale', 'fresh', 'failure'):
+                with self.subTest(mode=mode):
+                    result = subprocess.run(['tclsh', str(script), str(ROOT / 'vivado/scripts/common.tcl'),
+                        str(ROOT / 'vivado/scripts/build.tcl'), mode], capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 1 if mode == 'failure' else 0)
+                    self.assertEqual('LAUNCH' in result.stdout, mode != 'cached')
+                    self.assertEqual('RESET' in result.stdout, mode == 'stale')
+                    if mode == 'failure':
+                        self.assertIn('/run/diagnostics/runme.log', result.stderr)
+
     def run_tcl(self, configured='ShengtengMiniTop', sources='ShengtengMiniTop',
                 actual='ShengtengMiniTop', missing='none'):
         with tempfile.TemporaryDirectory() as directory:

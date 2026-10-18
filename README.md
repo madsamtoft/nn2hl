@@ -62,6 +62,8 @@ The Mini board top, PLL and pin constraints are selected automatically:
 
 ```bash
 make fpga-build MODEL=mnist PARALLELISM=1
+make fpga-build fpga-project-check MODEL=mnist PARALLELISM=4
+# Native graphical Vivado: make fpga-build fpga-gui MODEL=mnist PARALLELISM=4
 make fpga-program-only MODEL=mnist PARALLELISM=1
 make verify-uart MODEL=mnist PARALLELISM=1
 ```
@@ -83,9 +85,9 @@ failures in Markdown/JSON/CSV under `build/fpga-verification/`. Sweeps continue
 after configuration failures and return a nonzero status if any fail.
 
 Physical integer-exact inference has been demonstrated for `simple_mnist_int8`
-and `mnist_int8`, including MNIST P=4. **The consolidated automation has software
-and mocked validation only; its first fresh Vivado build and physical end-to-end
-run remain pending.** Use the [FPGA guide](docs/fpga.md) for the small smoke test,
+and `mnist_int8`, including MNIST P=4. **The persistent project flow has a fresh MNIST P=4 Vivado 2026.1 build
+and independent headless project validation. GUI visual testing and a physical
+end-to-end run of the refactored automation remain pending.** Use the [FPGA guide](docs/fpga.md) for the small smoke test,
 clock/reset contract, programming, reports and evidence limits before a sweep.
 
 ## Documentation

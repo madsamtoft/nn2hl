@@ -1,7 +1,9 @@
 # Paths are relative to the repository root. Run make there, not in vivado/.
 VIVADO_DIR ?= vivado
-QUANT_MODEL ?= simple_mnist_int8
+MODEL ?= simple_mnist
+QUANT_MODEL ?= $(if $(filter %_int8,$(MODEL)),$(MODEL),$(if $(filter gan,$(MODEL)),gan_generator_int8,$(MODEL)_int8))
 PARALLELISM ?= 1
+PYTHON ?= python3
 
 # Load overrides before deriving the selected profile's paths and clocking.
 -include $(VIVADO_DIR)/local.mk
@@ -14,6 +16,7 @@ ifneq ($(FPGA_PROFILE):$(FPGA_TOP):$(FPGA_PART),shengteng_mini:ShengtengMiniTop:
 $(error Only shengteng_mini:ShengtengMiniTop:xc7a200tfbv484-2 is supported)
 endif
 FPGA_PROJECT ?= nn_$(QUANT_MODEL)
+FPGA_VERSION := 2026.1
 
 # Tcl owns the vendor clock implementation. The output also sets the UART divisor.
 FPGA_CLOCKING ?= 1
@@ -32,6 +35,11 @@ FPGA_PARAMETER_DIR ?= artifacts/$(QUANT_MODEL)
 FPGA_WRAPPER_DIR ?= $(VIVADO_DIR)/rtl
 FPGA_XDC_DIR ?= $(VIVADO_DIR)/constraints/
 FPGA_BUILD_ROOT ?= $(VIVADO_DIR)/build/$(QUANT_MODEL)/p$(PARALLELISM)/$(FPGA_PART)/$(FPGA_TOP)
+FPGA_PROJECT_FILE = $(FPGA_BUILD_ROOT)/board/project/$(FPGA_PROJECT).xpr
+FPGA_MESSAGE_DIR ?= $(FPGA_BUILD_ROOT)/messages
+FPGA_RUNTIME ?= $(if $(filter Darwin,$(shell uname -s)),docker,native)
+REQUANTIZE_FRACTIONAL_BITS ?= 32
+SOFTMAX_FRACTIONAL_BITS ?= 24
 
 # Used only for the core's out-of-context synthesis. Board builds use their XDC.
 FPGA_CLOCK_PORT ?= FPGA_CLK

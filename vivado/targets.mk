@@ -3,10 +3,14 @@ VIVADO_DIR ?= vivado
 PARALLELISM ?= 1
 include $(VIVADO_DIR)/config.mk
 
-.PHONY: fpga-project fpga-synth fpga-build fpga-program fpga-program-only fpga-reports fpga-clean fpga-gui fpga-clock-sim
+.PHONY: fpga-project fpga-synth fpga-build fpga-program fpga-program-only fpga-reports fpga-clean fpga-gui fpga-gui-only fpga-project-check fpga-clock-sim
 
 fpga-project fpga-synth fpga-build fpga-clock-sim: compile-model
 	$(MAKE) -f "$(VIVADO_DIR)/Makefile" $(patsubst fpga-%,%,$@) QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)"
+
+# Explicit dependency edges order combined goals, including reversed goals/-j.
+fpga-build: $(filter fpga-project fpga-synth,$(MAKECMDGOALS))
+fpga-synth: $(filter fpga-project,$(MAKECMDGOALS))
 
 # A recipe after the build prerequisite guarantees order, including with make -j.
 ifeq ($(FPGA_REUSE_BUILD),1)
@@ -24,8 +28,11 @@ fpga-program-only:
 fpga-reports fpga-clean:
 	$(MAKE) -f "$(VIVADO_DIR)/Makefile" $(patsubst fpga-%,%,$@) QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)"
 
-fpga-gui:
+fpga-gui: $(if $(filter fpga-build,$(MAKECMDGOALS)),fpga-build,fpga-project)
 	$(MAKE) -f "$(VIVADO_DIR)/Makefile" gui QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)"
+
+fpga-gui-only fpga-project-check: $(filter fpga-build fpga-project fpga-synth,$(MAKECMDGOALS))
+	$(MAKE) -f "$(VIVADO_DIR)/Makefile" $(if $(filter fpga-gui-only,$@),gui,check) QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)"
 
 
 UART_PORT ?=

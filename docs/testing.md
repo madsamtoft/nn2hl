@@ -21,6 +21,7 @@ are different evidence. Artifacts and references come from [training](training.m
 | Python suite | `python3 -B -m ci.run_python` | All discovered test modules; no FPGA access |
 | Make integration | `python3 -B -m unittest discover -s tests -p test_makefile.py -v` | Temporary trees and command stubs |
 | Physical orchestration | `python3 -B -m unittest discover -s tests -p 'test_fpga*.py' -v` | Mocked UART/subprocesses, failure/recovery and identity gates |
+| Vivado project integration | `python3 -B -m unittest discover -s tests -p test_vivado_integration.py -v` | Content identities, Tcl constraints/scopes, project reopening, cleanup and Docker stubs |
 
 Standalone suites normally need no training. For shared execution changes,
 operator tests alone are insufficient: include affected controller/memory/generator

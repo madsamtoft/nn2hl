@@ -29,6 +29,22 @@ proc cfg::bool {name {default 0}} {
     return [expr {$value ? 1 : 0}]
 }
 
+proc cfg::paths {} {
+    variable values
+    foreach key {BUILD_ROOT BUILD_DIR RTL_DIR PARAMETER_DIR WRAPPER_DIR XDC_DIR ASYNC_IO_TCL} {
+        if {[info exists values($key)] && $values($key) ne ""} {
+            set values($key) [file normalize [file join $::repo_root $values($key)]]
+        }
+    }
+}
+
+proc util::require_file {path} {
+    if {![file isfile $path] || ![file readable $path] || [file size $path] == 0} {
+        error "Missing, unreadable or empty file: $path"
+    }
+    return $path
+}
+
 proc util::find_files {directory extensions} {
     set result {}
     if {$directory eq "" || ![file isdirectory $directory]} { return $result }
