@@ -188,12 +188,6 @@ class LinearParameterProgress(features: Int) extends Bundle {
   val last = Bool()
 }
 
-/** Legacy raw-memory adapter IO, retained for independently usable TensorReader. */
-class MemoryOperatorIO(parallelism: Int, elements: Int, inputWidth: Int, outputWidth: Int) extends Bundle {
-  val in = new TensorReadPort(parallelism, elements, inputWidth)
-  val out = new TensorStreamPort(parallelism, outputWidth)
-}
-
 /** Serialized tensor byte; last marks the final byte of the tensor. */
 class TensorUartByte extends Bundle {
   val data = UInt(8.W)

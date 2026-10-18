@@ -327,22 +327,6 @@ object TestUtils {
     estimate + math.max(estimate / 2L, 100L)
   }
 
-  /**
-   * Returns an ideal projection from an actual P=1 simulation measurement.
-   *
-   * The test boundary cannot reliably identify serial setup, drain, or stage-transition
-   * work. It therefore treats all measured cycles as parallelizable and uses integer
-   * ceiling division. The result is informational; only P=1 is simulated.
-   */
-  def projectedCycles(measuredCycles: Long, parallelism: Int): Long = {
-    require(measuredCycles >= 0, s"Measured cycle count must be non-negative, got $measuredCycles")
-    require(parallelism > 0, s"Projection parallelism must be positive, got $parallelism")
-    measuredCycles / parallelism + (if (measuredCycles % parallelism == 0) 0 else 1)
-  }
-
-  def formatCycleCount(measuredCycles: Long, parallelism: Int): String =
-    s"Measured cycles: $measuredCycles (projected: ${projectedCycles(measuredCycles, parallelism)} at P=$parallelism)"
-
   def wrapSigned(value: BigInt, bits: Int): BigInt = {
     val modulus = BigInt(1) << bits
     val wrapped = ((value % modulus) + modulus) % modulus

@@ -1,0 +1,552 @@
+"""Sequential Mini physical verification, strict references and checkpointed reports.
+
+Run as `python -m scripts.fpga_verify`; Make is the public interface.
+"""
+import argparse
+import csv
+from datetime import datetime, timezone
+import io
+import json
+import math
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import time
+import traceback
+import uuid
+from contextlib import contextmanager
+
+from scripts import fpga_uart as host
+from scripts.fpga_identity import model_identity, rtl_hashes
+from verification.reference.provenance import ProvenanceError, read_json, sha256, validate_references
+
+TOP = 'ShengtengMiniTop'
+PROFILE = 'shengteng_mini'
+PART = 'xc7a200tfbv484-2'
+XDC = Path('vivado/constraints/artix7_200t_mini.xdc')
+ASYNC_IO = Path('vivado/clocking/async_io.tcl')
+
+
+class Failure(RuntimeError):
+    def __init__(self, category, message):
+        super().__init__(message)
+        self.category = category
+
+
+def resolve_model(name):
+    if not re.fullmatch(r'[A-Za-z0-9_]+', name):
+        raise Failure('missing_artifact', f'Invalid model name: {name!r}')
+    return name if name.endswith('_int8') else ('gan_generator_int8' if name == 'gan' else name + '_int8')
+
+
+def select_port(override=None, ports=None):
+    if override:
+        return override
+    ports = host.list_ports.comports() if ports is None else ports
+    matches = [p.device for p in ports if (p.vid, p.pid) == (0x1A86, 0x7523)]
+    if len(matches) != 1:
+        raise Failure('serial_port_failure', f'Expected one CH340 1A86:7523; found {len(matches)}: '
+                      f'{matches}. Set UART_PORT explicitly.')
+    return matches[0]
+
+
+def discover(model, precision, artifacts=Path('artifacts'), vectors=Path('verification/vectors')):
+    """Validate the entire manifest cohort before selecting any UART vector.
+
+    The current schema defines consecutive test_indices. Do not infer pairs from
+    directory order, silently accept gaps, or validate only a convenient prefix.
+    """
+    directory = vectors / model
+    manifest = read_json(directory / 'reference.json')
+    if not isinstance(manifest, dict):
+        raise ProvenanceError('Reference manifest must be an object')
+    result = validate_references(model, 'integer', manifest.get('tests'), precision,
+                                 directory, artifacts, allow_legacy=False)
+    metadata = artifacts / model / 'model.json'
+    data = read_json(metadata)
+    for kind in ('inputs', 'outputs'):
+        if len(data[kind]) != 1:
+            raise Failure('unsupported', 'Physical execution requires a single tensor chain')
+        shape = data[kind][0]['shape']
+        if not shape or shape[0] != 1 or any(type(d) is not int or d <= 0 for d in shape):
+            raise Failure('unsupported', f'Expected batch size 1 and positive {kind} shape')
+    for info, tensor in ((data['inputs'][0], data['inputs'][0]['name']),
+                         (data['outputs'][0], data['outputs'][0]['tensor'])):
+        if data['quantization'][tensor].get('type') != 'int8':
+            raise Failure('unsupported', 'Physical UART requires signed INT8 input and output quantization')
+    input_count, output_count = host.load_tensor_sizes(metadata)
+    pairs = []
+    for index in manifest['test_indices']:
+        inp, out = (directory / f'{kind}_{index:03d}.hex' for kind in ('input', 'output'))
+        tx, expected = host.load_tensor(inp, 'hex'), host.load_tensor(out, 'hex')
+        if len(tx) != input_count or len(expected) != output_count:
+            raise Failure('invalid_reference_provenance', f'Vector {index} length disagrees with model I/O')
+        pairs.append({'index': index, 'input': str(inp), 'expected_reference': str(out),
+                      'input_sha256': manifest['vector_sha256'][inp.name],
+                      'expected_sha256': manifest['vector_sha256'][out.name],
+                      'tx': tx, 'expected_bytes': expected})
+    return {'manifest': str(directory / 'reference.json'), 'manifest_sha256': sha256(directory / 'reference.json'),
+            'provenance': result, 'identity': model_identity(model, artifacts),
+            'input_elements': input_count, 'output_elements': output_count, 'pairs': pairs}
+
+
+def atomic_text(path, text):
+    tmp = path.with_suffix(path.suffix + '.tmp')
+    tmp.write_text(text)
+    tmp.replace(path)
+
+
+def counts(config):
+    rows = config['vectors']
+    return {key: sum(v['status'] == status for v in rows)
+            for key, status in [('passed', 'PASS'), ('failed', 'FAIL'), ('skipped', 'SKIP')]}
+
+
+def save_report(directory, report):
+    """Each file is atomically replaced; summary.json is the canonical checkpoint."""
+    lines = ['# FPGA physical verification', '', f"Run status: **{report['status']}**", '',
+             '| Model | P | Vectors | Passed | Failed | Skipped | Result |',
+             '| --- | ---: | ---: | ---: | ---: | ---: | --- |']
+    output = io.StringIO()
+    fields = ['model', 'quantized_model', 'parallelism', 'discovered', 'passed', 'failed', 'skipped',
+              'result', 'build_status', 'timing_status', 'programming_status', 'bitstream_sha256',
+              'fpga_top', 'board_profile', 'elapsed_seconds', 'category', 'error']
+    writer = csv.DictWriter(output, fields)
+    writer.writeheader()
+    for config in report['configurations']:
+        config.update(counts(config))
+        config['uart_protocol_errors'] = [v for v in config['vectors'] if v.get('category') in
+            ('uart_timeout', 'incomplete_response', 'unexpected_extra_data', 'uart_protocol_error', 'serial_port_failure')]
+        config['numerical_mismatches'] = [v['index'] for v in config['vectors'] if v.get('category') == 'numerical_mismatch']
+        reason = config.get('category') or ('numerical_mismatch' if config['numerical_mismatches'] else
+                                             'uart_failure' if config['uart_protocol_errors'] else '')
+        label = config['result'] + (f' ({reason})' if reason else '')
+        lines.append(f"| {config['model']} | {config['parallelism']} | {config['discovered']} | "
+                     f"{config['passed']} | {config['failed']} | {config['skipped']} | {label} |")
+        writer.writerow({key: config.get(key) for key in fields})
+        dest = directory / config['directory']
+        dest.mkdir(parents=True, exist_ok=True)
+        atomic_text(dest / 'result.json', json.dumps(config, indent=2) + '\n')
+    lines += ['', 'Latency fields describe host observations and nominal 8N1 wire time. '
+              'Actual model execution cycles are not measured by this protocol.', '']
+    for config in report['configurations']:
+        lines += [f"- [{config['model']} P={config['parallelism']} details]({config['directory']}/result.json): "
+                  f"{config.get('error', config['result'])}"]
+    if report.get('error'):
+        lines += ['', report['error']]
+    atomic_text(directory / 'summary.md', '\n'.join(lines) + '\n')
+    atomic_text(directory / 'results.csv', output.getvalue())
+    vector_output = io.StringIO()
+    vector_fields = ['model', 'parallelism', 'index', 'status', 'category', 'input_sha256', 'expected_sha256',
+                     'expected_output', 'received_output', 'mismatch_count', 'first_mismatch',
+                     'host_end_to_end_seconds', 'host_tx_drain_seconds', 'nominal_uart_transfer_seconds', 'trace', 'error']
+    vector_writer = csv.DictWriter(vector_output, vector_fields)
+    vector_writer.writeheader()
+    for config in report['configurations']:
+        for row in config['vectors']:
+            vector_writer.writerow({k: (config[k] if k in ('model', 'parallelism') else
+                                        json.dumps(row[k]) if isinstance(row.get(k), (list, dict)) else row.get(k))
+                                    for k in vector_fields})
+    atomic_text(directory / 'vectors.csv', vector_output.getvalue())
+    atomic_text(directory / 'summary.json', json.dumps(report, indent=2) + '\n')
+
+
+@contextmanager
+def hardware_lock(root):
+    lock = root / 'build/fpga-verification.lock'
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        lock.mkdir()
+    except FileExistsError:
+        raise Failure('serial_port_failure', f'Physical verification lock exists: {lock}. '
+                      'If an earlier process was killed, confirm it has stopped before removing this directory.')
+    try:
+        (lock / 'owner.json').write_text(json.dumps({'pid': os.getpid(), 'utc': datetime.now(timezone.utc).isoformat()}))
+        yield
+    finally:
+        (lock / 'owner.json').unlink(missing_ok=True)
+        lock.rmdir()
+
+
+def run_command(command, log, timeout, cwd):
+    env = os.environ.copy()
+    # No inherited jobserver, dry-run, keep-going or parallel Make flags.
+    for key in ('MAKEFLAGS', 'MFLAGS', 'GNUMAKEFLAGS', 'MAKELEVEL', 'MAKEOVERRIDES'):
+        env.pop(key, None)
+    with log.open('w') as stream:
+        stream.write(json.dumps(command) + '\n')
+        stream.flush()
+        process = subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT,
+                                   cwd=cwd, env=env, start_new_session=(os.name != 'nt'))
+        try:
+            return process.wait(timeout=timeout)
+        except BaseException:
+            if os.name != 'nt':
+                os.killpg(process.pid, signal.SIGTERM)
+            else:
+                process.terminate()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                if os.name != 'nt':
+                    os.killpg(process.pid, signal.SIGKILL)
+                else:
+                    process.kill()
+                process.wait()
+            raise
+
+
+class Campaign:
+    def __init__(self, args, directory):
+        self.args, self.directory = args, directory.resolve()
+        self.root = Path.cwd()
+        self.precision = {'requantize_fractional_bits': args.requantize, 'softmax_fractional_bits': args.softmax}
+        self.report = {'schema_version': 1, 'started_utc': datetime.now(timezone.utc).isoformat(),
+                       'status': 'RUNNING', 'mode': args.mode, 'configurations': []}
+        self.config = None
+
+    def checkpoint(self):
+        save_report(self.directory, self.report)
+
+    def stage(self, target, category, **overrides):
+        c = self.config
+        number = len(c['stages']) + 1
+        log = self.directory / c['directory'] / f'{number:02d}-{target}.log'
+        settings = dict(MODEL=c['model'], QUANT_MODEL=c['quantized_model'], PARALLELISM=c['parallelism'],
+                        FPGA_PROFILE=PROFILE, FPGA_TOP=TOP, FPGA_PART=PART, FPGA_CLOCKING=1,
+                        CLOCK_INPUT_MHZ=50, CLOCK_OUTPUT_MHZ=100, CLOCK_PRIMITIVE='PLL',
+                        FPGA_BAUD_RATE=self.args.baud, FPGA_FAIL_TIMING=1,
+                        FPGA_RTL_DIR=str((self.directory / c['directory'] / 'rtl').relative_to(self.root)),
+                        FPGA_BUILD_ROOT=str((self.directory / c['directory'] / 'vivado').relative_to(self.root)),
+                        FPGA_MESSAGE_DIR=str((self.directory / c['directory'] / 'messages').relative_to(self.root)),
+                        FPGA_XDC_DIR=str(XDC.parent), FPGA_ASYNC_IO_TCL=str(ASYNC_IO),
+                        FPGA_PROJECT='nn_' + c['quantized_model'], FPGA_VERIFICATION_ID=c['verification_id'],
+                        REFERENCE_SOURCE='integer', ALLOW_LEGACY_REFERENCES='false',
+                        REQUANTIZE_FRACTIONAL_BITS=self.args.requantize, SOFTMAX_FRACTIONAL_BITS=self.args.softmax,
+                        FPGA_OPENFPGALOADER_ARGS='-c digilent')
+        settings.update(overrides)
+        command = ['make', '--no-print-directory', '-j1', target] + [f'{k}={v}' for k, v in settings.items()]
+        entry = {'stage': target, 'log': str(log), 'status': 'RUNNING'}
+        c['stages'].append(entry)
+        self.checkpoint()
+        print(f"[{c['model']} P={c['parallelism']}] {target} (log: {log})", flush=True)
+        started = time.monotonic()
+        try:
+            entry['exit_code'] = run_command(command, log, self.args.stage_timeout, self.root)
+            entry['status'] = 'PASS' if entry['exit_code'] == 0 else 'FAIL'
+        except (OSError, subprocess.TimeoutExpired) as error:
+            entry.update(status='FAIL', error=str(error))
+        except KeyboardInterrupt:
+            entry.update(status='INTERRUPTED', error='Interrupted')
+            raise
+        finally:
+            entry['elapsed_seconds'] = time.monotonic() - started
+            self.checkpoint()
+        if entry['status'] != 'PASS':
+            raise Failure(category, f'{target} failed; see {log}')
+
+    def references(self, model):
+        directory = Path('verification/vectors') / model
+        # Only generate an entirely absent/empty cohort. Never overwrite invalid,
+        # stale, legacy, incomplete, or previously trusted data automatically.
+        if self.args.mode != 'uart' and (not directory.exists() or not any(directory.iterdir())):
+            if not (Path('artifacts') / model / 'model.json').is_file() or not (Path('artifacts') / (model + '.onnx')).is_file():
+                raise Failure('reference_preparation_failure', 'Missing extracted model/ONNX for deterministic references')
+            self.stage('reference', 'reference_preparation_failure', REFERENCE_PREPARE_ONLY=1,
+                       TEST_VECTORS=self.args.reference_vectors, REFERENCE_SEED=self.args.seed)
+        try:
+            return discover(model, self.precision)
+        except FileNotFoundError as error:
+            raise Failure('missing_vector_or_artifact', str(error)) from error
+        except ProvenanceError as error:
+            missing = "condition=missing/empty file" in str(error) or "observed='missing'" in str(error)
+            raise Failure('missing_vector_or_artifact' if missing else 'invalid_reference_provenance', str(error)) from error
+        except (ValueError, KeyError, TypeError) as error:
+            raise Failure('invalid_reference_provenance', str(error)) from error
+
+    def validate_build(self, refs):
+        c = self.config
+        base = self.directory / c['directory']
+        rtl, board = base / 'rtl', base / 'vivado/board'
+        identity = read_json(rtl / 'identity.json')
+        expected = dict(refs['identity'], model=c['quantized_model'], parallelism=c['parallelism'],
+                        top=TOP, profile=PROFILE, clock_input_mhz=50, clock_output_mhz=100,
+                        primitive='PLL', baud=self.args.baud, precision=self.precision, rtl_sha256=rtl_hashes(rtl))
+        if identity != expected:
+            raise Failure('build_identity_failure', 'Emitted RTL identity differs from selected model/configuration')
+        receipt = dict(line.split('=', 1) for line in (board / 'build-receipt.txt').read_text().splitlines())
+        required = {'top': TOP, 'part': PART, 'profile': PROFILE, 'model': c['quantized_model'],
+                    'parallelism': str(c['parallelism']), 'verification_id': c['verification_id'],
+                    'clock_input_mhz': '50', 'clock_output_mhz': '100', 'primitive': 'PLL',
+                    'timing': 'PASS', 'implementation': 'PASS',
+                    'xdc': XDC.as_posix(), 'async_io_tcl': ASYNC_IO.as_posix()}
+        if any(receipt.get(k) != v for k, v in required.items()):
+            raise Failure('build_identity_failure', f'Vivado receipt does not match requested configuration: {receipt}')
+        # Inspect actual routed reports, including pulse width and constraint
+        # coverage. Deliberately asynchronous board ports retain their exceptions.
+        timing = (board / 'reports/route_timing.rpt').read_text()
+        checks = (board / 'reports/route_check_timing.rpt').read_text()
+        if 'All user specified timing constraints are met.' not in timing:
+            raise Failure('fpga_timing_failure', 'Routed setup/hold/pulse-width acceptance failed')
+        for check in ('no_clock', 'constant_clock', 'unconstrained_internal_endpoints', 'multiple_clock',
+                      'generated_clocks', 'loops', 'partial_input_delay', 'partial_output_delay', 'latch_loops'):
+            if not re.search(r'checking ' + check + r' \(0\)', checks):
+                raise Failure('fpga_timing_failure', f'Routed constraint coverage failed: {check}')
+        methodology = (board / 'reports/route_methodology.rpt').read_text()
+        if not re.search(r'Design State\s*:\s*Fully Routed', methodology):
+            raise Failure('fpga_build_or_timing_failure', 'Implementation is not fully routed')
+        c['routed_report_sha256'] = {str(p.relative_to(base)): sha256(p) for p in (board / 'reports').glob('*.rpt')}
+        bitstream = board / ('nn_' + c['quantized_model'] + '.bit')
+        if not bitstream.is_file() or bitstream.stat().st_size == 0:
+            raise Failure('missing_vector_or_artifact', f'Missing/empty bitstream: {bitstream}')
+        c.update(bitstream=str(bitstream), bitstream_sha256=sha256(bitstream), build_identity=identity,
+                 build_receipt=receipt, timing_status='PASS', build_status='PASS',
+                 xdc_sha256=sha256(XDC), async_io_sha256=sha256(ASYNC_IO))
+        self.checkpoint()
+
+    def program(self, recovery=False):
+        c = self.config
+        # Recheck before every load, including recovery: never load a different image.
+        if sha256(c['bitstream']) != c['bitstream_sha256']:
+            raise Failure('build_identity_failure', 'Bitstream changed after validation')
+        record = {'utc': datetime.now(timezone.utc).isoformat(), 'sram_only': True, 'status': 'RUNNING',
+                  'recovery': recovery, 'bitstream_sha256': c['bitstream_sha256']}
+        c['programming_records'].append(record)
+        self.checkpoint()
+        try:
+            self.stage('fpga-program', 'fpga_programming_failure', FPGA_REUSE_BUILD=1)
+        except BaseException as error:
+            record.update(status='INTERRUPTED' if isinstance(error, KeyboardInterrupt) else 'FAIL', error=str(error))
+            self.checkpoint()
+            raise
+        record['status'] = 'PASS'
+        c['programming_status'] = 'PASS'
+        # Allow PLL lock/startup after SRAM loading. No reset or buffer flush.
+        time.sleep(0.25)
+        self.checkpoint()
+
+    def uart_vectors(self, refs):
+        c = self.config
+        uart = None
+        synchronized = True
+        recovery_count = 0
+        try:
+            for row, pair in zip(c['vectors'], refs['pairs']):
+                if not synchronized:
+                    row.update(status='SKIP', category='lost_synchronization', error='Recovery unavailable or failed')
+                    self.checkpoint()
+                    continue
+                print(f"[{c['model']} P={c['parallelism']}] vector {row['index']}", flush=True)
+                # Revalidate the full cohort immediately before each transmission.
+                try:
+                    current = discover(c['quantized_model'], self.precision)
+                    if current['manifest_sha256'] != refs['manifest_sha256'] or current['identity'] != refs['identity']:
+                        raise ProvenanceError('References or model changed during campaign')
+                except (OSError, ValueError, KeyError, TypeError, ProvenanceError, Failure) as error:
+                    row.update(status='FAIL', category='invalid_reference_provenance', error=str(error))
+                    self.checkpoint()
+                    continue
+                trace_path = self.directory / c['directory'] / f"vector-{row['index']:03d}"
+                trace = host.TransactionTrace(trace_path)
+                row['trace'] = str(trace_path)
+                started = time.monotonic()
+                try:
+                    if uart is None:
+                        c['uart_port'] = select_port(self.args.port)
+                        uart = host.serial.Serial(port=c['uart_port'], baudrate=self.args.baud,
+                            bytesize=host.serial.EIGHTBITS, parity=host.serial.PARITY_NONE,
+                            stopbits=host.serial.STOPBITS_ONE, timeout=0.05, write_timeout=self.args.timeout,
+                            xonxoff=False, rtscts=False, dsrdtr=False, exclusive=True)
+                    output = host.transact(uart, pair['tx'], refs['output_elements'], self.args.timeout,
+                                           self.args.guard, trace, input_elements=refs['input_elements'])
+                    row['received_output'] = signed(output)
+                    mismatches = [{'index': i, 'expected': host.byte_to_int8(e), 'actual': host.byte_to_int8(a)}
+                                  for i, (e, a) in enumerate(zip(pair['expected_bytes'], output)) if e != a]
+                    row.update(status='FAIL' if mismatches else 'PASS', category='numerical_mismatch' if mismatches else None,
+                               uart_response_status='complete', mismatches=mismatches, mismatch_count=len(mismatches),
+                               first_mismatch=mismatches[0] if mismatches else None)
+                except (TimeoutError, host.ProtocolError, OSError, Failure) as error:
+                    response = b''.join(bytes.fromhex(e['hex']) for e in trace.events
+                                        if e['event'] == 'rx' and e['phase'] == 'response')
+                    category = ('incomplete_response' if response else 'uart_timeout') if isinstance(error, TimeoutError) else (
+                        'unexpected_extra_data' if isinstance(error, host.ProtocolError) and 'trailing' in str(error) else
+                        'uart_protocol_error' if isinstance(error, host.ProtocolError) else 'serial_port_failure')
+                    row.update(status='FAIL', category=category, uart_response_status=category,
+                               received_output=signed(response), error=str(error))
+                    synchronized = False
+                finally:
+                    row['host_end_to_end_seconds'] = time.monotonic() - started
+                    starts = [e['elapsed_ns'] for e in trace.events if e['event'] == 'transaction_start']
+                    drains = [e['elapsed_ns'] for e in trace.events if e['event'] == 'host_tx_drained']
+                    row['host_tx_drain_seconds'] = (drains[-1] - starts[0]) / 1e9 if starts and drains else None
+                    row['nominal_uart_transfer_seconds'] = (len(trace.tx) + len(trace.rx)) * 10 / self.args.baud
+                    row['actual_model_execution_cycles'] = None
+                    trace.finish(row['status'], category=row.get('category'), error=row.get('error'))
+                    self.checkpoint()
+                if not synchronized and uart is not None:
+                    uart.close()
+                    uart = None
+                if not synchronized and row is not c['vectors'][-1] and self.args.mode != 'uart' and recovery_count < self.args.recoveries:
+                    recovery_count += 1
+                    recovery = {'after_vector': row['index'], 'attempt': recovery_count, 'status': 'RUNNING'}
+                    c['recoveries'].append(recovery)
+                    self.checkpoint()
+                    try:
+                        self.program(recovery=True)
+                        recovery['status'] = 'PASS'
+                        synchronized = True
+                    except Failure as error:
+                        recovery.update(status='FAIL', category=error.category, error=str(error))
+                        c['programming_status'] = 'FAIL'
+                    self.checkpoint()
+        finally:
+            if uart is not None:
+                uart.close()
+
+    def configuration(self, model, parallelism):
+        started = time.monotonic()
+        c = self.config = {'model': model, 'quantized_model': self.args.quant_model or resolve_model(model),
+            'parallelism': parallelism, 'directory': f'{model}/p{parallelism}', 'verification_id': uuid.uuid4().hex,
+            'fpga_top': TOP, 'board_profile': PROFILE, 'vectors': [], 'discovered': 0, 'stages': [],
+            'programming_records': [], 'recoveries': [], 'build_status': 'NOT_RUN', 'timing_status': 'NOT_RUN',
+            'programming_status': 'EXTERNAL_UNKNOWN' if self.args.mode == 'uart' else 'NOT_RUN',
+            'bitstream_sha256': None, 'result': 'RUNNING', 'elapsed_seconds': 0}
+        self.report['configurations'].append(c)
+        self.checkpoint()
+        try:
+            if parallelism not in (1, 2, 4):
+                raise Failure('unsupported', 'Physical campaign supports PARALLELISM=1, 2, 4')
+            manifest_path = Path('verification/vectors') / c['quantized_model'] / 'reference.json'
+            if manifest_path.is_file():
+                try:
+                    inventory = read_json(manifest_path)
+                    indices = inventory.get('test_indices', [])
+                    if (isinstance(indices, list) and len(indices) <= 100000 and
+                            all(type(i) is int and i >= 0 for i in indices) and len(set(indices)) == len(indices)):
+                        c['discovered'] = len(indices)
+                        c['vectors'] = [{'index': i, 'status': 'PENDING', 'uart_response_status': 'not_sent',
+                                         'input': str(manifest_path.parent / f'input_{i:03d}.hex'),
+                                         'expected_reference': str(manifest_path.parent / f'output_{i:03d}.hex')}
+                                        for i in indices]
+                except (OSError, ValueError, TypeError, AttributeError):
+                    pass  # The strict validator below records the actual failure.
+            refs = self.references(c['quantized_model'])
+            c.update(discovered=len(refs['pairs']), reference_manifest=refs['manifest'],
+                     reference_manifest_sha256=refs['manifest_sha256'], quantized_model_identity=refs['identity'],
+                     input_elements=refs['input_elements'], output_elements=refs['output_elements'])
+            c['vectors'] = [dict({k: v for k, v in pair.items() if k not in ('tx', 'expected_bytes')},
+                                status='PENDING', expected_output=signed(pair['expected_bytes']), received_output=[],
+                                uart_response_status='not_sent') for pair in refs['pairs']]
+            self.checkpoint()
+            if self.args.mode != 'uart':
+                # fpga-build already depends on compile-model: exactly one elaboration/build.
+                c['build_status'] = 'RUNNING'
+                self.stage('fpga-build', 'fpga_build_or_timing_failure')
+                self.validate_build(refs)
+                c['programming_status'] = 'RUNNING'
+                self.program()
+            self.uart_vectors(refs)
+            c.update(counts(c))
+            c['result'] = 'PASS' if c['passed'] == c['discovered'] and c['discovered'] > 0 else 'FAIL'
+        except Failure as error:
+            c.update(result='UNSUPPORTED' if error.category == 'unsupported' else 'FAIL',
+                     category=error.category, error=str(error))
+            if c['build_status'] == 'RUNNING':
+                c.update(build_status='FAIL', timing_status='NOT_ACCEPTED')
+            if c['programming_status'] == 'RUNNING':
+                c['programming_status'] = 'FAIL'
+        except Exception as error:
+            error_log = self.directory / c['directory'] / 'infrastructure-error.log'
+            error_log.write_text(traceback.format_exc())
+            c.update(result='FAIL', category='artifact_or_infrastructure_failure',
+                     error=f'{type(error).__name__}: {error}', error_log=str(error_log))
+        finally:
+            if c['build_status'] == 'RUNNING':
+                c.update(build_status='FAIL', timing_status='NOT_ACCEPTED')
+            if c['programming_status'] == 'RUNNING':
+                c['programming_status'] = 'FAIL'
+            for row in c['vectors']:
+                if row['status'] == 'PENDING':
+                    row.update(status='FAIL' if c.get('category') in ('invalid_reference_provenance', 'missing_vector_or_artifact') else 'SKIP',
+                               category=c.get('category', 'interrupted'), error=c.get('error', 'Interrupted'))
+            c['elapsed_seconds'] = time.monotonic() - started
+            self.checkpoint()
+        print(f"[{model} P={parallelism}] {c['result']}: {counts(c)} {c.get('error', '')}", flush=True)
+
+    def run(self):
+        self.checkpoint()
+        try:
+            with hardware_lock(self.root):
+                for model in self.args.models:
+                    for parallelism in self.args.parallelisms:
+                        self.configuration(model, parallelism)
+            self.report['status'] = 'PASS' if all(c['result'] == 'PASS' for c in self.report['configurations']) else 'FAIL'
+        except (KeyboardInterrupt, Failure) as error:
+            self.report.update(status='INTERRUPTED' if isinstance(error, KeyboardInterrupt) else 'FAIL', error=str(error))
+            if self.config and self.config['result'] == 'RUNNING':
+                self.config.update(result='FAIL', category='interrupted', error='Interrupted')
+        finally:
+            self.report['finished_utc'] = datetime.now(timezone.utc).isoformat()
+            self.checkpoint()
+        print('\nModel | P | Vectors | Passed | Failed | Skipped | Result')
+        for c in self.report['configurations']:
+            print(f"{c['model']} | {c['parallelism']} | {c['discovered']} | {c['passed']} | {c['failed']} | {c['skipped']} | {c['result']}")
+        print(f"{self.report['status']}; report: {self.directory / 'summary.md'}", flush=True)
+        return 0 if self.report['status'] == 'PASS' else 1
+
+
+def signed(data):
+    return [host.byte_to_int8(value) for value in data]
+
+
+def arguments(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('mode', choices=('uart', 'verify', 'sweep'))
+    parser.add_argument('--models', nargs='+', required=True)
+    parser.add_argument('--quant-model')
+    parser.add_argument('--parallelisms', nargs='+', type=int, default=[1])
+    parser.add_argument('--port')
+    parser.add_argument('--baud', type=int, default=115200)
+    parser.add_argument('--timeout', type=float, default=30)
+    parser.add_argument('--guard', type=float, default=.15)
+    parser.add_argument('--stage-timeout', type=float, default=7200)
+    parser.add_argument('--report-dir', type=Path)
+    parser.add_argument('--recoveries', type=int, default=1)
+    parser.add_argument('--reference-vectors', type=int, default=10)
+    parser.add_argument('--seed', type=int, default=0)
+    parser.add_argument('--requantize', type=int, default=32)
+    parser.add_argument('--softmax', type=int, default=24)
+    args = parser.parse_args(argv)
+    if any(not math.isfinite(v) or v <= 0 for v in (args.timeout, args.guard, args.stage_timeout)) or args.baud <= 0 or args.recoveries < 0 or args.reference_vectors <= 0:
+        parser.error('Timeouts, baud and vector count must be positive; recoveries must be nonnegative')
+    if args.mode != 'sweep' and (len(args.models) != 1 or len(args.parallelisms) != 1):
+        parser.error('uart/verify require exactly one model and parallelism')
+    if args.mode == 'sweep' and args.quant_model:
+        parser.error('Sweep resolves each model independently; --quant-model is only for uart/verify')
+    for name in args.models + ([args.quant_model] if args.quant_model else []):
+        try:
+            resolve_model(name)
+        except Failure as error:
+            parser.error(str(error))
+    if len(set(args.models)) != len(args.models) or len(set(args.parallelisms)) != len(args.parallelisms):
+        parser.error('Duplicate model/parallelism entries would reuse report paths')
+    return args
+
+
+def main(argv=None):
+    args = arguments(argv)
+    directory = (args.report_dir or Path('build/fpga-verification') /
+                 (datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ') + '-' + uuid.uuid4().hex[:8])).resolve()
+    if not directory.is_relative_to(Path.cwd()):
+        raise SystemExit('--report-dir must be inside the repository (also mounted into Vivado Docker)')
+    directory.mkdir(parents=True, exist_ok=False)
+    def interrupted(signum, frame):
+        raise KeyboardInterrupt(f'Signal {signum}')
+    signal.signal(signal.SIGTERM, interrupted)
+    return Campaign(args, directory).run()
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -18,7 +18,7 @@ Paths below are relative to `src/main/scala/` unless stated otherwise.
 | Instantiate supported operators and validate their attributes | `generator/NodeBuilder.scala` |
 | Computation and fixed-point arithmetic | `operators/`, `operators/common/`, `config/HardwareConfig.scala` |
 | Tensor storage and RAM resources | `memory/`, `src/main/resources/` (repository root) |
-| Address generation and traversal | `control/AccessPattern.scala`, `WindowControl.scala`, `WindowTraversal.scala`, `SequentialTraversal.scala`, `PoolControl.scala` |
+| Address generation and traversal | `control/AccessPattern.scala`, `WindowControl.scala`, `SequentialTraversal.scala`, `PoolControl.scala`, `LaneTraversal.scala`, `ConvLaneTraversal.scala` |
 | Stream and memory interface contracts | `interfaces/Interfaces.scala`, `stream/TensorStream.scala` |
 | Model interface and FPGA/UART integration | `top/ModelTop.scala`, `top/FPGATop.scala`, `fpga/` |
 | Software reference behavior | `verification/reference/`, `verification/generate_reference.py` (repository root) |
@@ -112,6 +112,18 @@ Set `-Dnn2hl.chainOperators=false` to retain one stored stage per operator, or `
 
 The Scala loader accepts Conv, Linear (extracted ONNX Gemm), Flatten, MaxPool, Reshape, Softmax, Tanh, and explicit signed-INT8 Requantize transitions. Conv/Linear metadata expands fused ReLU and requantization into separate execution nodes. Extraction retains changed activation Q/DQ formats as ordered Requantize nodes, including around shape-only operators; identical formats add no stage. These transitions reuse existing traversal, memory ownership and integer arithmetic, with input-zero-point subtraction before scaling when needed. This does not establish asymmetric Conv/Linear support. Extraction also recognizes Add, LeakyRelu, Sigmoid, and standalone Relu, which the Scala loader does not accept as model node types. Extraction success alone does not establish hardware support. In particular, `small_resnet` requires Add and residual branches beyond the current executor. Attribute and shape restrictions are enforced in `ModelLoader`, `ModelInference`, and `NodeBuilder`.
 
-`compile-model` emits `FPGATop` into `generated/fpga/<QUANT_MODEL>/p<PARALLELISM>/`. This top wraps `ModelTop` with a fixed-length UART request/response bridge and exposes `FPGA_CLK`, active-high `RESET`, `UART1_RX`, and `UART1_TX`. Defaults are 100 MHz and 115200 baud. The host sends one complete input tensor as signed INT8 two's-complement bytes in tensor order, then waits for the complete output tensor before sending another request. UART is 8N1; framing errors, overruns, and protocol violations latch a bridge fault requiring reset. Reset is asserted asynchronously and released through two registers. See [FPGA workflow](fpga.md) for clock constraints and board configuration.
+`compile-model` emits the complete `ShengtengMiniTop` board design into
+`generated/fpga/<QUANT_MODEL>/p<PARALLELISM>/`. The Mini boundary connects the
+50 MHz oscillator through the existing PLL to a single 100 MHz domain, converts
+the active-low board reset and holds the internal `FPGATop` in reset until lock.
+`FPGATop` retains asynchronous assertion and two-register synchronous release.
+It wraps `ModelTop` with the production fixed-length UART bridge. The host sends
+one complete signed INT8 tensor, then receives the complete output tensor before
+sending another request. UART is 115200/8N1 by default; protocol/framing faults
+latch until reset. Generic `FPGATop` is an internal module, not an elaboration
+entry point or physical target. Vivado Tcl owns the vendor PLL, verified clock
+periods and production asynchronous-input constraints. See [FPGA workflow](fpga.md)
+for strict physical verification and [FPGA clocking](fpga-clocking.md) for reset
+ownership and clock implementation.
 
 `generator/LinearParameterBanks.scala` partitions Linear weights/biases at elaboration and supplies dedicated scalar-lane feeders. `LaneTraversal` repeats complete feature sweeps; the existing dispatcher broadcasts and retains activation responses. See [parallel Linear](parallel-linear.md) for assignments, capacity checks, cycle measurements and routed timing.

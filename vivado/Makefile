@@ -18,6 +18,9 @@ endif
 export FPGA_DOCKER_IMAGE FPGA_DOCKER_INSTALL_VOLUME FPGA_DOCKER_USER_VOLUME FPGA_DOCKER_SETTINGS FPGA_DOCKER_MAC_ADDRESS FPGA_LICENSE_FILE
 
 FLOW_ARGS = PROJECT="$(FPGA_PROJECT)" TOP="$(FPGA_TOP)" PART="$(FPGA_PART)" RTL_DIR="$(FPGA_RTL_DIR)" PARAMETER_DIR="$(FPGA_PARAMETER_DIR)" WRAPPER_DIR="$(FPGA_WRAPPER_DIR)" XDC_DIR="$(FPGA_XDC_DIR)" CORE_XDC="$(FPGA_CORE_XDC)" CLOCK_PORT="$(FPGA_CLOCK_PORT)" CLOCK_PERIOD_NS="$(FPGA_CLOCK_PERIOD_NS)" THREADS="$(FPGA_THREADS)" PHYS_OPT="$(FPGA_PHYS_OPT)" FAIL_TIMING="$(FPGA_FAIL_TIMING)"
+FLOW_ARGS += CLOCKING="$(FPGA_CLOCKING)" CLOCK_INPUT_MHZ="$(CLOCK_INPUT_MHZ)" CLOCK_OUTPUT_MHZ="$(CLOCK_OUTPUT_MHZ)" CLOCK_PRIMITIVE="$(CLOCK_PRIMITIVE)"
+FLOW_ARGS += PROFILE="$(FPGA_PROFILE)" MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)" VERIFICATION_ID="$(FPGA_VERIFICATION_ID)"
+FLOW_ARGS += ASYNC_IO_TCL="$(FPGA_ASYNC_IO_TCL)"
 BITSTREAM = $(FPGA_BUILD_ROOT)/board/$(FPGA_PROJECT).bit
 
 # $(call RUN_FLOW,stage,output-subdirectory,synthesis-mode)
@@ -34,7 +37,7 @@ define RUN_FLOW
 	exit $$status
 endef
 
-.PHONY: project synth build program reports gui clean
+.PHONY: project synth build clock-sim program reports gui clean
 
 project:
 	$(call RUN_FLOW,project,ooc,out_of_context)
@@ -46,13 +49,17 @@ synth:
 build:
 	$(call RUN_FLOW,build,board,default)
 
+# Vendor behavioral simulation of the emitted board top, including the real PLL.
+clock-sim:
+	$(call RUN_FLOW,clock-sim,clock-sim,default)
+
 # Programming deliberately has no implicit rebuild here; fpga-program orders it.
 program:
 	test -f "$(BITSTREAM)" || { echo "Missing bitstream: $(BITSTREAM). Run make fpga-build first."; exit 1; }
 ifeq ($(OS),Windows_NT)
 	$(VIVADO_COMMAND) -mode batch -log "$(FPGA_BUILD_ROOT)/board/program.log" -nojournal -source "$(VIVADO_DIR)/scripts/program.tcl" -tclargs BITSTREAM="$(BITSTREAM)" HW_SERVER="$(FPGA_HW_SERVER)" HW_TARGET="$(FPGA_HW_TARGET)" HW_DEVICE="$(FPGA_HW_DEVICE)"
 else ifeq ($(shell uname -s),Darwin)
-	"$(FPGA_OPENFPGALOADER)" $(FPGA_OPENFPGALOADER_ARGS) $(if $(strip $(FPGA_BOARD)),-b "$(FPGA_BOARD)") "$(BITSTREAM)"
+	"$(FPGA_OPENFPGALOADER)" $(FPGA_OPENFPGALOADER_ARGS) "$(BITSTREAM)"
 else
 	$(VIVADO_COMMAND) -mode batch -log "$(FPGA_BUILD_ROOT)/board/program.log" -nojournal -source "$(VIVADO_DIR)/scripts/program.tcl" -tclargs BITSTREAM="$(BITSTREAM)" HW_SERVER="$(FPGA_HW_SERVER)" HW_TARGET="$(FPGA_HW_TARGET)" HW_DEVICE="$(FPGA_HW_DEVICE)"
 endif

@@ -66,9 +66,8 @@ def main():
     reports = Path("target/test-reports")
     if reports.exists():
         shutil.rmtree(reports)
-    # Shared pseudo-random helpers and simulator output paths require serial suites.
-    subprocess.run(["sbt", *flags, "set Test / parallelExecution := false",
-                    "testOnly " + " ".join(selected)], check=True)
+    # build.sbt owns the serial-suite policy for CI, Make and direct sbt runs.
+    subprocess.run(["sbt", *flags, "testOnly " + " ".join(selected)], check=True)
     counts = check_reports(reports, selected, model_nodes)
     destination = Path("build/ci-results") / f"{args.group}-{args.model}-{args.source}-p{args.parallelism}"
     destination.mkdir(parents=True, exist_ok=True)

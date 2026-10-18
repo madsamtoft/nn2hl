@@ -25,7 +25,7 @@ def record(event):
         log.write(json.dumps({'event': event, 'args': arguments, 'cwd': os.getcwd()}) + '\\n')
 
 record('start')
-if module == 'training.train':
+if module in ('training.train', 'sbt'):
     time.sleep(0.15)
 if module == os.environ.get('MAKE_STUB_FAIL_MODULE'):
     record('failed')
@@ -44,7 +44,7 @@ class MakefileTest(unittest.TestCase):
         shutil.copy2(ROOT / 'config.mk', self.directory / 'config.mk')
         for name in ('training', 'extract', 'vivado'):
             (self.directory / name).mkdir()
-        for name in ('training/Makefile', 'extract/Makefile', 'vivado/targets.mk'):
+        for name in ('training/Makefile', 'extract/Makefile', 'vivado/targets.mk', 'vivado/config.mk'):
             shutil.copy2(ROOT / name, self.directory / name)
         stub = self.directory / 'command_stub.py'
         stub.write_text(COMMAND_STUB)
@@ -58,6 +58,11 @@ class MakefileTest(unittest.TestCase):
         environment['MAKE_STUB_LOG'] = str(self.log_path)
         environment.pop('MAKE_STUB_FAIL_MODULE', None)
         for name in ('MAKEFLAGS', 'MFLAGS', 'GNUMAKEFLAGS'):
+            environment.pop(name, None)
+        # Default-value assertions must not inherit a developer's training settings.
+        # Tests of environment precedence opt in through environment_overrides.
+        for name in ('MODEL', 'DATASET', 'BATCH_SIZE', 'EPOCHS', 'LEARNING_RATE',
+                     'DEVICE', 'ONNX_FILES'):
             environment.pop(name, None)
         environment.update(environment_overrides or {})
         if fail_module:
@@ -87,7 +92,8 @@ class MakefileTest(unittest.TestCase):
         ])
         self.assertEqual(records[0]['args'], [
             '-m', 'training.train', '--model', 'gan', '--dataset', 'mnist',
-            '--batch-size', '7', '--epochs', '2', '--learning-rate', '0.005',
+            '--batch-size', '7', '--epochs', '2', '--device', 'cpu',
+            '--learning-rate', '0.005',
         ])
         self.assertEqual(records[2]['args'], ['-m', 'training.extract', '--model', 'gan'])
 
@@ -123,13 +129,20 @@ class MakefileTest(unittest.TestCase):
                 self.assertEqual(records[0]['cwd'], str(self.directory.resolve()))
 
     def test_environment_defaults_and_command_line_precedence(self):
-        result = self.run_make('train', 'EPOCHS=2', environment_overrides={
-            'MODEL': 'mlp', 'EPOCHS': '9', 'LEARNING_RATE': '0.02'})
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        arguments = self.records()[0]['args']
-        for option, value in [('--model', 'mlp'), ('--epochs', '2'),
-                              ('--learning-rate', '0.02')]:
-            self.assertEqual(arguments[arguments.index(option) + 1], value)
+        for target in (('train',), ('-C', 'training', 'train'), ('-j4', 'train-onnx')):
+            for device_override in ((), ('DEVICE=cpu',)):
+                with self.subTest(target=target, device_override=device_override):
+                    self.log_path.unlink(missing_ok=True)
+                    result = self.run_make(*target, 'EPOCHS=2', *device_override,
+                                           environment_overrides={
+                                               'MODEL': 'mlp', 'EPOCHS': '9',
+                                               'LEARNING_RATE': '0.02', 'DEVICE': 'cuda'})
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    arguments = self.records()[0]['args']
+                    for option, value in [('--model', 'mlp'), ('--epochs', '2'),
+                                          ('--learning-rate', '0.02'),
+                                          ('--device', 'cpu' if device_override else 'cuda')]:
+                        self.assertEqual(arguments[arguments.index(option) + 1], value)
 
     def test_help_does_not_run_python(self):
         for directory in ('.', 'training', 'extract'):
@@ -137,6 +150,44 @@ class MakefileTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertTrue(result.stdout)
         self.assertEqual(self.records(), [])
+
+    def test_mini_is_the_only_board_and_forwards_baud(self):
+        result = self.run_make('-n', 'compile-model', 'FPGA_BAUD_RATE=57600')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('runMain top.ShengtengMiniTop simple_mnist_int8 1 100 57600 '
+                      'generated/fpga/simple_mnist_int8/p1', result.stdout)
+        self.assertIn('-m scripts.fpga_identity', result.stdout)
+        for override in ('FPGA_PROFILE=legacy', 'FPGA_PROFILE=shengteng_pro', 'FPGA_TOP=FPGATop',
+                         'FPGA_CLOCKING=0', 'CLOCK_OUTPUT_MHZ=125'):
+            result = self.run_make('-n', 'compile-model', override)
+            self.assertNotEqual(result.returncode, 0, override)
+
+    def test_physical_targets_select_runner_and_propagate_configuration(self):
+        for target, mode in [('verify-uart', 'uart'), ('fpga-verify', 'verify'), ('fpga-sweep', 'sweep')]:
+            result = self.run_make('-n', target, 'MODEL=gan', 'PARALLELISM=4', 'UART_PORT=fake',
+                                   'MODELS=mnist gan', 'PARALLELISMS=1 4')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('-m scripts.fpga_verify ' + mode, result.stdout)
+            self.assertIn('--port "fake"', result.stdout)
+            self.assertNotIn('runMain', result.stdout)
+            if mode == 'sweep':
+                self.assertIn('--models mnist gan', result.stdout)
+                self.assertIn('--parallelisms 1 4', result.stdout)
+            else:
+                self.assertIn('--quant-model "gan_generator_int8"', result.stdout)
+
+    def test_quantized_model_name_does_not_gain_a_second_suffix(self):
+        result = self.run_make('-n', 'verify-uart', 'MODEL=mnist_int8')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('--quant-model "mnist_int8"', result.stdout)
+        self.assertNotIn('mnist_int8_int8', result.stdout)
+
+    def test_reference_preparation_only_never_trains(self):
+        result = self.run_make('-n', 'reference', 'REFERENCE_PREPARE_ONLY=1')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('verification/generate_reference.py', result.stdout)
+        self.assertNotIn('training.train', result.stdout)
+        self.assertNotIn('training.extract', result.stdout)
 
     def test_dependency_installation_is_explicit(self):
         result = self.run_make('ensure-dependencies')
@@ -157,11 +208,22 @@ class MakefileTest(unittest.TestCase):
             self.assertNotIn('pip install', result.stdout)
         self.assertEqual(self.records(), [])
 
+    def test_parallel_test_goals_use_serial_sbt_processes(self):
+        result = self.run_make('-j4', 'test-model', 'test-nodes', 'test-operators',
+                               f'SBT={self.python_command} sbt', 'PARALLELISM=4')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        expected = []
+        for suite in ('top.ModelTopTest', 'generator.ModelReferenceTest', 'operators.*'):
+            for event in ('start', 'finish'):
+                expected.append((event, ['sbt', f'testOnly {suite}']))
+        self.assertEqual([(r['event'], r['args']) for r in self.records()], expected)
+
     def test_standalone_training_and_cli_forwarding(self):
         cases = [
             (('train', 'MODEL=mlp'), [
                 '-m', 'training.train', '--model', 'mlp', '--dataset', 'mnist',
-                '--batch-size', '64', '--epochs', '5', '--learning-rate', '1e-3',
+                '--batch-size', '64', '--epochs', '5', '--device', 'cpu',
+                '--learning-rate', '1e-3',
             ]),
             (('extract', 'MODEL=gan'), ['-m', 'training.extract', '--model', 'gan']),
             (('extract', 'MODEL=gan', 'ONNX_FILES=first.onnx second.onnx'),

@@ -131,6 +131,9 @@ Before elaboration, it validates:
 - Model name, selected model reference source and integer node reference source.
 - Current ONNX, extracted JSON and every extracted parameter file against the
   manifest's SHA256 identities; the parameter filename set must also match.
+- V2 input/output shapes, quantization and output tensor names against the
+  hashed extracted model. Missing or inconsistent tensor metadata fails even
+  when legacy compatibility is enabled.
 - Both quantization precision settings and the original-operator ONNX policy
   (`ORT_DISABLE_ALL`). Numerical source differences remain a separate check.
 - A positive cohort size, explicit consecutive indices without duplicates,
@@ -188,6 +191,9 @@ python3 -B -m verification.reference.provenance --model mnist_int8 --source inte
 ```
 
 CI has no legacy opt-in: its generated references must pass strict validation.
+The [reference provenance audit](reference-provenance-migration.md) inventories
+the available cohorts, independently checks their numerical values, and records
+the missing historical MNIST artifacts that block their migration.
 Legacy comparisons establish only the recorded checks and exact numerical
 agreement, not historical HEX provenance. Full validation requires a fresh
 reference cohort generated from the identified artifacts with the chosen seed.
@@ -303,4 +309,4 @@ Use identical source artifacts, runtime policy and input hashes when reproducing
 
 Random vectors test only sampled behavior, with one vector by Make default. No training quality/accuracy evaluation or exhaustive arithmetic proof is implemented by these commands. Generation reports ONNX-versus-integer differences but does not require equality; exact hardware checks use the selected source. Strict provenance preflight rejects incomplete or stale cohorts; explicit legacy compatibility retains the reported missing guarantees. Shared reference/hardware assumptions can still hide numerical errors.
 
-Functional simulation does not establish synthesis success, board pin correctness, timing closure, power/resource suitability, or UART/physical FPGA correctness. The Vivado workflow provides reports and programming, but no automated host/board inference comparison. Use [fpga.md](fpga.md) for those separate stages.
+Functional simulation does not establish synthesis success, board pin correctness, timing closure, power/resource suitability, or UART/physical FPGA correctness. The Mini workflow now provides strict saved-vector UART comparison and sequential build/program/verify campaigns; see [fpga.md](fpga.md) for the separate physical stages and their limits.

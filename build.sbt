@@ -1,6 +1,8 @@
 scalaVersion := "2.13.14"
 
 Test / fork := true
+// Shared simulator paths and seeded test helpers require serial suites.
+Test / parallelExecution := false
 Test / javaOptions ++= Seq(
   "-Xmx4G"
 ) ++ Seq(

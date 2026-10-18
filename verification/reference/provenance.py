@@ -97,6 +97,9 @@ def validate_references(name, source, tests, precision, directory=None, artifact
     required = ('schema_version', 'model', 'reference_source', 'node_reference_source', 'tests',
                 'precision', 'model_sha256', 'onnx_sha256', 'parameter_sha256',
                 'onnxruntime_graph_optimization', 'test_indices', 'vector_sha256')
+    if version == 2:
+        required += ('input_shape', 'output_shape', 'input_quantization', 'output_quantization',
+                     'integer_output_tensor', 'onnx_output')
     missing = [key for key in required if key not in manifest]
     if version == 1 and 'schema_version' in manifest:
         missing.append('schema_version=2')
@@ -129,6 +132,32 @@ def validate_references(name, source, tests, precision, directory=None, artifact
         actual = digest(path)
         if key in manifest:
             equal(key, path, manifest[key], actual)
+    if version == 2:
+        # Hashes bind the files; tensor metadata must describe those same files.
+        # Keep this preflight standard-library-only for Scala consumers.
+        try:
+            input_info, = model['inputs']
+            output_info, = model['outputs']
+            identities = {
+                'input_shape': input_info['shape'], 'output_shape': output_info['shape'],
+                'input_quantization': model['quantization'][input_info['name']],
+                'output_quantization': model['quantization'][output_info['tensor']],
+                'integer_output_tensor': output_info['tensor'], 'onnx_output': output_info['name'],
+            }
+        except (KeyError, TypeError, ValueError) as error:
+            fail('model I/O metadata', metadata, 'one quantized input and output', str(error))
+        for key, expected in identities.items():
+            observed = manifest[key]
+            if key.endswith('_shape'):
+                if (not isinstance(observed, list) or not observed or
+                        any(type(dimension) is not int or dimension <= 0 for dimension in observed)):
+                    fail(key, manifest_path, 'positive integer dimensions', observed)
+            elif key.endswith('_quantization'):
+                if (not isinstance(observed, dict) or
+                        type(observed.get('scale')) not in (int, float) or
+                        type(observed.get('zero_point')) is not int):
+                    fail(key, manifest_path, 'quantization with numeric scale and integer zero_point', observed)
+            equal(key, manifest_path, expected, observed)
     parameters = {}
     if not isinstance(model.get('parameters'), dict):
         fail('parameter metadata', metadata, 'parameters object', model.get('parameters'))

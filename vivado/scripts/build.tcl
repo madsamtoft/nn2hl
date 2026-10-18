@@ -7,6 +7,16 @@ proc build::report {stage} {
     report_utilization -hierarchical -file [file join $report_dir ${stage}_hierarchy.rpt]
     report_timing_summary -delay_type min_max -report_unconstrained -file [file join $report_dir ${stage}_timing.rpt]
     check_timing -verbose -file [file join $report_dir ${stage}_check_timing.rpt]
+    if {[cfg::bool CLOCKING]} {
+        report_clocks -file [file join $report_dir ${stage}_clocks.rpt]
+        report_clock_networks -file [file join $report_dir ${stage}_clock_networks.rpt]
+        report_clock_interaction -file [file join $report_dir ${stage}_clock_interaction.rpt]
+        report_clock_utilization -file [file join $report_dir ${stage}_clock_utilization.rpt]
+        report_exceptions -file [file join $report_dir ${stage}_exceptions.rpt]
+        report_cdc -details -file [file join $report_dir ${stage}_cdc.rpt]
+        report_methodology -file [file join $report_dir ${stage}_methodology.rpt]
+        clock_ip::verify
+    }
 }
 
 proc build::synthesize {} {
@@ -14,6 +24,9 @@ proc build::synthesize {} {
     if {![string is integer -strict $threads] || $threads < 1} { error "THREADS must be a positive integer" }
     set_param general.maxThreads $threads
     synth_design -top [cfg::require TOP] -part [cfg::require PART] -mode [cfg::require MODE]
+    if {[cfg::bool CLOCKING]} {
+        source [file normalize [cfg::get ASYNC_IO_TCL [file join $::repo_root vivado clocking async_io.tcl]]]
+    }
     if {[cfg::require MODE] eq "out_of_context" && [llength [get_ports -quiet [cfg::require CLOCK_PORT]]] != 1} {
         error "CLOCK_PORT must identify one top-level clock port; check FPGA_CLOCK_PORT."
     }
@@ -49,5 +62,20 @@ proc build::run {} {
     if {$timing_failed && [cfg::bool FAIL_TIMING 1]} { error "Timing failed. See reports/route_timing.rpt." }
     # Standard DRCs, including missing pins and I/O standards, remain enabled.
     write_bitstream -force $bitstream
+    # Receipt is written only after successful bitstream generation. Python
+    # binds this actual implementation to the RTL/model hashes and bitstream.
+    set fd [open [file join $build_dir build-receipt.txt] w]
+    foreach {key value} [list top [get_property NAME [current_design]] \
+        part [get_property PART [current_project]] profile [cfg::require PROFILE] \
+        model [cfg::require MODEL] parallelism [cfg::require PARALLELISM] \
+        verification_id [cfg::get VERIFICATION_ID ""] \
+        clock_input_mhz [cfg::require CLOCK_INPUT_MHZ] clock_output_mhz [cfg::require CLOCK_OUTPUT_MHZ] \
+        primitive [cfg::require CLOCK_PRIMITIVE] \
+        xdc [join [lmap path [util::find_files [cfg::require XDC_DIR] {.xdc}] {string range $path [expr {[string length $::repo_root] + 1}] end}] {;}] \
+        async_io_tcl [string range [file normalize [cfg::require ASYNC_IO_TCL]] [expr {[string length $::repo_root] + 1}] end] \
+        timing [expr {$timing_failed ? "FAIL" : "PASS"}] implementation PASS] {
+        puts $fd "$key=$value"
+    }
+    close $fd
     puts "Bitstream: $bitstream"
 }

@@ -1,3 +1,6 @@
+# Self-added TODO
+- How is padding handled for Memory, does it compute automatically, etc?
+
 # Development roadmap
 
 Reprioritized 2026-10-17 after reviewing implementation, tests, CI, model

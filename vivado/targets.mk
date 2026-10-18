@@ -1,15 +1,21 @@
 # Include this file at the end of the repository's main Makefile.
 VIVADO_DIR ?= vivado
 PARALLELISM ?= 1
+include $(VIVADO_DIR)/config.mk
 
-.PHONY: fpga-project fpga-synth fpga-build fpga-program fpga-program-only fpga-reports fpga-clean fpga-gui
+.PHONY: fpga-project fpga-synth fpga-build fpga-program fpga-program-only fpga-reports fpga-clean fpga-gui fpga-clock-sim
 
-fpga-project fpga-synth fpga-build: compile-model
+fpga-project fpga-synth fpga-build fpga-clock-sim: compile-model
 	$(MAKE) -f "$(VIVADO_DIR)/Makefile" $(patsubst fpga-%,%,$@) QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)"
 
 # A recipe after the build prerequisite guarantees order, including with make -j.
+ifeq ($(FPGA_REUSE_BUILD),1)
+fpga-program: fpga-program-only
+else
 fpga-program: fpga-build
 	$(MAKE) -f "$(VIVADO_DIR)/Makefile" program QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)"
+
+endif
 
 # Explicitly reuse the existing bitstream without regenerating or rebuilding it.
 fpga-program-only:
@@ -21,17 +27,30 @@ fpga-reports fpga-clean:
 fpga-gui:
 	$(MAKE) -f "$(VIVADO_DIR)/Makefile" gui QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)"
 
-# Isolated TX-only diagnostic. This target never builds or programs a model.
-FPGA_HEARTBEAT_PART ?= xc7a200tfbv484-2
-FPGA_HEARTBEAT_RTL_DIR ?= generated/diagnostics/uart-heartbeat-shengteng-pro
-FPGA_HEARTBEAT_BUILD_ROOT ?= vivado/build/uart_heartbeat_shengteng_pro/$(FPGA_HEARTBEAT_PART)/UartHeartbeatTop
-FPGA_HEARTBEAT_XDC_DIR ?= $(VIVADO_DIR)/boards/shengteng_pro
 
-.PHONY: fpga-uart-heartbeat
-fpga-uart-heartbeat:
-	$(SBT) "runMain top.UartHeartbeatTop $(FPGA_HEARTBEAT_RTL_DIR)"
-	$(MAKE) -f "$(VIVADO_DIR)/Makefile" build QUANT_MODEL=uart_heartbeat \
-		FPGA_TOP=UartHeartbeatTop FPGA_PROJECT=uart_heartbeat FPGA_PART="$(FPGA_HEARTBEAT_PART)" \
-		FPGA_RTL_DIR="$(FPGA_HEARTBEAT_RTL_DIR)" FPGA_BUILD_ROOT="$(FPGA_HEARTBEAT_BUILD_ROOT)" \
-		FPGA_XDC_DIR="$(FPGA_HEARTBEAT_XDC_DIR)" FPGA_CLOCK_PERIOD_NS=20.0 \
-		FPGA_PARAMETER_DIR= FPGA_WRAPPER_DIR= FPGA_MESSAGE_DIR="$(FPGA_HEARTBEAT_BUILD_ROOT)/messages"
+UART_PORT ?=
+UART_BAUD ?= $(FPGA_BAUD_RATE)
+UART_TIMEOUT ?= 30
+FPGA_STAGE_TIMEOUT ?= 7200
+PARALLELISMS ?= 1 2 4
+FPGA_REPORT_DIR ?=
+FPGA_REFERENCE_VECTORS ?= 10
+FPGA_REFERENCE_SEED ?= 0
+FPGA_RECOVERIES ?= 1
+
+# Python serializes stages and holds an interprocess lock across programming/UART.
+# Prevent independent root goals from racing when invoked with make -j.
+ifneq ($(filter verify-uart fpga-verify fpga-sweep,$(MAKECMDGOALS)),)
+.NOTPARALLEL:
+endif
+.PHONY: verify-uart fpga-verify fpga-sweep
+verify-uart fpga-verify fpga-sweep:
+	$(PYTHON) -m scripts.fpga_verify $(if $(filter verify-uart,$@),uart,$(if $(filter fpga-verify,$@),verify,sweep)) \
+		--models $(if $(filter fpga-sweep,$@),$(MODELS),$(MODEL)) \
+		$(if $(filter fpga-sweep,$@),,--quant-model "$(QUANT_MODEL)") \
+		--parallelisms $(if $(filter fpga-sweep,$@),$(PARALLELISMS),$(PARALLELISM)) \
+		$(if $(strip $(UART_PORT)),--port "$(UART_PORT)") --baud $(UART_BAUD) \
+		--timeout $(UART_TIMEOUT) --stage-timeout $(FPGA_STAGE_TIMEOUT) \
+		--reference-vectors $(FPGA_REFERENCE_VECTORS) --seed $(FPGA_REFERENCE_SEED) \
+		--recoveries $(FPGA_RECOVERIES) --requantize $(REQUANTIZE_FRACTIONAL_BITS) --softmax $(SOFTMAX_FRACTIONAL_BITS) \
+		$(if $(strip $(FPGA_REPORT_DIR)),--report-dir "$(FPGA_REPORT_DIR)")

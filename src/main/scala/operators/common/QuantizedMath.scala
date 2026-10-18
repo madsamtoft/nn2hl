@@ -13,16 +13,6 @@ object QuantizedMath {
     (BigInt(1) << (width - 1)) - 1
   }
 
-  /** Rounds a signed fixed-point value to the nearest integer, with ties to even. */
-  def roundFixedSigned(value: SInt, fractionalBits: Int): SInt = {
-    require(fractionalBits >= 2)
-    val integerPart = (value >> fractionalBits).asSInt
-    val guard = value(fractionalBits - 1)
-    val sticky = value(fractionalBits - 2, 0).orR
-    val roundUp = guard && (sticky || integerPart(0))
-    integerPart +& Mux(roundUp, 1.S, 0.S)
-  }
-
   def clampSigned(value: SInt, width: Int): SInt = {
     val minimum = signedMinimum(width)
     val maximum = signedMaximum(width)

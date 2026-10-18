@@ -39,7 +39,9 @@ class ReferenceSourceSpec extends AnyFlatSpec {
       Files.createDirectories(model)
       Files.createDirectories(vectors.resolve("nodes/view"))
       Files.writeString(model.resolve("model.json"),
-        """{"parameters":{"w":{"file":"weight.hex"}},"nodes":[{"name":"view","type":"Flatten","input":"input","output":"flat"}]}""")
+        """{"inputs":[{"name":"input","shape":[1,1]}],"outputs":[{"name":"output","tensor":"flat","shape":[1,1]}],
+          |"quantization":{"input":{"scale":0.25,"zero_point":0,"type":"int8"},"flat":{"scale":0.25,"zero_point":0,"type":"int8"}},
+          |"parameters":{"w":{"file":"weight.hex"}},"nodes":[{"name":"view","type":"Flatten","input":"input","output":"flat"}]}""".stripMargin)
       Files.writeString(model.resolve("weight.hex"), "01\n")
       Files.writeString(artifacts.resolve("provenance_fixture_int8.onnx"), "identity fixture")
       val files = for (prefix <- Seq("", "nodes/view/"); kind <- Seq("input", "output")) yield {
@@ -53,6 +55,10 @@ class ReferenceSourceSpec extends AnyFlatSpec {
       val manifest = ("schema_version" -> 2) ~ ("tests" -> 1) ~ ("test_indices" -> List(0)) ~
         ("model" -> "provenance_fixture_int8") ~ ("reference_source" -> "integer") ~
         ("node_reference_source" -> "integer") ~ ("onnxruntime_graph_optimization" -> "ORT_DISABLE_ALL") ~
+        ("input_shape" -> List(1, 1)) ~ ("output_shape" -> List(1, 1)) ~
+        ("input_quantization" -> (("scale" -> 0.25) ~ ("zero_point" -> 0) ~ ("type" -> "int8"))) ~
+        ("output_quantization" -> (("scale" -> 0.25) ~ ("zero_point" -> 0) ~ ("type" -> "int8"))) ~
+        ("integer_output_tensor" -> "flat") ~ ("onnx_output" -> "output") ~
         ("precision" -> (("requantize_fractional_bits" -> precision.requantizeFractionalBits) ~
           ("softmax_fractional_bits" -> precision.softmaxFractionalBits))) ~
         ("model_sha256" -> hash(model.resolve("model.json"))) ~
@@ -99,6 +105,19 @@ class ReferenceSourceSpec extends AnyFlatSpec {
       Files.writeString(manifest, Files.readString(manifest).replace(
         s"\"requantize_fractional_bits\":$bits", s"\"requantize_fractional_bits\":${bits + 1}"))
       assert(intercept[IllegalArgumentException] { preflight(artifacts, vectors) }.getMessage.contains("precision"))
+    }
+  }
+
+  it should "reject altered tensor metadata even with legacy compatibility enabled" in {
+    withCorpus { (artifacts, vectors, _) =>
+      val manifest = vectors.resolve("reference.json")
+      Files.writeString(manifest, Files.readString(manifest).replace(
+        "\"input_shape\":[1,1]", "\"input_shape\":[1,2]"))
+      for (legacy <- Seq(false, true)) {
+        assert(intercept[IllegalArgumentException] {
+          preflight(artifacts, vectors, legacy = legacy)
+        }.getMessage.contains("input_shape"))
+      }
     }
   }
 

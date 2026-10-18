@@ -1,7 +1,6 @@
 package top
 
 import chisel3._
-import chisel3.stage.ChiselStage
 import config.{HardwareConfig, NumericalPrecision}
 import HardwareConfig._
 import fpga.TensorUartBridge
@@ -53,16 +52,4 @@ class FPGATop(modelName: String, parallelism: Int, clockFrequencyHz: Int = 10000
     network.io.in <> bridge.io.modelIn
     bridge.io.modelOut <> network.io.out
   }
-}
-
-object FPGATop extends App {
-  require(args.length <= 4, "Usage: runMain top.FPGATop [model] [parallelism] [clockFrequencyHz] [baudRate]")
-  val modelName = args.headOption.orElse(sys.props.get("A_Other/model")).getOrElse("simple_mnist_int8")
-  val parallelism = args.lift(1).orElse(sys.props.get("parallelism")).map(_.toInt).getOrElse(1)
-  val clockFrequencyHz = args.lift(2).orElse(sys.props.get("clockFrequencyHz")).map(_.toInt).getOrElse(100000000)
-  val baudRate = args.lift(3).orElse(sys.props.get("baudRate")).map(_.toInt).getOrElse(115200)
-  val targetDir = s"generated/fpga/$modelName/p$parallelism"
-  println(s"Generating FPGATop: model=$modelName, parallelism=$parallelism, clock=$clockFrequencyHz Hz, baud=$baudRate")
-  val precision = NumericalPrecision.fromSystemProperties
-  (new ChiselStage).emitSystemVerilog(new FPGATop(modelName, parallelism, clockFrequencyHz, baudRate, precision), Array("--target-dir", targetDir))
 }

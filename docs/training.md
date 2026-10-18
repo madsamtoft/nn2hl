@@ -42,7 +42,7 @@ Training support exceeds hardware support. In particular, `small_resnet` needs u
 | `BATCH_SIZE` | `--batch-size` | 64 | Positive training batch size; does not change export batch size |
 | `EPOCHS` | `--epochs` | 5 | Positive epoch count |
 | `LEARNING_RATE` | `--learning-rate` | `1e-3` | Positive finite Adam learning rate |
-| `DEVICE` | `--device` | `auto` | Use CUDA when available, require CUDA, or force CPU (`auto`, `cuda`, `cpu`) |
+| `DEVICE` | `--device` | `cpu` | Force CPU by default; `auto` uses CUDA when available, and `cuda` requires CUDA |
 | No Make argument forwarding | `--max-batches` | Unset | Positive limit per epoch for a smoke run |
 | No Make argument forwarding | `--output-dir` | Repository-root `artifacts/` | Training/export destination |
 | `PYTHON` | Interpreter selection | `.venv/bin/python` on Linux, `.venv/Scripts/python.exe` on Windows, `python3` on macOS | Override if the selected interpreter differs from the prepared environment |

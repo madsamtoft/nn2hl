@@ -21,7 +21,11 @@ class ReferenceProvenanceTest(unittest.TestCase):
         self.directory.mkdir(parents=True)
         self.model_dir = self.artifacts / self.name
         self.model_dir.mkdir(parents=True)
-        self.model = {'parameters': {'w': {'file': 'weight.hex'}},
+        quantization = {'scale': 0.25, 'zero_point': 0, 'type': 'int8'}
+        self.model = {'inputs': [{'name': 'input', 'shape': [1, 2]}],
+                      'outputs': [{'name': 'output', 'tensor': 'flat', 'shape': [1, 2]}],
+                      'quantization': {'input': quantization, 'flat': quantization},
+                      'parameters': {'w': {'file': 'weight.hex'}},
                       'nodes': [{'name': '/view', 'type': 'Flatten', 'input': 'input', 'output': 'flat'}]}
         self.metadata = self.model_dir / 'model.json'
         self.metadata.write_text(json.dumps(self.model))
@@ -37,6 +41,9 @@ class ReferenceProvenanceTest(unittest.TestCase):
         self.manifest_path = self.directory / 'reference.json'
         self.manifest = {'schema_version': 2, 'test_indices': [0, 1], 'tests': 2,
             'model': self.name, 'reference_source': 'integer', 'node_reference_source': 'integer',
+            'input_shape': [1, 2], 'output_shape': [1, 2],
+            'input_quantization': quantization, 'output_quantization': quantization,
+            'integer_output_tensor': 'flat', 'onnx_output': 'output',
             'precision': self.precision, 'onnxruntime_graph_optimization': 'ORT_DISABLE_ALL',
             'model_sha256': p.sha256(self.metadata), 'onnx_sha256': p.sha256(self.onnx),
             'parameter_sha256': {'weight.hex': p.sha256(self.weight)},
@@ -60,6 +67,37 @@ class ReferenceProvenanceTest(unittest.TestCase):
         paths = [call.args[0] for call in digest.call_args_list]
         self.assertEqual(len(paths), len(set(paths)))
         self.assertEqual(result['hashed_files'], 11)
+
+    def test_v2_requires_tensor_metadata_even_with_legacy_opt_in(self):
+        for key in ('input_shape', 'output_shape', 'input_quantization', 'output_quantization',
+                    'integer_output_tensor', 'onnx_output'):
+            original = self.manifest.pop(key)
+            self.save()
+            for legacy in (False, True):
+                with self.subTest(key=key, legacy=legacy):
+                    with self.assertRaisesRegex(p.ProvenanceError, 'incomplete manifest'):
+                        self.validate(allow_legacy=legacy)
+            self.manifest[key] = original
+        self.save()
+
+    def test_v2_tensor_metadata_must_match_hashed_model(self):
+        for key, wrong in (
+                ('input_shape', [2, 1]), ('output_shape', [2, 1]),
+                ('input_shape', [True, 2]), ('output_shape', '1,2'),
+                ('input_quantization', {'scale': 0.5, 'zero_point': 0, 'type': 'int8'}),
+                ('output_quantization', {'scale': 0.25, 'zero_point': 1, 'type': 'int8'}),
+                ('input_quantization', None),
+                ('output_quantization', {'scale': 0.25, 'zero_point': False, 'type': 'int8'}),
+                ('integer_output_tensor', 'other'), ('onnx_output', 'other')):
+            original = self.manifest[key]
+            self.manifest[key] = wrong
+            self.save()
+            for legacy in (False, True):
+                with self.subTest(key=key, wrong=wrong, legacy=legacy):
+                    with self.assertRaisesRegex(p.ProvenanceError, key):
+                        self.validate(allow_legacy=legacy)
+            self.manifest[key] = original
+        self.save()
 
     def test_changed_parameters_identify_expected_observed_and_artifact(self):
         before = p.sha256(self.weight)

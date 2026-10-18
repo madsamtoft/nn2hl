@@ -35,6 +35,7 @@ proc project::create {} {
         if {[llength $constraints] == 0} { error "Board build needs active .xdc files in [cfg::require XDC_DIR] for top [cfg::require TOP]." }
     } else {
         set period [cfg::require CLOCK_PERIOD_NS]
+        if {[cfg::bool CLOCKING]} { set period [expr {1000.0 / [clock_ip::frequency CLOCK_INPUT_MHZ]}] }
         if {![string is double -strict $period] || $period <= 0} { error "CLOCK_PERIOD_NS must be positive" }
         set port [cfg::require CLOCK_PORT]
         file mkdir $build_dir
@@ -71,5 +72,6 @@ proc project::create {} {
     set_property include_dirs [lsort -unique $include_dirs] [get_filesets sources_1]
     add_files -fileset constrs_1 -norecurse $constraints
     set_property top [cfg::require TOP] [get_filesets sources_1]
+    if {[cfg::bool CLOCKING]} { clock_ip::prepare }
     update_compile_order -fileset sources_1
 }

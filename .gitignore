@@ -95,6 +95,7 @@ generated/
 /tight_setup_hold_pins.txt
 *.jou
 vivado/messages
+vivado/local.mk
 /docs/linear-fc1-optimization-2026-10-15.md
 /docs/linear-mac-investigation-2026-10-15.md
 /docs/pooling-address-optimization-2026-10-15.md

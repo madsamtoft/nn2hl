@@ -159,6 +159,21 @@ make test MODEL=all PARALLELISM=1
 
 This target does not select every Scala suite. For controller, memory, and standalone generator tests, use the targeted commands in [docs/testing.md](docs/testing.md). Choose validation based on the affected behavior.
 
+## Physical Mini verification
+
+```bash
+make verify-uart MODEL=mnist
+make fpga-verify MODEL=mnist PARALLELISM=4
+make fpga-sweep MODELS="simple_mnist mnist mlp gan" PARALLELISMS="1 2 4"
+```
+
+The EmbedFire Shengteng Mini is the default and sole physical board target.
+Full workflows build once, check identity/timing, program SRAM and compare every
+trusted reference vector exactly over UART. Sweeps continue after failures and
+write Markdown, JSON and CSV reports under `build/fpga-verification/`.
+See [FPGA workflow](docs/fpga.md) for port selection, recovery, reports and a small
+smoke test before requesting an unattended programming campaign.
+
 ## Quantization
 
 The hardware flow is designed around integer inference.

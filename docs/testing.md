@@ -9,6 +9,8 @@ Run commands from the repository root. Standalone Scala tests usually do not nee
 | Change/check | Command | Side effects/prerequisites |
 | --- | --- | --- |
 | One standalone suite | `sbt "testOnly controller.ConvChannelAddressSpec"` | Substitute the fully qualified suite from its package/class declaration |
+| Production UART cores and bridge | `sbt -Dsimulator=verilator "testOnly fpga.UartSpec fpga.TensorUartBridgeSpec"` | Exact real-baud framing/stop timing, RX synchronization/reset/errors, bridge stalls/faults/partial beats and repeated 784/10 requests at P=1/2/4; no saved model artifacts |
+| Mini PLL/reset | `make fpga-clock-sim MODEL=mnist` | Retained vendor PLL/UNISIM board simulation: output periods, lock/reset and UART idle; no programming. See [clocking](fpga-clocking.md) |
 | Planner or memory connection | `sbt "testOnly generator.ExecutionPlanSpec generator.DirectMemoryReadSpec"` | Standalone generator regression tests |
 | Chained execution and fallback | `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly model.SequentialExecutionSpec model.MemoryHandlerOperatorsSpec generator.SharedConvSpec generator.StoredConvSpec"` | Standalone stream stalls, quantization, ownership, reset/restart, spaced convolution writes and the original stored path |
 | Tensor memory | `sbt "testOnly memory.TensorMemoryTest"` | Standalone memory regression tests |
@@ -33,7 +35,7 @@ loading and output draining are bounded without adding handshake clocks.
 See [complete-model robustness](functional-robustness.md) for seeds, observed
 coverage, diagnostics, saved-artifact commands and validation results.
 
-Automatic chaining is enabled by default. For a comparison with one stored stage per operator, use `sbt -Dnn2hl.chainOperators=false -Dmodel=mnist_int8 -Dtests=1 -Dsimulator=verilator "testOnly top.ModelTopTest"`. The property is forwarded to forked tests and generators; `sbt -Dnn2hl.chainOperators=false "runMain top.FPGATop mnist_int8 1"` emits the fallback FPGA implementation. Keep baseline/candidate RTL and reports in separate directories when comparing. The cycle comparison and routed evidence for this change are recorded in [operator chaining](operator-chaining.md).
+Automatic chaining is enabled by default. For a comparison with one stored stage per operator, use `sbt -Dnn2hl.chainOperators=false -Dmodel=mnist_int8 -Dtests=1 -Dsimulator=verilator "testOnly top.ModelTopTest"`. The property is forwarded to forked tests and generators; `sbt -Dnn2hl.chainOperators=false "runMain top.ShengtengMiniTop mnist_int8 1"` emits the fallback FPGA implementation. Keep baseline/candidate RTL and reports in separate directories when comparing. The cycle comparison and routed evidence for this change are recorded in [operator chaining](operator-chaining.md).
 
 ## Configuration and prerequisites
 
@@ -62,7 +64,18 @@ model/node comparisons when changing this behavior. Results and the matching
 
 Use `make -n <target> ...` to inspect commands without executing recipes. Report the checks run and any failures or prerequisites that prevented validation.
 
-For Makefile changes, run `python3 -B -m unittest discover -s tests -p test_makefile.py -v`. These tests use temporary Makefile trees and command stubs to check recursive overrides, standalone defaults, working directories, ordered preparation, failure propagation, and verification-only selection without training or installing dependencies.
+Run the complete supported Python suite with `python3 -B -m ci.run_python`.
+It discovers every `test_*.py` module under `tests/` and `verification/`, rejects
+empty modules, and fails on skips or expected failures. The reproducible CI
+environment uses `ci/requirements.txt` plus `ci/training-requirements.txt`;
+the [setup action](../.github/actions/setup-python/action.yml) specifies the CPU
+PyTorch installation. The developer training requirements are unpinned and do
+not include all test dependencies (for example, PyYAML). Check the selected
+interpreter with `python3 --version` and `python3 -m pip check`. Training tests
+use tiny synthetic datasets and temporary exports without downloading MNIST;
+extraction/reference tests use temporary artifacts rather than saved model data.
+
+For Makefile changes, run `python3 -B -m unittest discover -s tests -p test_makefile.py -v`. These tests use temporary Makefile trees and command stubs to check recursive overrides, standalone defaults, working directories, ordered preparation, failure propagation, and verification-only selection without training or installing dependencies. Training settings are isolated from the caller's environment; explicit environment/command-line precedence, including `DEVICE`, remains tested. See the [Python failure investigation](python-test-investigation.md) for the architecture-audit failures and their repair.
 
 Prepare references before testing existing models:
 
@@ -75,6 +88,46 @@ make test-nodes MODEL=simple_mnist PARALLELISM=1
 `make all` has independent `train-onnx` and `test` prerequisites and can train more than once; under `make -j` they can overlap. Use `train-onnx` followed by reference generation and testing, or the ordered `test-single` recipe. `verify` aliases `test-single`; `verify-model` and `verify-nodes` also retrain via `reference`. `coverage` invokes the `coverageTest` sbt alias, which cleans and runs all Scala suites, not only operators. CI uses the separate Python, Scala and generated-model jobs described in [CI regression coverage](ci.md); it does not invoke training Make targets.
 
 Explicit `simulator=verilator` now adds the backend annotation even when a suite supplies only tracing annotations or no annotations. Both direct Conv suites also use the shared selector. The default remains Treadle for local callers; BlackBox-dependent tests require Verilator. ModelLoaderTest fails on missing artifacts rather than launching training, and ModelReferenceTest requires the requested number of vectors for every node. CI additionally checks compiled suite discovery and nonempty successful JUnit reports, so unmatched suite names cannot produce a green job.
+
+## Complete Scala suite and host concurrency
+
+The complete supported suite can run in one forked test JVM. Prepare the
+synthetic CI fixtures/references, then run every discovered suite against the
+strict two-vector chain corpus:
+
+```bash
+python3 -B -m ci.generate_models
+python3 -B -m ci.check_references
+sbt -Dsimulator=verilator -Dmodel=ci_chain_int8 -Dtests=2 -Dparallelism=1 -DreferenceSource=integer -Dnn2hl.verify=true -DrequantizeFractionalBits=32 -DsoftmaxFractionalBits=24 ciDiscover test
+```
+
+This selects all 44 suites with the current fixtures. `ciDiscover` writes `target/ci-suites.txt`;
+the reviewed classification is `ci/scala-suites.json`. CI's `ci.run_scala`
+entry points additionally validate exact suite/report coverage and provenance.
+They use the same test policy as direct sbt and Make; no suite batching or
+per-suite JVM grouping is configured. Existing trained-model verification
+remains a separate workflow using its own artifacts and strict references.
+
+`build.sbt` sets `Test / parallelExecution := false` and retains `fork := true`
+with the existing 4 GiB test heap. Explicit root test/verify/coverage Make goals
+also serialize their recipes under `make -j`, preventing simultaneous sbt
+processes from sharing simulator/build outputs. `PARALLELISM` selects hardware
+lanes and does not set host concurrency. Native compilation still uses
+ChiselTest's processor-count job bound. Run independent test commands one at
+a time in a shared checkout; this is not an interprocess lock. The documented
+`make all` preparation caveat still applies.
+
+For Verilator, `testutil.SimulationBackend` uses the public context `threads(1)`
+API through a test-only C++ include before constructing each model, as well as
+explicit `--threads 1`. These models already use single-threaded native
+execution. Verilator 5.044 otherwise creates a host-sized context pool; with
+ChiselTest 0.6.2's library lifecycle on macOS those unused workers accumulate
+across simulations until native thread creation aborts. The context setting
+prevents their allocation without changing RTL, simulation cycles, assertions,
+tracing or the selected backend. The default Treadle selection remains available.
+`SimulationBackendSpec` observes the actual native context count and checks
+registered simulation behavior. See the [investigation](scala-test-investigation.md)
+for reproduction, resource measurements and repeated complete-run results.
 
 ## Verilator split-build compatibility
 
@@ -120,3 +173,14 @@ above and saved node/model comparisons at P=1/2/4. The reproducible synthetic
 benchmark is `python3 -m verification.benchmarks.parallel_conv`; existing MNIST
 artifacts and reference vectors must be reused without training or regeneration.
 See [parallel Conv](parallel-conv.md) for measurement boundaries and routed evidence.
+
+## Physical FPGA infrastructure
+
+`python3 -B -m unittest discover -s tests -p 'test_fpga*.py' -v` runs mocked
+serial transactions, strict discovery, failure/recovery/order/report tests and
+build-identity gates without accessing hardware. Make integration is covered by
+`test_makefile.py`. The full Python runner includes these tests. No production
+UART core, framing/ready-valid or tensor-bridge regressions were removed; only
+standalone heartbeat/echo harnesses were retired. The Mini vendor PLL/reset
+bench remains `make fpga-clock-sim`. Physical smoke commands and the explicit
+sweep operation are documented in [FPGA workflow](fpga.md).

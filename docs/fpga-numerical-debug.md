@@ -1,5 +1,19 @@
 # Physical UART numerical investigation
 
+> Historical record: diagnostic targets, harnesses and Pro profiles described here
+> have been retired. Commands are preserved as evidence, not current instructions.
+> Use [the Mini workflow](fpga.md) and [verification history](fpga-verification-history.md).
+
+This is a historical investigation, including measurements made with incorrect
+board pins, reset polarity and clock assumptions. Its early Mini pin references
+and direct-clock commands are not current Pro instructions. No capture here
+establishes successful UART operation with the corrected Pro/PLL model image.
+Use [FPGA clocking](fpga-clocking.md) and [the CDC/UART audit](cdc-uart-audit.md)
+for the maintained configuration and current verification limits. The older
+`fpga_uart_capture.py` command shown below is preserved as historical evidence;
+its maintained replacement is `scripts/fpga_uart.py --diagnostic NEW_DIR` with
+`--guard-seconds` and `--diagnostic-prefix` (raw TX/RX and timestamped events).
+
 Investigation date: 2026-10-17. Model: `simple_mnist_int8`, P=1, precision
 32/24. Commands below run from the repository root. Evidence is retained under
 `build/fpga-numerical-debug/`; that ignored directory must be archived separately

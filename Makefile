@@ -3,6 +3,12 @@ include vivado/targets.mk
 
 .DEFAULT_GOAL := all
 
+# Explicit test workflows share sbt/simulator outputs. Bound host processes even
+# under make -j; PARALLELISM still selects model hardware lanes independently.
+ifneq ($(filter test test-all test-single test-model test-nodes test-operators verify verify-model verify-nodes coverage,$(MAKECMDGOALS)),)
+.NOTPARALLEL:
+endif
+
 # ============================================================================
 # Main Workflows
 # ============================================================================
@@ -16,8 +22,12 @@ train-onnx:
 	$(MAKE) extract
 
 reference:
+ifeq ($(REFERENCE_PREPARE_ONLY),1)
+	$(MAKE) reference-only
+else
 	$(MAKE) train-onnx
 	$(MAKE) reference-only
+endif
 
 # ============================================================================
 # Training & Model Preparation
@@ -44,7 +54,8 @@ reference-only:
 		--softmax-fractional-bits $(SOFTMAX_FRACTIONAL_BITS)
 
 compile-model:
-	$(SBT) "runMain top.FPGATop $(QUANT_MODEL) $(PARALLELISM)"
+	$(SBT) "runMain top.ShengtengMiniTop $(QUANT_MODEL) $(PARALLELISM) $(CLOCK_OUTPUT_MHZ) $(FPGA_BAUD_RATE) $(FPGA_RTL_DIR)"
+	$(PYTHON) -m scripts.fpga_identity --model "$(QUANT_MODEL)" --parallelism $(PARALLELISM) --rtl-dir "$(FPGA_RTL_DIR)" --baud $(FPGA_BAUD_RATE) --requantize $(REQUANTIZE_FRACTIONAL_BITS) --softmax $(SOFTMAX_FRACTIONAL_BITS)
 
 # ============================================================================
 # Individual Tests
@@ -154,6 +165,12 @@ help:
 	@echo "  coverage                   Run the sbt coverageTest alias"
 	@echo "  fpga-project / fpga-synth / fpga-build / fpga-program"
 	@echo "  fpga-program-only / fpga-reports / fpga-clean"
+	@echo "  fpga-clock-sim             Mini vendor PLL/reset simulation"
+	@echo "  verify-uart                Verify the programmed Mini against all trusted vectors"
+	@echo "  fpga-verify                Build, check, program SRAM and verify MODEL/PARALLELISM"
+	@echo "  fpga-sweep                 Sequential MODELS x PARALLELISMS, continue after failures"
+	@echo "  UART_PORT=<port> UART_BAUD=115200 FPGA_REPORT_DIR=build/<new-run>"
+	@echo "  FPGA_RECOVERIES=1          Bounded SRAM reloads after UART faults (full workflows)"
 	@echo "  ensure-dependencies        Install shared Python requirements explicitly"
 	@echo "  clean / clean-all          Remove generated outputs / also datasets"
 	@echo "  Configuration: config.mk; REFERENCE_SOURCE=integer|onnx, REFERENCE_SEED=<n>"

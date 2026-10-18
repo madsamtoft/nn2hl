@@ -1,57 +1,195 @@
 # FPGA workflow
 
-Run all commands from the repository root. The directory is lowercase `vivado/`. The root Makefile includes `vivado/targets.mk`; `make -f vivado/Makefile ...` operates on existing RTL and does not generate it. Existing extracted model artifacts are required for generation; prepare them with [training](training.md) and check functional correctness with [verification](verification.md).
+The EmbedFire Shengteng Mini is the sole physical target: Artix-7
+`xc7a200tfbv484-2`, 50 MHz on W19, PLL-generated 100 MHz, active-low reset on
+Y19, UART RX W17 and TX V17, 115200 baud by default. Run Make from the repository
+root with the Python environment containing `pyserial` and the project's reference
+generation dependencies. No dependency installation occurs implicitly.
 
-| Root target | Action | Direct Vivado target |
+```bash
+# Verify the currently programmed FPGA; never programs or resets it.
+make verify-uart MODEL=mnist
+
+# Prepare references if absent, build once, check, program SRAM, verify.
+make fpga-verify MODEL=mnist PARALLELISM=4
+
+# Explicitly requested unattended SRAM programming campaign.
+make fpga-sweep MODELS="simple_mnist mnist mlp gan" PARALLELISMS="1 2 4"
+```
+
+`MODEL=gan` resolves to `gan_generator_int8`; other base names resolve to
+`<MODEL>_int8`. Explicit quantized names also work. Single-configuration commands
+honor `QUANT_MODEL` overrides. Sweeps resolve each model independently and require
+explicit model lists or use `config.mk`'s configured `MODELS`; these defaults do
+not imply every model has artifacts or will fit or meet timing. Supported campaign
+parallelisms are 1, 2, 4; other values are reported as unsupported.
+
+The three commands share `scripts/fpga_verify.py`. It uses the strict existing
+reference validator and `scripts/fpga_uart.py` transaction implementation. Tensor
+sizes come from model metadata, and all manifest `test_indices` are verified in
+manifest order. The current schema requires consecutive indices; gaps, aliases,
+stale files, incomplete node cohorts and hash mismatches fail validation. There
+is no legacy opt-in, tolerance, automatic training, or rewriting of existing
+references. Invalid cohorts are recorded as failures and never transmitted.
+
+For an entirely missing or empty integer-reference directory, full verification
+calls `reference REFERENCE_PREPARE_ONLY=1`, which selects `reference-only` without
+training/extraction. Existing model JSON, ONNX and parameter artifacts are required.
+Generation defaults to seed 0 and ten vectors (`FPGA_REFERENCE_SEED` and
+`FPGA_REFERENCE_VECTORS`). These settings affect new datasets only. Standalone
+`verify-uart` requires existing trusted references. The ordinary `reference`
+target retains its train/extract behavior unless preparation-only is explicit.
+
+## Serial transactions and recovery
+
+Autodetection selects exactly one CH340 USB adapter with VID:PID `1A86:7523`.
+Zero or multiple matches fail clearly; Digilent serial interfaces are excluded.
+Override selection and bounded response timeout when necessary:
+
+```bash
+make verify-uart MODEL=mnist UART_PORT=/dev/cu.usbserial-140 UART_TIMEOUT=30
+make fpga-verify MODEL=mnist UART_BAUD=115200 FPGA_STAGE_TIMEOUT=7200
+```
+
+`UART_BAUD` defaults to `FPGA_BAUD_RATE=115200`; full workflows use that same baud
+for elaboration and the host. An already programmed image must use the selected
+baud and model. The unframed protocol cannot identify the running model, board
+parallelism or bitstream. Standalone reports therefore record the model/P as
+requested and programming identity as `EXTERNAL_UNKNOWN`, with no asserted
+bitstream hash. They establish sampled UART numerical agreement only.
+
+Every transaction sends exactly one model input tensor, checks for stale and
+premature bytes, receives exactly the output element count and checks for trailing
+bytes. Every output is compared as signed INT8 with exact equality. Numerical
+mismatches record every differing element and allow the next transaction on the
+same open port. Timeouts, partial responses and protocol/serial faults preserve
+raw TX/RX plus host timestamps and invalidate synchronization.
+
+Standalone verification then skips remaining vectors without resetting or
+programming. Full verification may close the UART and reload the same validated
+SRAM image before the next vector. `FPGA_RECOVERIES=1` limits reload attempts per
+configuration; `0` disables recovery. The failed vector remains failed, even if
+recovery succeeds. Unavailable/failed recovery skips the remaining vectors and
+allows the next configuration. No failed build/programming stage can reach UART.
+
+## Build identity, ordering and programming
+
+The default elaboration is always `ShengtengMiniTop → FPGATop → ModelTop`.
+`FPGATop` remains an internal module. Legacy/Pro profiles, generic physical tops,
+other parts and clock architectures are rejected. No top, PLL, XDC or UART
+selection is needed for a normal command. `vivado/config.mk` loads optional
+`vivado/local.mk`; remove obsolete profile settings there.
+
+`fpga-build` includes `compile-model` exactly once. `compile-model` writes an
+RTL identity containing model/parameter hashes, parallelism, precision, baud and
+RTL hashes. Tcl selects Mini constraints, generates the existing PLL, verifies
+clock domains and applies **production** `vivado/clocking/async_io.tcl` after
+synthesis. That script retains UART synchronizer properties, first-stage RX
+exceptions, reset assertion exceptions, jitter and TX asynchronous treatment.
+PLL lock and synchronized reset release are unchanged.
+
+Each full configuration builds in its own report directory with fresh RTL,
+bitstream and a unique verification token. A success receipt records the actual
+synthesized top, part, model, P, clocks, constraints and token. Before programming,
+the runner checks the receipt and RTL/model identities, routed setup/hold/pulse
+width acceptance, internal constraint coverage and fully routed status. Standard
+bitstream DRCs remain enabled. It saves routed-report hashes and bitstream SHA256,
+then calls `fpga-program FPGA_REUSE_BUILD=1` to select `fpga-program-only` without
+a redundant build. The SHA256 is checked again before each recovery load.
+
+The workflow uses SRAM programming only: Digilent JTAG through openFPGALoader
+(`-c digilent`) on macOS, Vivado `program_hw_devices` on Linux/Windows. No flash
+commands are issued. Programming success is a tool result, not bitstream readback.
+The runner forces the safe loader cable arguments in full campaigns.
+
+Commands execute sequentially even under `make -j`. A directory lock at
+`build/fpga-verification.lock` excludes concurrent verification processes. Do not
+run independent lower-level builds/programming against an active campaign.
+After a hard kill, confirm the old process is stopped before manually removing a
+stale lock. SIGINT/SIGTERM checkpoint partial results and stop the active process
+group; power loss/SIGKILL leave the latest checkpoint.
+
+## Reports
+
+Each invocation creates a unique `build/fpga-verification/<UTC timestamp>-<id>/`.
+`FPGA_REPORT_DIR=build/my-new-run` selects a new directory inside the repository
+(the Docker build mounts this repository). Existing destinations are refused.
+Configurations live under `<model>/p<P>/`, with stage logs, generated RTL, Vivado
+reports/bitstream, programming records, `result.json`, and per-vector raw traces.
+Vivado output is captured in logs; compact progress appears on the terminal.
+
+- `summary.md`: human-readable configuration table and links to details.
+- `summary.json`: canonical atomic checkpoint, identities, stages and vector results.
+- `results.csv`: one configuration per row for evaluation.
+- `vectors.csv`: one vector per row, expected/received signed outputs and mismatch details.
+
+PASS requires every required stage and every discovered vector to pass, with at
+least one vector. Unsupported configurations, skipped vectors and failures make
+the final exit status nonzero. Configuration failures never stop a sweep. Reports
+separate build/timing/programming failures from numerical and protocol failures.
+
+Timing fields describe host observations. `host_tx_drain_seconds` includes the
+incomplete-input guard and host flush, `host_end_to_end_seconds` includes serial
+opening/guards, and `nominal_uart_transfer_seconds` is observed byte count × 10 /
+baud. None is pure inference latency. Actual model execution cycles are `null`;
+the production protocol does not expose them.
+
+## Lower-level commands and tools
+
+| Root target | Action | Direct `make -f vivado/Makefile` target |
 | --- | --- | --- |
-| `fpga-project` | Generate RTL, create an out-of-context project | `project` |
-| `fpga-synth` | Generate RTL, synthesize out of context, write reports/checkpoint | `synth` (direct default) |
-| `fpga-build` | Generate RTL, synthesize normally, optimize/place/route, write bitstream | `build` |
-| `fpga-program` | Complete `fpga-build`, then program | `program` |
-| `fpga-program-only` | Program an existing bitstream | `program` |
-| `fpga-reports` | List report/log paths | `reports` |
-| `fpga-clean` | Delete all Vivado build outputs | `clean` |
+| `compile-model` | Generate Mini RTL and identity from existing artifacts | — |
+| `fpga-project` | Generate RTL, create OOC project | `project` |
+| `fpga-synth` | Generate RTL, OOC synthesis and reports | `synth` |
+| `fpga-build` | Generate RTL, normal synthesis/place/route/bitstream | `build` |
+| `fpga-program` | Build, then program SRAM | `program` |
+| `fpga-program-only` | Program existing bitstream without rebuilding | `program` |
+| `fpga-clock-sim` | Vendor Mini PLL/reset simulation | `clock-sim` |
+| `fpga-reports` / `fpga-clean` | List reports / delete Vivado outputs | `reports` / `clean` |
 
-Root commands and direct Vivado Make both default to the supported `PARALLELISM=1`. Out-of-context flows default to `FPGA_CLOCK_PORT=FPGA_CLK`, matching the generated `FPGATop` port:
+Direct Vivado Make reuses existing RTL. Lower-level paths default to
+`generated/fpga/<quantized-model>/p<P>/` and
+`vivado/build/<quantized-model>/p<P>/xc7a200tfbv484-2/ShengtengMiniTop/`.
+The bitstream is `board/nn_<quantized-model>.bit`. The XDC directory is
+`vivado/constraints/`. `FPGA_THREADS=6`, `FPGA_PHYS_OPT=1`, and
+`FPGA_FAIL_TIMING=1` retain normal implementation defaults. OOC estimates are
+separate from routed acceptance. Root `make clean` still deletes the ordinary
+Vivado outputs; verification report directories are preserved.
+
+Linux/WSL uses native `FPGA_VIVADO_LINUX=vivado`. Windows uses GNU Make/Bash with
+`FPGA_VIVADO_WINDOWS=C:/Xilinx/2026.1/Vivado/bin/vivado.bat`. macOS uses
+`vivado/docker/vivado-docker`, the existing 2026.1 runtime/install/user volumes and
+`FPGA_LICENSE_FILE`. See [requirements](../notes/REQUIREMENTS.md). Hardware-manager
+selectors are `FPGA_HW_SERVER`, `FPGA_HW_TARGET`, `FPGA_HW_DEVICE`; select exactly
+one device. The normal macOS programmer is `FPGA_OPENFPGALOADER`.
+
+## Smoke test and limits
+
+First run the mocked infrastructure tests without accessing hardware:
 
 ```bash
-make fpga-synth MODEL=simple_mnist
-make fpga-build MODEL=simple_mnist
-make fpga-reports MODEL=simple_mnist
+python3 -B -m unittest discover -s tests -p 'test_fpga*.py' -v
+python3 -B -m unittest discover -s tests -p test_makefile.py -v
 ```
 
-To synthesize existing generated RTL without regeneration:
+For the already programmed, known `mnist_int8` P=4 Mini, the small physical smoke
+check is `make verify-uart MODEL=mnist PARALLELISM=4`. Inspect `summary.md`, confirm
+zero protocol errors and exact output. This leaves FPGA configuration untouched.
+The subsequent single-configuration build/program smoke command is
+`make fpga-verify MODEL=mnist PARALLELISM=4 FPGA_RECOVERIES=0`. Inspect the build
+identity, routed timing, programming record and every vector before requesting a
+multi-model sweep. The implementation validation does not start such a campaign.
 
-```bash
-make -f vivado/Makefile synth QUANT_MODEL=simple_mnist_int8
-```
+No automatic available-model discovery is provided. Only integer reference
+cohorts are used. Current graphs must satisfy the existing single-chain executor;
+unsupported operators/graphs encountered by elaboration are build failures with
+logs. Capacity/timing and model numerical behavior require actual builds and
+physical tests. Vivado acceptance checks use the saved 2026.1 report format and
+fail closed on missing/changed report text. CDC/methodology reports are retained
+for review: the existing asynchronous UART pin can report CDC-1 despite its
+explicit first-stage exception; the automated gate is not a general CDC signoff
+or an electrical metastability measurement.
 
-## Configuration and outputs
-
-`vivado/config.mk` defines FPGA defaults and optionally includes ignored `vivado/local.mk` for machine/board settings. Command-line overrides take precedence. `FPGA_PART` defaults to `xc7a200tfbv484-1`; root `PART` is not consumed by this flow. `FPGA_TOP=FPGATop` and `FPGA_PROJECT=nn_<QUANT_MODEL>`. Paths:
-
-- Generated RTL: `generated/fpga/<QUANT_MODEL>/p<PARALLELISM>/`.
-- Parameter files: `artifacts/<QUANT_MODEL>/`.
-- Optional additional HDL: `vivado/rtl/` (`FPGA_WRAPPER_DIR`).
-- Board constraints: `vivado/constraints/` (`FPGA_XDC_DIR`), loaded recursively for board builds.
-- Outputs: `vivado/build/<QUANT_MODEL>/p<PARALLELISM>/<FPGA_PART>/<FPGA_TOP>/`, under `ooc/` or `board/`. Each contains a project, logs, checkpoints, and `reports/`; synthesis writes utilization, timing, and timing-check reports. After every flow attempt, Make reads that flow's completed Vivado batch log and writes its `WARNING`, `CRITICAL WARNING`, and `ERROR` diagnostics to `vivado/messages/warnings`, `vivado/messages/critical_warnings`, and `vivado/messages/errors`. These files are overwritten on every run, including a failed flow; each retains the diagnostic identifier and any indented continuation text. The bitstream is `board/<FPGA_PROJECT>.bit`.
-
-Out-of-context synthesis creates a clock constraint from `FPGA_CLOCK_PORT` and `FPGA_CLOCK_PERIOD_NS=10.0`; `FPGA_CORE_XDC` can supply additional constraints. It does not use board pin constraints. Board builds use XDC files from `FPGA_XDC_DIR`. The supplied `artix7_200t_mini.xdc` actively constrains the four FPGATop pins and a 100 MHz clock; the remaining pin map is a commented template. Check its mappings and I/O bank voltages against your board, or select your own constraint directory. The header's claim that all commands are commented is stale.
-
-Clock constraints must match the generated UART timing (100 MHz by default). The generator accepts optional clock-frequency and baud-rate positional arguments; `compile-model` passes only model and parallelism. For another frequency, invoke `sbt "runMain top.FPGATop simple_mnist_int8 1 50000000 115200"` and use matching constraints, then run the direct Vivado Makefile to reuse that RTL. Root FPGA targets regenerate RTL with the default frequency. See [architecture](architecture.md) for the UART interface.
-
-`FPGA_THREADS=6`, `FPGA_PHYS_OPT=1`, and `FPGA_FAIL_TIMING=1` control implementation. Board builds reject negative setup/hold slack by default and keep standard bitstream DRCs enabled. Out-of-context synthesis writes timing reports but does not apply that route-time failure check. Root `make clean` delegates to the Vivado `clean` target, which removes all Vivado build outputs and the latest-run message files; `fpga-clean` runs that same cleanup on its own.
-
-## Platform tools
-
-- Linux/WSL: native `FPGA_VIVADO_LINUX=vivado`. Initialize the installation environment or set the executable path. A Windows installation is not selected automatically in WSL.
-- Native Windows: GNU Make in Git Bash/MSYS2, with Bash and standard shell tools. `FPGA_VIVADO_WINDOWS` defaults to `C:/Xilinx/2026.1/Vivado/bin/vivado.bat`; the recipe disables MSYS path conversion.
-- macOS: the wrapper runs Docker with `--platform linux/amd64`, mounts the repository, and sources Vivado settings inside the container. It expects the existing image `vivado-runtime:2026.1-rosetta`, install volume `vivado-2026.1`, user volume `vivado-2026.1-user`, and license at `~/.licenses/xilinx/Xilinx.lic`. Override the corresponding `FPGA_DOCKER_*` variables and `FPGA_LICENSE_FILE` as needed. `vivado/docker/Dockerfile.runtime` describes the runtime image; it does not install Vivado into the volume. No VM provisioning or remote execution target is supplied.
-
-Linux/Windows programming uses Vivado hardware manager with `FPGA_HW_SERVER=localhost:3121`, `FPGA_HW_TARGET=*`, and `FPGA_HW_DEVICE=*`; narrow selectors if multiple devices are connected. macOS programming instead uses host `FPGA_OPENFPGALOADER=openFPGALoader`, optional `FPGA_BOARD`, and `FPGA_OPENFPGALOADER_ARGS`; Docker is used only for the build. Direct `program` has no rebuild dependency. Select a board/tool configuration before programming.
-
-Installation details are in [requirements](../notes/REQUIREMENTS.md).
-
-For a separate TX-only heartbeat image and receive-only host capture, see
-[UART heartbeat diagnostic](fpga-uart-heartbeat.md). `make fpga-uart-heartbeat`
-builds that isolated diagnostic without programming or generating model RTL.
+Historical bring-up documents and original physical evidence remain available;
+see [verification history](fpga-verification-history.md). Heartbeat/echo targets,
+source implementations and their dedicated harnesses have been retired.

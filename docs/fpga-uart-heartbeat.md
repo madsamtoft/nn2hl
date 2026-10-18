@@ -1,5 +1,15 @@
 # Standalone UART heartbeat diagnostic
 
+> Historical record: diagnostic targets, harnesses and Pro profiles described here
+> have been retired. Commands are preserved as evidence, not current instructions.
+> Use [the Mini workflow](fpga.md) and [verification history](fpga-verification-history.md).
+
+Board identity update (2026-10-18): the operator now identifies the connected
+carrier as **Shengteng Mini**. This page describes the retained **Pro** image;
+use the separate [Mini diagnostic](fpga-uart-heartbeat-mini.md) for the Mini pin
+mapping and startup without external RESET. Earlier Pro captures are historical
+evidence and do not verify the Mini UART route.
+
 `top.UartHeartbeatTop` is a temporary, isolated TX diagnostic. It reuses
 `fpga.UartTx`, the production top's active-high asynchronous-assert/two-flop
 reset release internally, with an active-low board-reset conversion, and the
@@ -42,19 +52,20 @@ outside the old recursively loaded constraint directory, preventing both maps
 from being applied together.
 
 Both UART implementations accept a clock-frequency parameter. The heartbeat
-now supplies 50 MHz to UartTx; `fpga.Uart50MHzSpec` verifies UartRx at the same
+now supplies 50 MHz to UartTx; `fpga.UartSpec` verifies UartRx at the same
 frequency/divisor. No UART core arithmetic or FSM changes are required.
 The legacy model FPGATop remains 100 MHz/active-high by default. Do not combine
-its old RTL with this Pro XDC: future model-board integration must also select
-50 MHz and convert active-low board RESET. This diagnostic target does not
-regenerate that model RTL.
+its old RTL with this Pro XDC. The maintained model-board integration is
+`FPGA_PROFILE=shengteng_pro`: its PLL accepts 50 MHz, supplies 100 MHz to the
+model/UART and converts active-low RESET. See [FPGA clocking](fpga-clocking.md).
+This native-clock diagnostic target does not regenerate that model RTL.
 
 ## Simulation and build
 
 Run from the repository root:
 
 ```bash
-sbt -Dsimulator=verilator 'testOnly top.UartHeartbeatSpec fpga.Uart50MHzSpec'
+sbt -Dsimulator=verilator 'testOnly top.UartHeartbeatSpec fpga.UartSpec'
 python3 -B -m unittest discover -s tests -p test_fpga_uart_listen.py -v
 python3 -B -m unittest discover -s tests -p test_uart_heartbeat_makefile.py -v
 

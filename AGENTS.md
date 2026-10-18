@@ -19,7 +19,7 @@ Generate reusable Chisel hardware from quantized PyTorch/ONNX models using suppo
 - Read only relevant context: architecture for module boundaries, testing for test selection/infrastructure, README for environment setup.
 - Search source directories first. Inspect generated artifacts only when diagnosing generation or verification; fix their source rather than editing outputs.
 - Run the narrowest relevant tests. Broaden validation when shared behavior changes; avoid retraining models for standalone tests.
-- Current model execution requires `PARALLELISM=1`, batch size 1, and a single tensor chain. See architecture before extending these constraints.
+- Current model execution requires batch size 1 and a single tensor chain. `PARALLELISM=1` remains the default; P=2/P=4 use banked scalar execution with a scalar Softmax fallback. See architecture for configuration limits before extending support.
 
 ## Common commands
 

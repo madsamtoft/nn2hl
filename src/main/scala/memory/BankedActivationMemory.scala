@@ -5,7 +5,7 @@ import chisel3.util._
 import config.Verification
 import interfaces.StreamChecks
 
-/** Standalone ping-pong fabric. ModelExecutor deliberately retains MemoryHandler.
+/** Shared ping-pong fabric for P>1 execution; P=1 retains MemoryHandler.
   * Each accepted read reserves a result slot through response consumption.
   * Banks choose the oldest requesting slot independently; only delivery is FIFO.
   */
