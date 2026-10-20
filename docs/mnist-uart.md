@@ -58,6 +58,11 @@ matches the label. ONNX/integer differences and PyTorch/export differences are
 recorded independently, without tolerance. UART `--expected` remains exact.
 The script's manual reports are not schema-v2 trusted reference cohorts.
 
+The UART host receives the ten model output bytes followed by eight unsigned
+little-endian execution-cycle bytes. It prints the cycles separately, including
+on numerical mismatch; expected HEX files still contain only the ten outputs.
+See [execution-cycle boundaries and response format](fpga.md#uart-response-and-execution-cycles).
+
 ## Numerical contract and source trace
 
 [training/datasets.py](../training/datasets.py) loads the **training** split with

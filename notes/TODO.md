@@ -23,7 +23,6 @@
 - [ ] Investigate unexpected FF usage in P=2 Linear.
 - [ ] Review address selection logic and potential optimizations.
 - [ ] Remove obsolete flags and unused hardware.
-- [ ] Add a clock-cycle status register to measure cycles from when the input vector is ready until the output is ready.
 
 ### Parallelism
 - [ ] Verify P=8 for all supported models.
@@ -42,6 +41,7 @@
 
 ## Completed
 
+- [x] 64-bit inference-cycle status register and UART reporting after the output tensor.
 - [x] P=1/2/4 parallel execution and physical FPGA verification.
 - [x] Model and operator verification with strict reference checks.
 - [x] Protocol stress tests, including stalls and reset.

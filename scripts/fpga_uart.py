@@ -7,6 +7,7 @@ import math
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 import serial
 from serial.tools import list_ports
@@ -47,6 +48,11 @@ def parse_args():
 
 class ProtocolError(RuntimeError):
     pass
+
+
+class InferenceResponse(NamedTuple):
+    output: bytes
+    cycles: int
 
 
 class TransactionTrace:
@@ -155,12 +161,17 @@ def transact(uart, data, output_elements, timeout, guard_seconds, trace,
     if diagnostic:
         collect(uart, timeout, "incomplete_input" if short else "after_input", trace)
         return None
-    result = read_exactly(uart, output_elements, timeout, trace)
+    deadline = time.monotonic() + timeout
+    result = read_exactly(uart, output_elements, timeout, trace, "model_output", deadline)
+    cycle_bytes = read_exactly(uart, 8, timeout, trace, "cycle_count", deadline)
+    cycles = int.from_bytes(cycle_bytes, "little", signed=False)
     extra = collect(uart, guard_seconds, "after_response", trace)
     if extra:
-        raise ProtocolError(f"Received {len(extra)} trailing bytes beyond the {output_elements}-byte response")
-    trace.event("response_complete", count=len(result))
-    return result
+        raise ProtocolError(f"Received {len(extra)} trailing bytes beyond the {output_elements + 8}-byte response "
+                            f"({output_elements} model output + 8 cycle-count bytes)")
+    trace.event("response_complete", count=len(result) + 8, output_hex=result.hex(" "),
+                cycle_count_hex=cycle_bytes.hex(" "), actual_model_execution_cycles=cycles)
+    return InferenceResponse(result, cycles)
 
 
 def tensor_elements(shape):
@@ -206,17 +217,18 @@ def load_tensor(path, tensor_format):
     return bytes(int8_to_byte(value) for value in values)
 
 
-def read_exactly(uart, count, timeout, trace=None):
+def read_exactly(uart, count, timeout, trace=None, phase="response", deadline=None):
     result = bytearray()
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + timeout if deadline is None else deadline
+    field = "cycle-count" if phase == "cycle_count" else "output"
 
     while len(result) < count:
         if time.monotonic() >= deadline:
-            raise TimeoutError(f"Received {len(result)}/{count} output bytes before timeout")
-        chunk = receive(uart, count - len(result), "response", trace)
+            raise TimeoutError(f"Received {len(result)}/{count} {field} bytes before timeout")
+        chunk = receive(uart, count - len(result), phase, trace)
         result.extend(chunk)
         if time.monotonic() > deadline:
-            raise TimeoutError(f"Received {len(result)}/{count} output bytes after the response deadline")
+            raise TimeoutError(f"Received {len(result)}/{count} {field} bytes after the response deadline")
 
     return bytes(result)
 
@@ -288,9 +300,9 @@ def main():
                 pass
             trace.event("serial_open", port=args.port, settings=uart.get_settings(),
                         terminal_flags=flags, dtr=uart.dtr, rts=uart.rts)
-            output_data = transact(uart, input_data, output_elements, args.timeout,
-                                   args.guard_seconds, trace, bool(args.diagnostic), args.diagnostic_prefix,
-                                   input_elements)
+            response = transact(uart, input_data, output_elements, args.timeout,
+                                args.guard_seconds, trace, bool(args.diagnostic), args.diagnostic_prefix,
+                                input_elements)
     except BaseException as error:
         trace.finish("error", error=str(error), error_type=type(error).__name__,
                      result_interpreted=False, wiring_state=args.wiring_state)
@@ -305,11 +317,15 @@ def main():
         print(f"Capture: {args.diagnostic}. Received bytes were not interpreted as inference results")
         return
 
+    output_data, cycles = response
     matches = expected is None or output_data == expected
     trace.finish("response_received" if expected is None else "match" if matches else "mismatch",
-                 result_interpreted=True, output_hex=output_data.hex(" "), wiring_state=args.wiring_state)
+                 result_interpreted=True, output_hex=output_data.hex(" "),
+                 actual_model_execution_cycles=cycles, wiring_state=args.wiring_state)
 
     print_tensor("FPGA output", output_data)
+    print(f"\nFPGA execution:\n  cycles: {cycles}" +
+          (" (saturated lower bound)" if cycles == (1 << 64) - 1 else ""))
 
     if expected is not None:
         if output_data != expected:

@@ -25,6 +25,8 @@ class TensorUartBridgeSpec extends AnyFlatSpec with ChiselScalatestTester {
       dut.io.rx.poke(true.B)
       dut.io.modelIn.ready.poke(false.B)
       dut.io.modelOut.valid.poke(false.B)
+      dut.io.inferenceCycles.valid.poke(false.B)
+      dut.io.inferenceCycles.bits.poke(0.U)
       dut.io.modelOut.bits.last.poke(false.B)
       for (i <- 0 until p) {
         dut.io.modelOut.bits.data(i).poke(0.S)
@@ -82,8 +84,10 @@ class TensorUartBridgeSpec extends AnyFlatSpec with ChiselScalatestTester {
       dut.io.rx.poke(true.B)
     }
 
-    def output(values: Seq[Int]): Unit = {
-      expected = values; frames = 0
+    def output(values: Seq[Int], cycles: BigInt = BigInt("fedcba9876543210", 16)): Unit = {
+      dut.io.inferenceCycles.valid.poke(true.B)
+      dut.io.inferenceCycles.bits.poke(cycles.U)
+      expected = values ++ (0 until 8).map(i => ((cycles >> (8 * i)) & 255).toInt); frames = 0
       pending = values.grouped(p).toList.zipWithIndex.map { case (beat, i) =>
         (beat, (i + 1) * p >= values.size)
       }
@@ -91,7 +95,7 @@ class TensorUartBridgeSpec extends AnyFlatSpec with ChiselScalatestTester {
 
     def finish(idleCycles: Int = 100): Unit = {
       var waited = 0
-      while ((frames < expected.size || pending.nonEmpty) && waited < 10000) { tick(); waited += 1 }
+      while ((frames < expected.size || pending.nonEmpty) && waited < expected.size * 100 + 1000) { tick(); waited += 1 }
       assert(frames == expected.size && pending.isEmpty, "UART response watchdog")
       tick(idleCycles) // Default exceeds an extra frame; any extra byte fails.
       dut.io.fault.expect(false.B)
@@ -99,7 +103,7 @@ class TensorUartBridgeSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   for (p <- Seq(1, 2, 4)) {
-    it should s"accept two 784-byte requests and emit exactly ten bytes per response at P=$p" in {
+    it should s"accept two 784-byte requests and emit ten tensor bytes followed by eight cycle bytes at P=$p" in {
       test(new TensorUartBridge(784, 10, p, 800, 100)).withAnnotations(SimulationBackend.select(Seq.empty)) { dut =>
         dut.clock.setTimeout(200000)
         val d = new Driver(dut, p); d.reset()
@@ -114,7 +118,8 @@ class TensorUartBridgeSpec extends AnyFlatSpec with ChiselScalatestTester {
           val accepted = d.inputs.drop(before)
           assert(accepted.flatMap(_._1).toSeq == values)
           assert(accepted.map(_._2).toSeq == (Seq.fill(accepted.size - 1)(false) :+ true))
-          d.output((0 until 10).map(i => (i * 19 + transaction * 64) & 255))
+          d.output((0 until 10).map(i => (i * 19 + transaction * 64) & 255),
+            BigInt("fedcba9876543210", 16) + transaction)
           // Next request starts as soon as the final stop ends, without a guard.
           d.finish(if (transaction == 0) 0 else 100)
         }
@@ -190,6 +195,47 @@ class TensorUartBridgeSpec extends AnyFlatSpec with ChiselScalatestTester {
       d.byte(0xaa); d.tick(10)
       assert(d.inputs.toSeq == Seq((Seq(0xaa), true)))
       d.output(Seq(0x80, 0x7f)); d.finish()
+    }
+  }
+
+  it should "serialize 784 output bytes before metadata without buffering the tensor" in {
+    test(new TensorUartBridge(1, 784, 4, 800, 100)).withAnnotations(SimulationBackend.select(Seq.empty)) { dut =>
+      dut.clock.setTimeout(100000)
+      val d = new Driver(dut, 4); d.reset(); d.byte(0x55); d.tick(10)
+      d.output((0 until 784).map(i => i & 255), (BigInt(1) << 64) - 1)
+      d.finish()
+    }
+  }
+
+  it should "cancel metadata in flight on reset and keep the next response associated" in {
+    test(new TensorUartBridge(1, 1, 1, 800, 100)).withAnnotations(SimulationBackend.select(Seq.empty)) { dut =>
+      dut.clock.setTimeout(5000)
+      val d = new Driver(dut, 1); d.reset(); d.byte(0x55); d.tick(10)
+      d.output(Seq(0x80), BigInt("8877665544332211", 16))
+      while (d.frames < 3) d.tick()
+      d.tick(10); d.reset(); d.tick(100)
+      d.byte(0xaa); d.tick(10)
+      d.output(Seq(0x7f), BigInt("0123456789abcdef", 16)); d.finish()
+    }
+  }
+
+  it should "hold the captured metadata while TX is busy even if the upstream status changes" in {
+    test(new TensorUartBridge(1, 2, 1, 800, 100)).withAnnotations(SimulationBackend.select(Seq.empty)) { dut =>
+      val d = new Driver(dut, 1); d.reset(); d.byte(0x55); d.tick(10)
+      d.output(Seq(0x80, 0xff), BigInt("fedcba9876543210", 16))
+      while (d.frames < 3) d.tick()
+      dut.io.inferenceCycles.bits.poke(0.U)
+      dut.io.inferenceCycles.valid.poke(false.B)
+      d.finish()
+    }
+  }
+
+  it should "require a valid measurement rather than transmitting invented metadata" in {
+    test(new TensorUartBridge(1, 1, 1, 800, 100)).withAnnotations(SimulationBackend.select(Seq.empty)) { dut =>
+      val d = new Driver(dut, 1); d.reset(); d.byte(0x55); d.tick(10)
+      d.output(Seq(0x80)); dut.io.inferenceCycles.valid.poke(false.B)
+      d.tick(10); dut.io.fault.expect(true.B)
+      d.reset(); d.byte(0xaa); d.tick(10); d.output(Seq(0x7f)); d.finish()
     }
   }
 }

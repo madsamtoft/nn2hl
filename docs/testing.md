@@ -29,7 +29,7 @@ are different evidence. Artifacts and references come from [training](training.m
 | Chaining/shared execution | `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly model.SequentialExecutionSpec model.MemoryHandlerOperatorsSpec generator.SharedConvSpec generator.StoredConvSpec"` | Stalls, resets, layouts and stored fallback |
 | Banked execution | `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly memory.BankedActivationMemorySpec generator.BankedReadDispatcherSpec controller.LaneTraversalSpec model.ParallelExecutionSpec model.ParallelLinearSpec model.ParallelConvSpec"` | Lane assignment, banking, arbitration and completion |
 | Views/format transitions | `sbt "testOnly model.TensorViewSpec model.QuantizationTransitionSpec operators.RequantizeTest"` | View/compaction and numerical boundaries |
-| Production UART | `sbt -Dsimulator=verilator "testOnly fpga.UartSpec fpga.TensorUartBridgeSpec"` | Framing, backpressure, faults/reset, repeated requests at P=1/2/4 |
+| Production UART/cycles | `sbt -Dsimulator=verilator "testOnly fpga.UartSpec fpga.TensorUartBridgeSpec top.InferenceCyclesSpec"` | Framing, tensor + 8-byte metadata ordering, counter lifecycle, backpressure, faults/reset, repeated requests at P=1/2/4 |
 | Complete model | `make test-model MODEL=mnist PARALLELISM=1` | Saved-vector `top.ModelTopTest`; tensors, not UART |
 | Expanded model nodes | `make test-nodes MODEL=mnist PARALLELISM=1` | Every expanded node via `generator.ModelReferenceTest` |
 | Python suite | `python3 -B -m ci.run_python` | All discovered test modules; no FPGA access |

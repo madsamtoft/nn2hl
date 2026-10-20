@@ -8,6 +8,7 @@
     "controller.WindowControlSpec",
     "fpga.UartSpec",
     "fpga.TensorUartBridgeSpec",
+    "top.InferenceCyclesSpec",
     "generator.DirectMemoryReadSpec",
     "generator.ExecutionPlanSpec",
     "model.TensorViewSpec",

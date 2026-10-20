@@ -95,7 +95,9 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
         val setupCycles = if (vectorIndex == 0) 1L else 0L
         val cycles = setupCycles + inputCycles + outputCycles
 
-        info(s"Model output (${tensorTransferCount(expected.length, parallelism)} transfers)\nMeasured cycles: $cycles at implemented P=$parallelism")
+        info(s"Model output (${tensorTransferCount(expected.length, parallelism)} transfers)\nTest transaction cycles (including setup/input/output): $cycles at implemented P=$parallelism")
+        dut.inferenceCycles.valid.expect(true.B)
+        info(s"Hardware inference execution cycles: ${dut.inferenceCycles.bits.peek().litValue}")
 
         dut.io.out.valid.expect(false.B)
         // The retained P=1 path is immediately reusable. Banked execution may
@@ -179,6 +181,8 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
             heldInput = None; heldOutput = None
             // Reset explicitly cancels the old stable-valid obligation.
             dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+            dut.inferenceCycles.valid.expect(false.B)
+            dut.inferenceCycles.bits.expect(0.U)
             phaseCycles += 2
             sent = 0; received = 0; finals = 0
             dut.io.out.ready.poke(true.B)
@@ -206,6 +210,7 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
           def drain(expected: Seq[BigInt], next: Option[Seq[BigInt]] = None,
                     abortFinal: Boolean = false): Unit = {
             begin(if (abortFinal) "drain-before-reset" else "drain", executionLimit)
+            var measurement = Option.empty[BigInt]
             for (beat <- 0 until outputBeats) {
               // Batch only the initial computation. Later beats may need a fresh
               // synchronous read; single clocks avoid inflating each response by 1024.
@@ -215,6 +220,9 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
                 step(if (beat == 0) (remaining min 1024L).toInt else 1)
               }
               val last = beat == outputBeats - 1
+              dut.inferenceCycles.valid.expect(true.B)
+              if (measurement.isEmpty) measurement = Some(dut.inferenceCycles.bits.peek().litValue)
+              dut.inferenceCycles.bits.expect(measurement.get.U)
               expectTensorTransfer(dut.io.out, expected, beat, context)
               if (last) next.foreach { input =>
                 pokeTensorTransfer(dut.io.in, input, 0)
@@ -222,6 +230,8 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
               }
               val hold = (if (last) 37 else 17) + random.nextInt(9)
               for (_ <- 0 until hold) {
+                dut.inferenceCycles.valid.expect(true.B)
+                dut.inferenceCycles.bits.expect(measurement.get.U)
                 expectTensorTransfer(dut.io.out, expected, beat, context)
                 if (last && next.nonEmpty) {
                   assert(!dut.io.in.ready.peek().litToBoolean, s"Next inference accepted before final output: $context")

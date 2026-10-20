@@ -206,7 +206,7 @@ def save_report(directory, report):
         dest.mkdir(parents=True, exist_ok=True)
         atomic_text(dest / 'result.json', json.dumps(config, indent=2) + '\n')
     lines += ['', 'Latency fields describe host observations and nominal 8N1 wire time. '
-              'Actual model execution cycles are not measured by this protocol.', '']
+              'Actual model execution cycles are hardware measurements, independent of numerical PASS/FAIL.', '']
     for config in report['configurations']:
         lines += [f"- [{config['model']} P={config['parallelism']} details]({config['directory']}/result.json): "
                   f"{config.get('error', config['result'])}"]
@@ -217,7 +217,8 @@ def save_report(directory, report):
     vector_output = io.StringIO()
     vector_fields = ['model', 'parallelism', 'index', 'status', 'category', 'input_sha256', 'expected_sha256',
                      'expected_output', 'received_output', 'mismatch_count', 'first_mismatch', 'mismatches',
-                     'host_end_to_end_seconds', 'host_tx_drain_seconds', 'nominal_uart_transfer_seconds', 'trace', 'error']
+                     'actual_model_execution_cycles', 'host_end_to_end_seconds', 'host_tx_drain_seconds',
+                     'nominal_uart_transfer_seconds', 'trace', 'error']
     vector_writer = csv.DictWriter(vector_output, vector_fields)
     vector_writer.writeheader()
     for config in report['configurations']:
@@ -559,8 +560,10 @@ class Campaign:
                             bytesize=host.serial.EIGHTBITS, parity=host.serial.PARITY_NONE,
                             stopbits=host.serial.STOPBITS_ONE, timeout=0.05, write_timeout=self.args.timeout,
                             xonxoff=False, rtscts=False, dsrdtr=False, exclusive=True)
-                    output = host.transact(uart, pair['tx'], refs['output_elements'], self.args.timeout,
-                                           self.args.guard, trace, input_elements=refs['input_elements'])
+                    output, cycles = host.transact(uart, pair['tx'], refs['output_elements'], self.args.timeout,
+                                                  self.args.guard, trace, input_elements=refs['input_elements'])
+                    row['actual_model_execution_cycles'] = cycles
+                    print(f"[{c['model']} P={c['parallelism']}] vector {row['index']}: cycles={cycles}", flush=True)
                     row['received_output'] = signed(output)
                     mismatches = [{'index': i, 'expected': host.byte_to_int8(e), 'actual': host.byte_to_int8(a)}
                                   for i, (e, a) in enumerate(zip(pair['expected_bytes'], output)) if e != a]
@@ -569,12 +572,14 @@ class Campaign:
                                first_mismatch=mismatches[0] if mismatches else None)
                 except (TimeoutError, host.ProtocolError, OSError, Failure) as error:
                     response = b''.join(bytes.fromhex(e['hex']) for e in trace.events
-                                        if e['event'] == 'rx' and e['phase'] == 'response')
+                                        if e['event'] == 'rx' and e['phase'] == 'model_output')
+                    cycle_bytes = b''.join(bytes.fromhex(e['hex']) for e in trace.events
+                                          if e['event'] == 'rx' and e['phase'] == 'cycle_count')
                     category = ('incomplete_response' if response else 'uart_timeout') if isinstance(error, TimeoutError) else (
                         'unexpected_extra_data' if isinstance(error, host.ProtocolError) and 'trailing' in str(error) else
                         'uart_protocol_error' if isinstance(error, host.ProtocolError) else 'serial_port_failure')
                     row.update(status='FAIL', category=category, uart_response_status=category,
-                               received_output=signed(response), error=str(error))
+                               received_output=signed(response), received_cycle_count_hex=cycle_bytes.hex(' '), error=str(error))
                     synchronized = False
                 finally:
                     row['host_end_to_end_seconds'] = time.monotonic() - started
@@ -582,7 +587,7 @@ class Campaign:
                     drains = [e['elapsed_ns'] for e in trace.events if e['event'] == 'host_tx_drained']
                     row['host_tx_drain_seconds'] = (drains[-1] - starts[0]) / 1e9 if starts and drains else None
                     row['nominal_uart_transfer_seconds'] = (len(trace.tx) + len(trace.rx)) * 10 / self.args.baud
-                    row['actual_model_execution_cycles'] = None
+                    row.setdefault('actual_model_execution_cycles', None)
                     trace.finish(row['status'], category=row.get('category'), error=row.get('error'))
                     self.checkpoint()
                 if not synchronized and uart is not None:

@@ -111,11 +111,74 @@ requested and programming identity as `EXTERNAL_UNKNOWN`, with no asserted
 bitstream hash. They establish sampled UART numerical agreement only.
 
 Every transaction sends exactly one model input tensor, checks for stale and
-premature bytes, receives exactly the output element count and checks for trailing
-bytes. Every output is compared as signed INT8 with exact equality. Numerical
+premature bytes, receives exactly the output element count followed by eight
+cycle-count bytes, and checks for trailing bytes. Every model output is compared
+as signed INT8 with exact equality; cycle metadata is informational. Numerical
 mismatches record every differing element and allow the next transaction on the
 same open port. Timeouts, partial responses and protocol/serial faults preserve
 raw TX/RX plus host timestamps and invalidate synchronization.
+
+### UART response and execution cycles
+
+The fixed response is `[N model output bytes][8 cycle-count bytes]`. `N` is the
+unchanged output element count from `model.json`; output bytes retain their
+signed INT8 order and values. The trailing field is an unsigned 64-bit integer,
+least-significant byte first. Thus ten outputs occupy bytes 0–9 and cycles occupy
+10–17; 784 outputs occupy 0–783 and cycles occupy 784–791. Metadata is separate
+from ONNX outputs and reference vectors. Firmware and host must both use this
+protocol; older images without metadata fail with an incomplete response.
+
+`ModelTop` counts in the model execution clock domain, also used by the UART
+cores. The Mini board PLL supplies 100 MHz from its 50 MHz input. Counting starts
+on the executor's full-input memory completion edge: P=1 accepts and stores the
+final input beat on this edge; P=2/4 observe `fabric.completed` in `waitLoad`,
+after queued input writes have physically committed and ownership is available.
+Receiving input UART bytes, partial input tensors and host pauses are excluded.
+
+Counting stops on the final stage's memory completion edge, before output drain:
+P=1 uses `handler.write.completed` (the accepted final destination write);
+P=2/4 use the final stage's `fabric.completed`, which also waits for queued
+writes, outstanding reads and lane pipelines to drain. This includes the banked
+fabric's completion bookkeeping, rather than stopping at queue acceptance.
+The start edge initializes zero. Every subsequent rising execution-clock edge
+through and including the completion edge increments once, so the count is the
+number of clock periods between these two edges. A view-only model has both
+events on one edge and reports zero. Internal execution stalls are included.
+
+The counter freezes before any output beat is accepted. Output reads, buffering,
+host delays and UART TX backpressure cannot increase it. A dedicated UART shift
+register sends the frozen count after all tensor bytes. The bridge admits a new
+request after the eighth metadata byte's full stop bit. Reset cancels partial
+input, execution and in-flight output/metadata and clears the measurement; after
+an interrupted transaction, reset/re-synchronize before retrying. Protocol faults
+latch until reset. The counter saturates at `2^64-1` instead of wrapping; this
+value means at least that many cycles.
+
+`scripts/fpga_uart.py` prints the tensor as before and reports cycles separately,
+including when reference comparison fails. For example (illustrative count):
+
+```text
+FPGA output (10 elements)
+  int8: [0, 0, 0, 0, 0, 127, 0, 0, 0, 0]
+  hex:  00 00 00 00 00 7f 00 00 00 00
+
+FPGA execution:
+  cycles: 173891
+```
+
+The tensor and metadata share one response timeout. Missing/truncated metadata
+fails explicitly; extra bytes after `N+8` still fail. Raw captures are preserved;
+`events.jsonl` labels `model_output`, `cycle_count` and `after_response` separately.
+For time conversion use cycles divided by the actual execution clock in Hz;
+do not assume the Mini's clock for other wrappers/configurations.
+
+Instrumentation adds 133 source register bits (64-bit counter, two status bits,
+64-bit UART snapshot/shift register and three-bit byte index), a saturating
+incrementer and byte selection/control logic. It adds no inference pipeline
+stage. Responses take eight extra 8N1 characters (nominally 80/baud seconds,
+about 0.694 ms at 115200 baud, plus existing inter-character clock gaps).
+These are RTL-level costs; routed timing and physical resource usage require a
+separate build.
 
 Standalone verification then skips remaining vectors without resetting or
 programming. Full verification may close the UART and reload the same validated
@@ -185,7 +248,8 @@ Vivado output is captured in logs; compact progress appears on the terminal.
 - `summary.md`: human-readable configuration table and links to details.
 - `summary.json`: canonical atomic checkpoint, identities, stages and vector results.
 - `results.csv`: one configuration per row for evaluation.
-- `vectors.csv`: one vector per row, expected/received signed outputs and mismatch details.
+- `vectors.csv`: one vector per row, expected/received signed outputs, mismatch
+  details and `actual_model_execution_cycles`, with model/P/vector index.
 
 PASS requires every required stage and every discovered vector to pass, with at
 least one vector. Unsupported configurations, skipped vectors and failures make
@@ -195,8 +259,10 @@ separate build/timing/programming failures from numerical and protocol failures.
 Timing fields describe host observations. `host_tx_drain_seconds` includes the
 incomplete-input guard and host flush, `host_end_to_end_seconds` includes serial
 opening/guards, and `nominal_uart_transfer_seconds` is observed byte count × 10 /
-baud. None is pure inference latency. Actual model execution cycles are `null`;
-the production protocol does not expose them.
+baud. These are separate from `actual_model_execution_cycles`, reported per
+complete inference in the terminal, JSON and vector CSV even on numerical
+mismatch. Failed/incomplete UART transactions have no invented count (`null` in
+JSON, empty in CSV). The count never affects numerical PASS/FAIL.
 
 ## Persistent project and inspection
 

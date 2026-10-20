@@ -17,8 +17,14 @@ from scripts import fpga_verify as v
 from verification import test_reference_provenance as fixtures
 
 
+def packet(output, cycles=0xfedcba9876543210):
+    return output + cycles.to_bytes(8, 'little')
+
+
 class Port:
-    def __init__(self, outputs=(b'\x01\x02', b'\x01\x02')):
+    def __init__(self, outputs=None):
+        if outputs is None:
+            outputs = (packet(b'\x01\x02', 0xfedcba9876543210), packet(b'\x01\x02', 0x123456789abcdef0))
         self.outputs = iter(outputs)
         self.pending = bytearray()
         self.request = bytearray()
@@ -132,7 +138,8 @@ class CampaignTest(unittest.TestCase):
         self.assertIsNone(config['bitstream_sha256'])
         self.assertEqual(config['programming_status'], 'EXTERNAL_UNKNOWN')
         self.assertEqual(v.signed(b'\x80\xff\x7f'), [-128, -1, 127])
-        self.assertIsNone(config['vectors'][0]['actual_model_execution_cycles'])
+        self.assertEqual([r['actual_model_execution_cycles'] for r in config['vectors']],
+                         [0xfedcba9876543210, 0x123456789abcdef0])
         self.assertEqual(config['vectors'][0]['input_sha256'], self.fixture.manifest['vector_sha256']['input_000.hex'])
 
     def test_shape_and_element_counts_are_derived(self):
@@ -147,7 +154,7 @@ class CampaignTest(unittest.TestCase):
         self.assertEqual((refs['input_elements'], refs['output_elements']), (2, 2))
 
     def test_mismatch_records_all_indices_and_continues(self):
-        port = Port((b'\xff\x80', b'\x01\x02'))
+        port = Port((packet(b'\xff\x80'), packet(b'\x01\x02', 7)))
         status, report, _ = self.run_campaign(port)
         config = report['configurations'][0]
         self.assertEqual(status, 1)
@@ -158,20 +165,28 @@ class CampaignTest(unittest.TestCase):
         self.assertEqual(row['mismatches'], [row['first_mismatch'], {'index': 1, 'expected': 2, 'actual': -128}])
         csv_row = list(csv.DictReader(io.StringIO((self.dest / 'vectors.csv').read_text())))[0]
         self.assertEqual(json.loads(csv_row['mismatches']), row['mismatches'])
+        self.assertEqual(row['actual_model_execution_cycles'], 0xfedcba9876543210)
+        self.assertEqual(int(csv_row['actual_model_execution_cycles']), row['actual_model_execution_cycles'])
+        self.assertEqual(len(row['received_output']), 2)
+        self.assertEqual(config['vectors'][1]['actual_model_execution_cycles'], 7)
         self.assertEqual(port.transactions, 2)
 
     def test_protocol_faults_preserve_bytes_and_skip_without_reprogramming(self):
         for output, category in ((b'', 'uart_timeout'), (b'\x01', 'incomplete_response'),
-                                 (b'\x01\x02extra', 'unexpected_extra_data')):
+                                 (b'\x01\x02', 'incomplete_response'),
+                                 (b'\x01\x02\x34', 'incomplete_response'),
+                                 (packet(b'\x01\x02') + b'extra', 'unexpected_extra_data')):
             with self.subTest(category=category):
                 # Each invocation needs its own trace directory.
-                self.dest = self.root / 'build' / category
+                self.dest = self.root / 'build' / f'{category}-{len(output)}'
                 self.dest.mkdir()
                 port = Port((output,))
                 status, report, _ = self.run_campaign(port)
                 config = report['configurations'][0]
                 self.assertEqual(status, 1)
                 self.assertEqual(config['vectors'][0]['category'], category)
+                self.assertIsNone(config['vectors'][0]['actual_model_execution_cycles'])
+                self.assertLessEqual(len(config['vectors'][0]['received_output']), 2)
                 self.assertEqual(config['vectors'][1]['category'], 'lost_synchronization')
                 self.assertEqual(port.transactions, 1)
                 trace = Path(config['vectors'][0]['trace'])
@@ -225,7 +240,9 @@ class CampaignTest(unittest.TestCase):
         self.assertEqual(config['programming_records'][0]['bitstream_sha256'], config['bitstream_sha256'])
         for filename in ('summary.md', 'summary.json', 'results.csv', 'vectors.csv', 'fixture/p1/result.json'):
             self.assertTrue((self.dest / filename).is_file(), filename)
-        self.assertEqual(json.loads((self.dest / 'summary.json').read_text())['status'], 'PASS')
+        saved = json.loads((self.dest / 'summary.json').read_text())
+        self.assertEqual(saved['status'], 'PASS')
+        self.assertEqual(saved['configurations'][0]['vectors'][0]['actual_model_execution_cycles'], 0xfedcba9876543210)
         self.assertEqual(list(csv.DictReader(io.StringIO((self.dest / 'results.csv').read_text())))[0]['passed'], '2')
         self.assertEqual(len(list(csv.DictReader(io.StringIO((self.dest / 'vectors.csv').read_text())))), 2)
 
@@ -314,7 +331,7 @@ class CampaignTest(unittest.TestCase):
 
     def test_bounded_sram_recovery_then_next_vector(self):
         self.args.mode = 'verify'
-        ports = [Port((b'',)), Port((b'\x01\x02',))]
+        ports = [Port((b'',)), Port((packet(b'\x01\x02'),))]
         campaign = v.Campaign(self.args, self.dest)
         now = [0]
         def tick():
@@ -422,7 +439,7 @@ class CampaignTest(unittest.TestCase):
                     self.args.mode = mode
                     self.dest = self.root / f'build/{mode}-{count}'
                     self.dest.mkdir()
-                    port = Port(bytes([i, 2]) for i in range(count))
+                    port = Port(packet(bytes([i, 2])) for i in range(count))
                     status, report, _ = self.run_campaign(port)
                     config = report['configurations'][0]
                     self.assertEqual(status, 0)
@@ -448,7 +465,7 @@ class CampaignTest(unittest.TestCase):
         (self.fixture.directory.parent / 'other_int8/reference.json').write_text(json.dumps(manifest))
         with patch.object(v, 'discover', wraps=v.discover) as discover, \
                 patch.object(v, 'validate_references', wraps=v.validate_references) as validate:
-            status, report, _ = self.run_campaign(Port(bytes([i, 2]) for _ in range(6) for i in range(17)))
+            status, report, _ = self.run_campaign(Port(packet(bytes([i, 2])) for _ in range(6) for i in range(17)))
         self.assertEqual(status, 0)
         self.assertEqual(discover.call_count, 2)
         self.assertEqual(validate.call_count, 2)
@@ -505,7 +522,7 @@ class CampaignTest(unittest.TestCase):
         shutil.rmtree(self.fixture.directory)
         self.args.mode = 'sweep'
         self.args.parallelisms = [1, 2, 4]
-        status, report, _ = self.run_campaign(Port(bytes([i, 2]) for _ in range(3) for i in range(10)), command)
+        status, report, _ = self.run_campaign(Port(packet(bytes([i, 2])) for _ in range(3) for i in range(10)), command)
         self.assertEqual(status, 0)
         self.assertEqual(self.calls, ['train', 'extract', 'reference-only'] + ['fpga-build', 'fpga-program'] * 3)
         self.assertEqual(len(report['preparations']), 1)
@@ -534,7 +551,7 @@ class CampaignTest(unittest.TestCase):
         self.fixture.directory.mkdir()  # Empty directories are also safe to prepare.
         self.args.mode = 'verify'
         self.args.prepare_vectors, self.args.prepare_seed = 5, 42
-        status, report, _ = self.run_campaign(Port(bytes([i, 2]) for i in range(5)), command)
+        status, report, _ = self.run_campaign(Port(packet(bytes([i, 2])) for i in range(5)), command)
         self.assertEqual(status, 0)
         self.assertEqual(self.calls, ['reference-only', 'fpga-build', 'fpga-program'])
         self.assertEqual(snapshot, v.artifact_snapshot('fixture_int8'))
@@ -549,7 +566,7 @@ class CampaignTest(unittest.TestCase):
         shutil.rmtree(self.fixture.model_dir)
         shutil.rmtree(self.fixture.directory)
         self.args.mode = 'verify'
-        status, report, _ = self.run_campaign(Port(bytes([i, 2]) for i in range(10)), command)
+        status, report, _ = self.run_campaign(Port(packet(bytes([i, 2])) for i in range(10)), command)
         self.assertEqual(status, 0)
         self.assertEqual(self.calls, ['extract', 'reference-only', 'fpga-build', 'fpga-program'])
         self.assertEqual(report['preparations'][0]['training'], 'reused')
@@ -560,7 +577,7 @@ class CampaignTest(unittest.TestCase):
         self.fixture.weight.unlink()
         shutil.rmtree(self.fixture.directory)
         self.args.mode = 'verify'
-        status, report, _ = self.run_campaign(Port(bytes([i, 2]) for i in range(10)), command)
+        status, report, _ = self.run_campaign(Port(packet(bytes([i, 2])) for i in range(10)), command)
         self.assertEqual(status, 0)
         self.assertEqual(self.calls, ['extract', 'reference-only', 'fpga-build', 'fpga-program'])
         self.assertEqual(report['preparations'][0]['extraction'], 'generated')
@@ -626,7 +643,7 @@ class CampaignTest(unittest.TestCase):
                             (dest / 'weight.hex').write_text('01\n')
                         return 0
                     return self.command(argv, log, timeout, cwd)
-                status, report, _ = self.run_campaign(Port([b'\x01\x02'] * 6), command)
+                status, report, _ = self.run_campaign(Port([packet(b'\x01\x02')] * 6), command)
                 self.assertEqual(status, 1)
                 self.assertEqual([c['result'] for c in report['configurations']], ['FAIL'] * 3 + ['PASS'] * 3)
                 self.assertTrue(all(c['category'] == category for c in report['configurations'][:3]))

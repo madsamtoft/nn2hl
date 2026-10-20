@@ -51,5 +51,6 @@ class FPGATop(modelName: String, parallelism: Int, clockFrequencyHz: Int = 10000
     UART1_TX := bridge.io.tx
     network.io.in <> bridge.io.modelIn
     bridge.io.modelOut <> network.io.out
+    bridge.io.inferenceCycles := network.inferenceCycles
   }
 }
