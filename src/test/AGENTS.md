@@ -1,11 +1,15 @@
-# Hardware verification guidance
+# Hardware tests
 
-Use `docs/testing.md` for suite selection and simulator configuration and `docs/verification.md` for reference provenance and exact integer comparison. Confirm named suites exist and tests actually ran; a successful command with no matching tests is not validation.
+Use [testing](../../docs/testing.md) for suite selection and strict references.
+Confirm selected suites exist and ran nonzero cases.
 
-- Use [`debug-reference-mismatch`](../../.agents/skills/debug-reference-mismatch/SKILL.md) for numerical divergence and [`add-operator`](../../.agents/skills/add-operator/SKILL.md) for verification of a new supported operator. Routine test changes do not require a Vivado skill.
-- For memory/address/pipeline changes, select existing focused suites first. `operators.ParameterAddressSpec` covers Conv/Linear parameter reads, singleton and non-power-of-two dimensions, stalls, and restarts; `memory.TensorMemoryTest` covers synchronous responses and clearing. Add cases only for behavior the selected suites do not cover.
-- For shared execution changes, include affected generator/controller/memory suites and model verification as described in `docs/testing.md`. Keep model execution at `PARALLELISM=1`; standalone parameter coverage does not establish broader executor support.
-- Check accepted-beat ordering, output stability under backpressure, boundary metadata, reset/restart behavior, and cycle/latency expectations when a transformation changes them. Preserve fixed seeds or saved vectors for comparisons and matching numerical precision.
-- Model tests use the selected `REFERENCE_SOURCE` (`integer` by default, or `onnx`); node tests always use integer references. Preserve the source-specific directory and `reference.json` when diagnosing a mismatch. `ModelTopTest` exercises the tensor interface, not `FPGATop`/UART or board execution. State those limits when claiming equivalence or end-to-end correctness.
-- Simulation establishes functional behavior for exercised cases. Synthesis mapping and routed timing require their own evidence; do not require FPGA builds for standalone functional checks.
-- When validating a proposed hardware-structure simplification, use the root `review-chisel-inference` entry for the before/after hardware contract; retain the focused suite selection and simulation limits above.
+- Memory/address/pipeline changes need focused controller, generator and memory
+  checks; operator suites alone do not cover shared execution. Use existing
+  `operators.ParameterAddressSpec` and `memory.TensorMemoryTest` before adding
+  tests for already-covered cases. Include saved-model P=1/2/4 checks when shared
+  execution changes; retain higher-P regressions without claiming routed support.
+- Check accepted ordering, stable stalled output, masks/last, reset/restart and
+  cycle expectations. Use preserved vectors/seeds and matching precision.
+- Model expectations use `REFERENCE_SOURCE`; nodes remain integer. Preserve the
+  selected directory and manifest. `ModelTopTest` exercises tensors, not UART or
+  board execution. Simulation does not establish FPGA timing or physical success.

@@ -31,6 +31,7 @@ def parse_args(argv=None):
     parser.add_argument("--batch-size", type=positive_int, default=64)
     parser.add_argument("--epochs", type=positive_int, default=5)
     parser.add_argument("--learning-rate", type=float, default=1e-3)
+    parser.add_argument("--device", choices=("auto", "cpu", "cuda"), default="cpu")
 
     parser.add_argument("--max-batches", type=positive_int,
                         help="Limit batches per epoch for a smoke test")
@@ -41,9 +42,11 @@ def parse_args(argv=None):
         parser.error("--learning-rate must be positive and finite")
     return args
 
-def get_device():
-    # PyTorch QAT uses the CPU quantization backend selected in prepare_qat.
-    return torch.device("cpu")
+def get_device(choice="auto"):
+    if choice == "cuda" and not torch.cuda.is_available():
+        raise RuntimeError("CUDA requested but unavailable to PyTorch")
+    return torch.device("cuda" if choice == "cuda" or
+                        (choice == "auto" and torch.cuda.is_available()) else "cpu")
 
 
 def prepare_networks(networks, device):
@@ -60,16 +63,17 @@ def export_networks(model_name, networks, output_dir):
 
 
 def run(args):
+    device = get_device(args.device)
     model = get_model(args.model, args.dataset)
     task = get_task(getattr(model, "task", None))
     dataset, example_input = get_dataset(args.dataset, DATA_DIR)
     networks = task.networks(model, args.model, example_input)
     output_dir = args.output_dir or ARTIFACT_DIR
     output_dir.mkdir(parents=True, exist_ok=True)
-    device = get_device()
     print(f"Model: {args.model}; Dataset: {args.dataset}; Task: {model.task}")
     print(f"Device: {device}; QAT: enabled")
-    loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=True)
+    loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=True,
+                        pin_memory=device.type == "cuda")
     prepare_networks(networks, device)
     settings = RunSettings(device, args.epochs, args.learning_rate,
                            output_dir, args.max_batches)

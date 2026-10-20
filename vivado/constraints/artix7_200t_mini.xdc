@@ -1,6 +1,7 @@
 # Artix-7 200T MINI - complete supplied pin-map template
 # Source: 升腾mini引脚绑定映射表.xlsx, Sheet1; earlier user XDC examples.
-# All commands are commented out. Uncomment only the ports used by your HDL.
+# The USED PINS section is the active Mini board constraint set.
+# Remaining commands are a commented pin-map reference.
 # Port names are case-sensitive. Rename get_ports targets to match your top module.
 # Do not enable two different port names assigned to the same package pin.
 # Board mappings are transcribed, not validated by Vivado or a full core-board schematic.
@@ -20,7 +21,7 @@
 # USED PINS
 #--------------------------------------------------------------------------------------------------
 
-create_clock -name sys_clk -period 10.000 [get_ports {FPGA_CLK}]
+create_clock -name sys_clk -period 20.000 [get_ports {FPGA_CLK}]
 
 set_property -dict {PACKAGE_PIN W19 IOSTANDARD LVCMOS33} [get_ports {FPGA_CLK}]
 set_property -dict {PACKAGE_PIN Y19 IOSTANDARD LVCMOS33} [get_ports {RESET}]

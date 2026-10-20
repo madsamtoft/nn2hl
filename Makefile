@@ -1,7 +1,22 @@
 include config.mk
+ifneq ($(filter clean clean-all,$(MAKECMDGOALS)),)
+# Reset must also work with obsolete Vivado/local.mk settings. Never race a
+# destructive reset against another goal, regardless of -j or goal order.
+ifneq ($(filter-out clean clean-all,$(MAKECMDGOALS)),)
+$(error Run clean/clean-all separately from other goals)
+endif
+.NOTPARALLEL:
+else
 include vivado/targets.mk
+endif
 
 .DEFAULT_GOAL := all
+
+# Explicit test workflows share sbt/simulator outputs. Bound host processes even
+# under make -j; PARALLELISM still selects model hardware lanes independently.
+ifneq ($(filter test test-all test-single test-model test-nodes test-operators verify verify-model verify-nodes coverage,$(MAKECMDGOALS)),)
+.NOTPARALLEL:
+endif
 
 # ============================================================================
 # Main Workflows
@@ -16,8 +31,12 @@ train-onnx:
 	$(MAKE) extract
 
 reference:
+ifeq ($(REFERENCE_PREPARE_ONLY),1)
+	$(MAKE) reference-only
+else
 	$(MAKE) train-onnx
 	$(MAKE) reference-only
+endif
 
 # ============================================================================
 # Training & Model Preparation
@@ -44,7 +63,15 @@ reference-only:
 		--softmax-fractional-bits $(SOFTMAX_FRACTIONAL_BITS)
 
 compile-model:
-	$(SBT) "runMain top.FPGATop $(QUANT_MODEL) $(PARALLELISM)"
+	@if $(PYTHON) -m scripts.fpga_identity $(RTL_IDENTITY_ARGS) --check >/dev/null 2>&1; then \
+		echo "Reusing RTL: $(FPGA_RTL_DIR)"; \
+	else \
+		if $(SBT) "runMain top.$(FPGA_TOP) $(QUANT_MODEL) $(PARALLELISM) $(CLOCK_OUTPUT_MHZ) $(FPGA_BAUD_RATE) $(FPGA_RTL_DIR)" && \
+			$(PYTHON) -m scripts.fpga_identity $(RTL_IDENTITY_ARGS); then :; \
+		else rm -f "$(FPGA_BUILD_ROOT)/board/build-receipt.txt"; exit 1; fi; \
+	fi
+
+RTL_IDENTITY_ARGS = --model "$(QUANT_MODEL)" --parallelism $(PARALLELISM) --rtl-dir "$(FPGA_RTL_DIR)" --baud $(FPGA_BAUD_RATE) --requantize $(REQUANTIZE_FRACTIONAL_BITS) --softmax $(SOFTMAX_FRACTIONAL_BITS)
 
 # ============================================================================
 # Individual Tests
@@ -152,10 +179,19 @@ help:
 	@echo "  verify-model / verify-nodes  Retrain and verify only model or nodes"
 	@echo "  all (default)              train-onnx + test (may repeat training)"
 	@echo "  coverage                   Run the sbt coverageTest alias"
-	@echo "  fpga-project / fpga-synth / fpga-build / fpga-program"
+	@echo "  fpga-project / fpga-synth / fpga-ooc-synth / fpga-build / fpga-program"
 	@echo "  fpga-program-only / fpga-reports / fpga-clean"
+	@echo "  fpga-gui / fpga-gui-only   Open selected project / require existing project"
+	@echo "  fpga-project-check         Reopen and validate selected project headlessly"
+	@echo "  fpga-clock-sim             Mini vendor PLL/reset simulation"
+	@echo "  verify-uart                Verify the programmed Mini against all trusted vectors"
+	@echo "  fpga-verify                Prepare missing data, build, program SRAM and verify"
+	@echo "  fpga-sweep                 Prepare each model, then sequential MODELS x PARALLELISMS"
+	@echo "  TEST_VECTORS=10 REFERENCE_SEED=0  Physical preparation defaults; verify all existing vectors"
+	@echo "  UART_PORT=<port> UART_BAUD=115200 FPGA_REPORT_DIR=build/<new-run>"
+	@echo "  FPGA_RECOVERIES=1          Bounded SRAM reloads after UART faults (full workflows)"
 	@echo "  ensure-dependencies        Install shared Python requirements explicitly"
-	@echo "  clean / clean-all          Remove generated outputs / also datasets"
+	@echo "  clean / clean-all          Reset ALL generated models/references/builds / also datasets"
 	@echo "  Configuration: config.mk; REFERENCE_SOURCE=integer|onnx, REFERENCE_SEED=<n>"
 	@echo "  Details: make -C training help; make -C extract help; docs/testing.md"
 
@@ -166,11 +202,7 @@ help:
 .PHONY: clean clean-all
 
 clean:
-	$(RM) "$(ARTIFACTS)"/*
-	$(RM) "$(VERIFICATION_DIR)"/*
-	$(RM) "$(TEST_MODELS_DIR)" "$(TEST_RUN_DIR)" \
-		$(foreach dir,$(BUILD_DIRS),"$(dir)")
-	$(MAKE) -f "$(VIVADO_DIR)/Makefile" clean QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)"
+	@echo "Reset ALL models/references, RTL/parameter partitions, Scala/simulation outputs, FPGA builds/reports and project caches; preserve tracked files, READMEs and tools; $(if $(filter clean-all,$(MAKECMDGOALS)),remove datasets,preserve datasets)."
+	python3 -B scripts/clean.py $(if $(filter clean-all,$(MAKECMDGOALS)),--datasets)
 
 clean-all: clean
-	$(RM) "$(DATA_DIR)"/*

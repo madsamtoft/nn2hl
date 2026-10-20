@@ -2,17 +2,16 @@ package operators
 
 import chisel3._
 import chisel3.util._
-import interfaces.{TraversalOperatorIO, StreamChecks}
+import interfaces.{TraversalOperatorIO, StreamChecks, ScalarParameterResponse, LinearParameterProgress}
 import stream.TensorStream.counterWidth
 import operators.common.MAC
 import config.HardwareConfig._
-import memory.ParameterMemory
-/** Stream-fed arithmetic. Counters below index parameter memories only.
-  * Activation traversal and padding are supplied by the layer.
+
+/** Scalar dot-product arithmetic. Traversal and parameter addressing are external.
+  * last marks the final assigned neuron, independent of its global identity.
   */
-class Linear(inFeatures: Int, outFeatures: Int, weightFile: String, biasFile: String) extends Module {
+class Linear(inFeatures: Int) extends Module {
   require(inFeatures > 0)
-  require(outFeatures > 0)
   require(activationBitWidth == weightBitWidth, "MAC currently requires equal activation and weight widths")
 
   val io = IO(new TraversalOperatorIO(1, activationBitWidth, accumulatorBitWidth))
@@ -20,7 +19,6 @@ class Linear(inFeatures: Int, outFeatures: Int, weightFile: String, biasFile: St
   val readOperands :: accumulate :: drainMac :: waitMacResult :: Nil = Enum(4)
   val state = RegInit(readOperands)
 
-  val outputIndex = RegInit(0.U(counterWidth(outFeatures).W))
   val inFeature = RegInit(0.U(counterWidth(inFeatures).W))
   private val operands = Reg(chiselTypeOf(io.in.bits))
   io.in.ready := state === readOperands
@@ -30,33 +28,13 @@ class Linear(inFeatures: Int, outFeatures: Int, weightFile: String, biasFile: St
   private val lastAcc = operands.endGroup
   private val finalOutputBeat = operands.last
 
-  // Parameter memories.
-  val weightMem = Module(new ParameterMemory(weightBitWidth, outFeatures * inFeatures, weightFile))
-  val biasMem = Module(new ParameterMemory(biasBitWidth, outFeatures, biasFile))
-  weightMem.io.clock := clock
-  biasMem.io.clock := clock
-
-  val weightAddress = if (isPow2(inFeatures) || outFeatures == 1) {
-    // A power-of-two row stride reduces to disjoint channel/feature bits;
-    // a single row already has its address in inFeature. Keep those cases.
-    outputIndex * inFeatures.U + inFeature
-  } else {
-    // Other row strides synthesize a constant multiplier plus an adder.
-    // Advance with the existing feature counter after consuming the accepted
-    // operand. This prepares the next read without sharing the RAM read enable,
-    // which would let synthesis replicate the counter across the ROM banks.
-    val address = RegInit(0.U(counterWidth(outFeatures * inFeatures).W))
-    when(state === accumulate) {
-      address := Mux(finalOutputBeat, 0.U, address + 1.U)
-    }
-    address
-  }
-  weightMem.io.enable := readFire && io.in.bits.laneValid(0)
-  weightMem.io.address := weightAddress
-  biasMem.io.enable := readFire && io.in.bits.first && io.in.bits.laneValid(0)
-  biasMem.io.address := outputIndex
-  val weightRead = weightMem.io.data.asSInt
-  val biasRead = biasMem.io.data.asSInt
+  val parameters = IO(Input(new ScalarParameterResponse(weightBitWidth, biasBitWidth)))
+  val parameterProgress = IO(Output(new LinearParameterProgress(inFeatures)))
+  parameterProgress.valid := state === accumulate
+  parameterProgress.feature := inFeature
+  parameterProgress.last := finalOutputBeat
+  val weightRead = parameters.weight
+  val biasRead = parameters.bias
   val biasReg = RegInit(0.S(biasBitWidth.W))
 
   // Bias arrives one cycle after the first read request.
@@ -110,7 +88,6 @@ class Linear(inFeatures: Int, outFeatures: Int, weightFile: String, biasFile: St
     // Hold completed outputs until downstream accepts them.
     is(waitMacResult) {
       when(io.out.fire) {
-        outputIndex := Mux(finalOutputBeat, 0.U, outputIndex + 1.U)
         state := readOperands
       }
     }

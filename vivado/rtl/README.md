@@ -1,15 +1,11 @@
-# Additional board HDL
+# Optional additional HDL sources
 
-The default generated `FPGATop` already wraps `ModelTop` with UART and exposes
-`FPGA_CLK`, active-high `RESET`, `UART1_RX`, and `UART1_TX`.
-It is emitted by `make compile-model MODEL=<name> PARALLELISM=1`.
+The current physical top is `ShengtengMiniTop`, emitted by `make compile-model`.
+It wraps internal `FPGATop` with the existing 50→100 MHz PLL and lock/reset
+handling. Mini is the sole supported board target; generic/custom top overrides
+are rejected by `vivado/config.mk`.
 
-Place additional board-level Verilog, SystemVerilog, or VHDL here if you need a
-different top. This directory is loaded alongside generated RTL. Set `FPGA_TOP`
-to that module/entity name and provide matching constraints via `FPGA_XDC_DIR`.
-A custom wrapper must handle clocks, resets, clock-domain crossings, and the
-model's ready/valid tensor stream contract where applicable.
-
-For the default top, out-of-context synthesis needs
-`FPGA_CLOCK_PORT=FPGA_CLK`. See [FPGA workflow](../../docs/fpga.md) for generation,
-synthesis, board builds, and programming.
+`vivado/scripts/project.tcl` loads Verilog/SystemVerilog/VHDL in this directory alongside the
+generated RTL. It is an optional source directory, not an alternative board
+selection mechanism. Keep production BlackBox resources in `src/main/resources/`
+and vendor clock generation in Tcl. See [FPGA operation](../../docs/fpga.md).

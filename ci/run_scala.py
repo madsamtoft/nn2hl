@@ -33,6 +33,8 @@ def check_reports(directory, expected, model_nodes=None):
         raise RuntimeError(f"Selected suites did not all run: expected={sorted(expected)}, actual={sorted(found)}")
     if model_nodes is not None and found["generator.ModelReferenceTest"] != model_nodes:
         raise RuntimeError("Node suite did not verify every expanded model node")
+    if model_nodes is not None and found["top.ModelTopTest"] != 2:
+        raise RuntimeError("Complete-model suite must run both ordinary reference and protocol stress tests")
     print(f"Verified {len(found)} suites and {sum(found.values())} tests: {found}", flush=True)
     return found
 
@@ -42,10 +44,11 @@ def main():
     parser.add_argument("group", choices=("unit", "model"))
     parser.add_argument("--model", default="ci_chain_int8")
     parser.add_argument("--source", choices=("integer", "onnx"), default="integer")
+    parser.add_argument("--parallelism", type=int, choices=(1, 2, 4), default=1)
     args = parser.parse_args()
     inventory = json.loads(Path("ci/scala-suites.json").read_text())
     selected = inventory[args.group]
-    flags = ["-Dsimulator=verilator", "-Dparallelism=1", "-Dtests=2", "-Dnn2hl.verify=true",
+    flags = ["-Dsimulator=verilator", f"-Dparallelism={args.parallelism}", "-Dtests=2", "-Dnn2hl.verify=true",
              "-DrequantizeFractionalBits=32", "-DsoftmaxFractionalBits=24",
              f"-Dmodel={args.model}", f"-DreferenceSource={args.source}"]
     subprocess.run(["sbt", *flags, "ciDiscover"], check=True)
@@ -63,11 +66,10 @@ def main():
     reports = Path("target/test-reports")
     if reports.exists():
         shutil.rmtree(reports)
-    # Shared pseudo-random helpers and simulator output paths require serial suites.
-    subprocess.run(["sbt", *flags, "set Test / parallelExecution := false",
-                    "testOnly " + " ".join(selected)], check=True)
+    # build.sbt owns the serial-suite policy for CI, Make and direct sbt runs.
+    subprocess.run(["sbt", *flags, "testOnly " + " ".join(selected)], check=True)
     counts = check_reports(reports, selected, model_nodes)
-    destination = Path("build/ci-results") / f"{args.group}-{args.model}-{args.source}"
+    destination = Path("build/ci-results") / f"{args.group}-{args.model}-{args.source}-p{args.parallelism}"
     destination.mkdir(parents=True, exist_ok=True)
     shutil.copytree(reports, destination / "reports", dirs_exist_ok=True)
     (destination / "counts.json").write_text(json.dumps(counts, indent=2) + "\n")

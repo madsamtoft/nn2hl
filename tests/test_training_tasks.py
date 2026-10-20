@@ -21,6 +21,16 @@ from training.quantization import prepare_qat
 
 
 class TrainingTasksTest(unittest.TestCase):
+    def test_device_selection(self):
+        with patch.object(torch.cuda, 'is_available', return_value=True):
+            self.assertEqual(train.get_device('auto'), torch.device('cuda'))
+            self.assertEqual(train.get_device('cuda'), torch.device('cuda'))
+            self.assertEqual(train.get_device('cpu'), torch.device('cpu'))
+        with patch.object(torch.cuda, 'is_available', return_value=False):
+            self.assertEqual(train.get_device('auto'), torch.device('cpu'))
+            with self.assertRaisesRegex(RuntimeError, 'CUDA requested but unavailable'):
+                train.get_device('cuda')
+
     def test_normalization(self):
         torch.testing.assert_close(normalize_images(torch.tensor([0., .5, 1.])),
                                    torch.tensor([-1., 0., 1.]))

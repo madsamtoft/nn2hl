@@ -5,10 +5,52 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd -- "$script_dir/../.." && pwd)"
 license_file="${FPGA_LICENSE_FILE:-$HOME/.licenses/xilinx/Xilinx.lic}"
 
+for (( index=1; index <= $#; index++ )); do
+    if [[ "${!index}" == -mode ]]; then
+        next=$((index + 1))
+        if [[ "${!next:-}" == gui ]]; then
+            echo 'Vivado GUI is unavailable in this headless Docker/Colima runtime. Use make fpga-project-check.' >&2
+            exit 2
+        fi
+    fi
+done
+if ! command -v docker >/dev/null 2>&1; then
+    echo 'Docker CLI is missing. Start the existing Colima/Docker Vivado environment.' >&2
+    exit 3
+fi
+if ! docker info >/dev/null 2>&1; then
+    echo 'Docker/Colima service is unavailable or inaccessible. Check docker context and start the existing VM.' >&2
+    exit 3
+fi
+if ! docker image inspect "${FPGA_DOCKER_IMAGE:-vivado-runtime:2026.1-rosetta}" >/dev/null 2>&1; then
+    echo "Vivado Docker image is missing: ${FPGA_DOCKER_IMAGE:-vivado-runtime:2026.1-rosetta}. No image is installed automatically." >&2
+    exit 3
+fi
+for volume in "${FPGA_DOCKER_INSTALL_VOLUME:-vivado-2026.1}" "${FPGA_DOCKER_USER_VOLUME:-vivado-2026.1-user}"; do
+    if ! docker volume inspect "$volume" >/dev/null 2>&1; then
+        echo "Required Vivado Docker volume is missing: $volume" >&2
+        exit 3
+    fi
+done
+
 if [[ ! -f "$license_file" ]]; then
     echo "Vivado license file not found: $license_file. Set FPGA_LICENSE_FILE to your existing license." >&2
     exit 1
 fi
+
+# Make uses repository-relative paths. Also translate explicit absolute host
+# paths and KEY=path arguments inside this mount; never guess paths outside it.
+vivado_args=()
+for arg in "$@"; do
+    if [[ "$arg" == "$repo_root" || "$arg" == "$repo_root/"* ]]; then
+        arg="/workspace${arg#"$repo_root"}"
+    elif [[ "$arg" == *="${repo_root}" || "$arg" == *="${repo_root}/"* ]]; then
+        key="${arg%%=*}"
+        value="${arg#*=}"
+        arg="$key=/workspace${value#"$repo_root"}"
+    fi
+    vivado_args+=("$arg")
+done
 
 # Mount the entire repository so generated RTL and artifacts are both available.
 exec docker run --rm --platform linux/amd64 \
@@ -20,4 +62,4 @@ exec docker run --rm --platform linux/amd64 \
     -v "${FPGA_DOCKER_USER_VOLUME:-vivado-2026.1-user}:/root/.Xilinx" \
     -v "$repo_root:/workspace" -w /workspace \
     "${FPGA_DOCKER_IMAGE:-vivado-runtime:2026.1-rosetta}" \
-    bash -lc 'source "$FPGA_DOCKER_SETTINGS"; export LD_PRELOAD=/opt/udev_stub.so; export LD_LIBRARY_PATH=/opt/udev-stub:${LD_LIBRARY_PATH:-}; exec vivado "$@"' -- "$@"
+    bash -lc 'set -e; test -r "$FPGA_DOCKER_SETTINGS" || { echo "Vivado settings not readable: $FPGA_DOCKER_SETTINGS" >&2; exit 4; }; source "$FPGA_DOCKER_SETTINGS"; export LD_PRELOAD=/opt/udev_stub.so; export LD_LIBRARY_PATH=/opt/udev-stub:${LD_LIBRARY_PATH:-}; exec vivado "$@"' -- "${vivado_args[@]}"

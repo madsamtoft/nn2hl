@@ -4,7 +4,6 @@ import chisel3._
 import control._
 import chiseltest._
 import org.scalatest.flatspec.AnyFlatSpec
-import operators.MemoryHarness._
 
 /** A combinational, read-only vector containing values 0 through 63. */
 class WindowMemoryHarness extends Module {

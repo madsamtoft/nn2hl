@@ -1,6 +1,6 @@
 import argparse
-import hashlib
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -24,6 +24,7 @@ from reference.onnx_reference import (
 from reference.graph import (
     generate_node_references,
 )
+from reference.provenance import sha256, vector_paths
 
 ROOT = Path(__file__).resolve().parent.parent
 ARTIFACTS = ROOT / "artifacts"
@@ -42,6 +43,8 @@ def parse_args(argv=None):
     return parser.parse_args(argv)
 
 def generate_model(model_name, tests, seed, config, reference_source="integer"):
+    if type(tests) is not int or tests <= 0:
+        raise ValueError(f"Reference test count must be positive, got {tests}")
     if reference_source not in {"integer", "onnx"}:
         raise ValueError(f"Unknown reference source: {reference_source}")
     # Paths
@@ -63,6 +66,7 @@ def generate_model(model_name, tests, seed, config, reference_source="integer"):
 
     # Load model metadata
     model_json = load_model_json(model_name)
+    expected_paths = list(vector_paths(model_json, tests))  # Reject name collisions before writing.
     parameters = load_parameters(model_json, model_name)
     input_shape = model_json["inputs"][0]["shape"]
 
@@ -93,6 +97,10 @@ def generate_model(model_name, tests, seed, config, reference_source="integer"):
     print(f"Vectors:     {output_directory}")
 
     comparisons = []
+    # A failed/interrupted run must never leave an apparently complete cohort.
+    marker = output_directory / '.reference-in-progress'
+    marker.write_text(f"model={model_name} source={reference_source} tests={tests}\n")
+    manifest_path.unlink(missing_ok=True)
     for test_index in range(tests):
         # Generate quantized input identically in both modes.
         quantized_input = rng.integers(input_min, input_max + 1,
@@ -138,10 +146,9 @@ def generate_model(model_name, tests, seed, config, reference_source="integer"):
         write_hex(model_output_path, expected)
         print(f"[{test_index:03d}] {model_input_path.name} -> {model_output_path.name}")
 
-    def sha256(path):
-        return hashlib.sha256(path.read_bytes()).hexdigest()
-
     manifest = {
+        "schema_version": 2,
+        "test_indices": list(range(tests)),
         "reference_source": reference_source,
         "node_reference_source": "integer",
         "model": model_name,
@@ -164,8 +171,22 @@ def generate_model(model_name, tests, seed, config, reference_source="integer"):
             p["file"]: sha256(ARTIFACTS / model_name / p["file"])
             for p in model_json["parameters"].values()
         },
+        "vector_sha256": {path.as_posix(): sha256(output_directory / path) for path in expected_paths},
     }
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
+    # Remove only obsolete generated HEX pairs; unrelated files are never deleted.
+    expected = set(expected_paths)
+    for path in output_directory.rglob('*.hex'):
+        relative = path.relative_to(output_directory)
+        owned = len(relative.parts) == 1 or (len(relative.parts) == 3 and relative.parts[0] == 'nodes')
+        if (owned and re.fullmatch(r'(input|output)_\d+\.hex', path.name) and relative not in expected):
+            path.unlink()
+    for directory in (output_directory / 'nodes').glob('*'):
+        if directory.is_dir() and not directory.is_symlink() and not any(directory.iterdir()):
+            directory.rmdir()
+    temporary_manifest = output_directory / '.reference.json.tmp'
+    temporary_manifest.write_text(json.dumps(manifest, indent=2) + "\n")
+    temporary_manifest.replace(manifest_path)
+    marker.unlink()
 
 def main():
     args = parse_args()

@@ -67,7 +67,8 @@ class QuantizationTransitionSpec extends AnyFlatSpec with ChiselScalatestTester 
       Files.writeString(path, json)
       val model = ModelLoader.loadFrom(path)
       assert(model.nodes.collect { case q: RequantizeNode => q.inputZeroPoint } == Seq(5, -3))
-      assert(ExecutionPlan.build(model).stages.size == 4)
+      assert(ExecutionPlan.build(model).stages.size == 1)
+      assert(ExecutionPlan.build(model, eliminateViews = false).stages.size == 4)
       test(new ModelExecutor(model, 1)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         dut.io.in.valid.poke(false.B)
         dut.io.out.ready.poke(false.B)

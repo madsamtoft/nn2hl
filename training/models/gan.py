@@ -17,32 +17,16 @@ class Generator(nn.Module): # noise -> generated 28x28 image
     def __init__(self):
         super().__init__()
 
-        self.fc1 = nn.Linear(
-            100,
-            256,
-        )
-
+        self.fc1 = nn.Linear(100, 256)
         self.relu1 = nn.ReLU()
 
-        self.fc2 = nn.Linear(
-            256,
-            512,
-        )
-
+        self.fc2 = nn.Linear(256, 512)
         self.relu2 = nn.ReLU()
 
-        self.fc3 = nn.Linear(
-            512,
-            1024,
-        )
-
+        self.fc3 = nn.Linear(512, 912)
         self.relu3 = nn.ReLU()
 
-        self.fc4 = nn.Linear(
-            1024,
-            28 * 28,
-        )
-
+        self.fc4 = nn.Linear(912, 28 * 28)
         self.tanh = nn.Tanh()
 
     def forward(self, x):

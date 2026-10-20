@@ -101,6 +101,8 @@ jobs:
           tar -xzf build/ci-fixtures.tar.gz
           python -m ci.check_references
           python -m ci.run_scala model --model ci_chain_int8 --source integer
+          python -m ci.run_scala model --model ci_chain_int8 --source integer --parallelism 2
+          python -m ci.run_scala model --model ci_chain_int8 --source integer --parallelism 4
           python -m ci.run_scala model --model ci_chain_int8 --source onnx
           python -m ci.run_scala model --model ci_softmax_int8 --source integer
       - uses: actions/upload-artifact@v4

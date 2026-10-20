@@ -20,17 +20,24 @@ endif
 MODELS := simple_mnist mnist mlp denoising_cnn gan 
 
 MODEL         ?= simple_mnist
-QUANT_MODEL   ?= $(if $(filter gan,$(MODEL)),gan_generator_int8,$(MODEL)_int8)
+QUANT_MODEL   ?= $(if $(filter %_int8,$(MODEL)),$(MODEL),$(if $(filter gan,$(MODEL)),gan_generator_int8,$(MODEL)_int8))
 DATASET       ?= mnist
 ONNX_FILES    ?=
 
 BATCH_SIZE    ?= 64
 EPOCHS        ?= 5
 LEARNING_RATE ?= 1e-3
+DEVICE        ?= cpu
 
+# Physical workflows prepare absent references; existing cohorts are never resized.
+ifneq ($(filter fpga-verify fpga-sweep,$(MAKECMDGOALS)),)
+TEST_VECTORS ?= 10
+REFERENCE_SEED ?= 0
+endif
 TEST_VECTORS ?= 1
 REFERENCE_SOURCE ?= integer
 REFERENCE_SEED ?=
+ALLOW_LEGACY_REFERENCES ?= false
 PARALLELISM  ?= 1
 VERIFY       ?= false
 SIMULATOR    ?= verilator
@@ -45,7 +52,8 @@ TEST_MODELS_DIR  := src/test/resources/models
 TEST_RUN_DIR     := test_run_dir
 VERIFICATION_DIR := verification/vectors
 
-BUILD_DIRS := target project/target project/project/target generated
+# Cleanup ownership is fixed in scripts/clean.py; build-path overrides never
+# become deletion arguments.
 
 # ============================================================================
 # Tools
@@ -59,15 +67,10 @@ SBT = sbt \
 	-Dparallelism=$(PARALLELISM) \
 	-Dsimulator=$(SIMULATOR) \
 	-DreferenceSource=$(REFERENCE_SOURCE) \
+	-Dnn2hl.allowLegacyReferences=$(ALLOW_LEGACY_REFERENCES) \
 	-DrequantizeFractionalBits=$(REQUANTIZE_FRACTIONAL_BITS) \
 	-DsoftmaxFractionalBits=$(SOFTMAX_FRACTIONAL_BITS) \
 	-Dnn2hl.verify=$(VERIFY)
-
-# ============================================================================
-# FPGA
-# ============================================================================
-
-PART ?= xc7a200tfbv484-1
 
 # ============================================================================
 # Fixed-point precision

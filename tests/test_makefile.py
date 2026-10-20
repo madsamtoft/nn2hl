@@ -25,7 +25,7 @@ def record(event):
         log.write(json.dumps({'event': event, 'args': arguments, 'cwd': os.getcwd()}) + '\\n')
 
 record('start')
-if module == 'training.train':
+if module in ('training.train', 'sbt'):
     time.sleep(0.15)
 if module == os.environ.get('MAKE_STUB_FAIL_MODULE'):
     record('failed')
@@ -44,7 +44,8 @@ class MakefileTest(unittest.TestCase):
         shutil.copy2(ROOT / 'config.mk', self.directory / 'config.mk')
         for name in ('training', 'extract', 'vivado'):
             (self.directory / name).mkdir()
-        for name in ('training/Makefile', 'extract/Makefile', 'vivado/targets.mk'):
+        for name in ('training/Makefile', 'extract/Makefile', 'vivado/Makefile',
+                     'vivado/targets.mk', 'vivado/config.mk'):
             shutil.copy2(ROOT / name, self.directory / name)
         stub = self.directory / 'command_stub.py'
         stub.write_text(COMMAND_STUB)
@@ -58,6 +59,11 @@ class MakefileTest(unittest.TestCase):
         environment['MAKE_STUB_LOG'] = str(self.log_path)
         environment.pop('MAKE_STUB_FAIL_MODULE', None)
         for name in ('MAKEFLAGS', 'MFLAGS', 'GNUMAKEFLAGS'):
+            environment.pop(name, None)
+        # Default-value assertions must not inherit a developer's training settings.
+        # Tests of environment precedence opt in through environment_overrides.
+        for name in ('MODEL', 'DATASET', 'BATCH_SIZE', 'EPOCHS', 'LEARNING_RATE',
+                     'DEVICE', 'ONNX_FILES'):
             environment.pop(name, None)
         environment.update(environment_overrides or {})
         if fail_module:
@@ -87,7 +93,8 @@ class MakefileTest(unittest.TestCase):
         ])
         self.assertEqual(records[0]['args'], [
             '-m', 'training.train', '--model', 'gan', '--dataset', 'mnist',
-            '--batch-size', '7', '--epochs', '2', '--learning-rate', '0.005',
+            '--batch-size', '7', '--epochs', '2', '--device', 'cpu',
+            '--learning-rate', '0.005',
         ])
         self.assertEqual(records[2]['args'], ['-m', 'training.extract', '--model', 'gan'])
 
@@ -123,13 +130,20 @@ class MakefileTest(unittest.TestCase):
                 self.assertEqual(records[0]['cwd'], str(self.directory.resolve()))
 
     def test_environment_defaults_and_command_line_precedence(self):
-        result = self.run_make('train', 'EPOCHS=2', environment_overrides={
-            'MODEL': 'mlp', 'EPOCHS': '9', 'LEARNING_RATE': '0.02'})
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        arguments = self.records()[0]['args']
-        for option, value in [('--model', 'mlp'), ('--epochs', '2'),
-                              ('--learning-rate', '0.02')]:
-            self.assertEqual(arguments[arguments.index(option) + 1], value)
+        for target in (('train',), ('-C', 'training', 'train'), ('-j4', 'train-onnx')):
+            for device_override in ((), ('DEVICE=cpu',)):
+                with self.subTest(target=target, device_override=device_override):
+                    self.log_path.unlink(missing_ok=True)
+                    result = self.run_make(*target, 'EPOCHS=2', *device_override,
+                                           environment_overrides={
+                                               'MODEL': 'mlp', 'EPOCHS': '9',
+                                               'LEARNING_RATE': '0.02', 'DEVICE': 'cuda'})
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    arguments = self.records()[0]['args']
+                    for option, value in [('--model', 'mlp'), ('--epochs', '2'),
+                                          ('--learning-rate', '0.02'),
+                                          ('--device', 'cpu' if device_override else 'cuda')]:
+                        self.assertEqual(arguments[arguments.index(option) + 1], value)
 
     def test_help_does_not_run_python(self):
         for directory in ('.', 'training', 'extract'):
@@ -137,6 +151,181 @@ class MakefileTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertTrue(result.stdout)
         self.assertEqual(self.records(), [])
+
+    def test_mini_is_the_only_board_and_forwards_baud(self):
+        result = self.run_make('-n', 'compile-model', 'FPGA_BAUD_RATE=57600')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('runMain top.ShengtengMiniTop simple_mnist_int8 1 100 57600 '
+                      'generated/fpga/simple_mnist_int8/p1', result.stdout)
+        self.assertIn('-m scripts.fpga_identity', result.stdout)
+        for override in ('FPGA_PROFILE=legacy', 'FPGA_PROFILE=shengteng_pro', 'FPGA_TOP=FPGATop',
+                         'FPGA_CLOCKING=0', 'CLOCK_OUTPUT_MHZ=125'):
+            result = self.run_make('-n', 'compile-model', override)
+            self.assertNotEqual(result.returncode, 0, override)
+
+    def test_p8_elaboration_and_board_outputs_use_the_same_parallelism(self):
+        result = self.run_make('-n', 'fpga-project', 'QUANT_MODEL=simple_mnist_int8',
+                               'PARALLELISM=8', 'FPGA_RUNTIME=wsl')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('runMain top.ShengtengMiniTop simple_mnist_int8 8 100 115200 '
+                      'generated/fpga/simple_mnist_int8/p8/', result.stdout)
+        self.assertIn('vivado/build/simple_mnist_int8/p8/', result.stdout)
+        self.assertIn('vivado-wsl.sh', result.stdout)
+        self.assertNotIn('CORE_XDC=""', result.stdout)
+        result = self.run_make('-n', 'compile-model', 'FPGA_PART=other-part')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('requires an explicit FPGA_XDC_DIR', result.stderr)
+
+    def test_physical_targets_select_runner_and_propagate_configuration(self):
+        for target, mode in [('verify-uart', 'uart'), ('fpga-verify', 'verify'), ('fpga-sweep', 'sweep')]:
+            result = self.run_make('-n', target, 'MODEL=gan', 'PARALLELISM=4', 'UART_PORT=fake',
+                                   'MODELS=mnist gan', 'PARALLELISMS=1 4')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('-m scripts.fpga_verify ' + mode, result.stdout)
+            self.assertIn('--port "fake"', result.stdout)
+            self.assertNotIn('runMain', result.stdout)
+            self.assertNotIn('--reference-vectors', result.stdout)
+            self.assertNotIn('--seed', result.stdout)
+            self.assertNotIn('--tests', result.stdout)
+            if mode == 'sweep':
+                self.assertIn('--models mnist gan', result.stdout)
+                self.assertIn('--parallelisms 1 4', result.stdout)
+            else:
+                self.assertIn('--quant-model "gan_generator_int8"', result.stdout)
+
+    def test_quantized_model_name_does_not_gain_a_second_suffix(self):
+        result = self.run_make('-n', 'verify-uart', 'MODEL=mnist_int8')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('--quant-model "mnist_int8"', result.stdout)
+        self.assertNotIn('mnist_int8_int8', result.stdout)
+
+    def test_reference_preparation_only_never_trains(self):
+        result = self.run_make('-n', 'reference', 'REFERENCE_PREPARE_ONLY=1')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('verification/generate_reference.py', result.stdout)
+        self.assertNotIn('training.train', result.stdout)
+        self.assertNotIn('training.extract', result.stdout)
+
+    def test_reference_count_controls_generation_but_never_uart_selection(self):
+        result = self.run_make('-n', 'reference-only', 'MODEL=mnist', 'TEST_VECTORS=17')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('--tests 17', result.stdout)
+        for target in ('verify-uart', 'fpga-verify', 'fpga-sweep'):
+            result = self.run_make('-n', target, 'MODEL=mnist', 'TEST_VECTORS=17', 'FPGA_REFERENCE_VECTORS=3')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn('--reference-vectors', result.stdout)
+            self.assertNotIn('--tests', result.stdout)
+            if target == 'verify-uart':
+                self.assertNotIn('--prepare-vectors', result.stdout)
+                self.assertNotIn('--prepare-seed', result.stdout)
+            else:
+                self.assertIn('--prepare-vectors 17', result.stdout)
+                self.assertIn('--prepare-seed 0', result.stdout)
+
+    def test_physical_preparation_defaults_and_seed_override(self):
+        for target in ('fpga-verify', 'fpga-sweep'):
+            result = self.run_make('-n', target)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('--prepare-vectors 10 --prepare-seed 0', result.stdout)
+            result = self.run_make('-n', target, 'TEST_VECTORS=5', 'REFERENCE_SEED=42')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('--prepare-vectors 5 --prepare-seed 42', result.stdout)
+
+    def test_physical_runner_inherits_selected_python_and_training_options(self):
+        (self.directory / 'command_stub.py').write_text('''import json
+import os
+from pathlib import Path
+keys = ('PYTHON', 'DATASET', 'BATCH_SIZE', 'EPOCHS', 'LEARNING_RATE', 'DEVICE')
+Path(os.environ['MAKE_STUB_LOG']).write_text(json.dumps({k: os.environ.get(k) for k in keys}) + '\\n')
+''')
+        for target in ('fpga-verify', 'fpga-sweep'):
+            result = self.run_make(target, 'EPOCHS=2', 'BATCH_SIZE=7', 'LEARNING_RATE=0.005',
+                                   'DATASET=mnist', 'DEVICE=cpu')
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(self.records(), [dict(PYTHON=self.python_command, DATASET='mnist',
+                             BATCH_SIZE='7', EPOCHS='2', LEARNING_RATE='0.005', DEVICE='cpu')])
+
+    def vivado_stage_stub(self):
+        (self.directory / 'vivado/Makefile').write_text('''include vivado/config.mk
+.PHONY: project synth build gui check
+project synth build gui check:
+\t$(PYTHON) -m vivado_stage $@ --model "$(QUANT_MODEL)" --p "$(PARALLELISM)" --xpr "$(FPGA_PROJECT_FILE)"
+''')
+
+    def test_build_and_gui_run_once_in_dependency_order_under_parallel_make(self):
+        self.vivado_stage_stub()
+        for goals in (('fpga-build', 'fpga-gui'), ('-j4', 'fpga-build', 'fpga-gui'),
+                      ('-j4', 'fpga-gui', 'fpga-build'), ('-j4', 'fpga-build', 'fpga-project-check')):
+            with self.subTest(goals=goals):
+                self.log_path.unlink(missing_ok=True)
+                result = self.run_make(*goals, 'MODEL=mnist', 'PARALLELISM=4')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                records = self.records()
+                check = [r for r in records if '--check' in r['args']]
+                self.assertEqual(len(check), 2)  # one start and one finish, one RTL check
+                stages = [r for r in records if r['args'][:2] == ['-m', 'vivado_stage']]
+                last = 'check' if 'fpga-project-check' in goals else 'gui'
+                self.assertEqual([(r['event'], r['args'][2]) for r in stages],
+                                 [('start', 'build'), ('finish', 'build'), ('start', last), ('finish', last)])
+                for record in stages:
+                    self.assertIn('mnist_int8', record['args'])
+                    self.assertIn('4', record['args'])
+                    self.assertIn('vivado/build/mnist_int8/p4/xc7a200tfbv484-2/ShengtengMiniTop/board/project/nn_mnist_int8.xpr', record['args'])
+
+    def test_gui_project_creation_and_existing_only_have_distinct_dependencies(self):
+        self.vivado_stage_stub()
+        for target, expected in (('fpga-gui', ['project', 'gui']), ('fpga-gui-only', ['gui']),
+                                 ('fpga-project-check', ['check'])):
+            with self.subTest(target=target):
+                self.log_path.unlink(missing_ok=True)
+                result = self.run_make('-j4', target, 'MODEL=mnist', 'PARALLELISM=4')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual([r['args'][2] for r in self.records()
+                                  if r['event'] == 'start' and r['args'][:2] == ['-m', 'vivado_stage']], expected)
+
+    def test_failed_build_cannot_launch_gui(self):
+        self.vivado_stage_stub()
+        result = self.run_make('-j4', 'fpga-build', 'fpga-gui', fail_module='vivado_stage')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(any(r['args'][:3] == ['-m', 'vivado_stage', 'gui'] for r in self.records()))
+
+    def test_vivado_failure_invalidates_acceptance_and_keeps_diagnostics(self):
+        shutil.copy2(ROOT / 'vivado/Makefile', self.directory / 'vivado/Makefile')
+        scripts = self.directory / 'vivado/scripts'
+        scripts.mkdir()
+        shutil.copy2(ROOT / 'vivado/scripts/collect_messages.sh', scripts / 'collect_messages.sh')
+        fake = self.directory / 'fake-vivado'
+        fake.write_text('''#!/usr/bin/env python3
+from pathlib import Path
+import sys
+Path(sys.argv[sys.argv.index('-log') + 1]).write_text('ERROR: simulated Vivado execution failure\\n')
+raise SystemExit(7)
+''')
+        fake.chmod(0o755)
+        board = self.directory / 'vivado/build/selected/p4/board'
+        board.mkdir(parents=True)
+        (board / 'build-receipt.txt').write_text('old success')
+        (board / 'nn_simple_mnist_int8.bit').write_text('old bitstream')
+        result = self.run_make('-f', 'vivado/Makefile', 'build', 'FPGA_RUNTIME=native',
+                               'FPGA_BUILD_ROOT=vivado/build/selected/p4', f'FPGA_VIVADO_LINUX={fake}')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((board / 'build-receipt.txt').exists())
+        self.assertFalse((board / 'nn_simple_mnist_int8.bit').exists())
+        logs = list((board / 'logs').glob('build-*.log'))
+        self.assertEqual(len(logs), 1)
+        self.assertIn('simulated Vivado execution failure', logs[0].read_text())
+
+    def test_gui_runtime_selection_uses_exact_project_and_native_windows_arguments(self):
+        shutil.copy2(ROOT / 'vivado/Makefile', self.directory / 'vivado/Makefile')
+        for settings, expected in ((('FPGA_RUNTIME=native', 'FPGA_VIVADO_LINUX=/tools/vivado'), '"/tools/vivado" -mode gui'),
+                                   (('FPGA_RUNTIME=native', 'OS=Windows_NT'), 'MSYS2_ARG_CONV_EXCL'),
+                                   (('FPGA_RUNTIME=docker',), 'GUI launching is unavailable')):
+            with self.subTest(settings=settings):
+                result = self.run_make('-n', 'fpga-gui-only', 'MODEL=mnist', 'PARALLELISM=4', *settings)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(expected, result.stdout)
+                self.assertIn('mnist_int8/p4/xc7a200tfbv484-2/ShengtengMiniTop/board/project/nn_mnist_int8.xpr', result.stdout)
+                self.assertNotIn('find ', result.stdout)
 
     def test_dependency_installation_is_explicit(self):
         result = self.run_make('ensure-dependencies')
@@ -157,11 +346,22 @@ class MakefileTest(unittest.TestCase):
             self.assertNotIn('pip install', result.stdout)
         self.assertEqual(self.records(), [])
 
+    def test_parallel_test_goals_use_serial_sbt_processes(self):
+        result = self.run_make('-j4', 'test-model', 'test-nodes', 'test-operators',
+                               f'SBT={self.python_command} sbt', 'PARALLELISM=4')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        expected = []
+        for suite in ('top.ModelTopTest', 'generator.ModelReferenceTest', 'operators.*'):
+            for event in ('start', 'finish'):
+                expected.append((event, ['sbt', f'testOnly {suite}']))
+        self.assertEqual([(r['event'], r['args']) for r in self.records()], expected)
+
     def test_standalone_training_and_cli_forwarding(self):
         cases = [
             (('train', 'MODEL=mlp'), [
                 '-m', 'training.train', '--model', 'mlp', '--dataset', 'mnist',
-                '--batch-size', '64', '--epochs', '5', '--learning-rate', '1e-3',
+                '--batch-size', '64', '--epochs', '5', '--device', 'cpu',
+                '--learning-rate', '1e-3',
             ]),
             (('extract', 'MODEL=gan'), ['-m', 'training.extract', '--model', 'gan']),
             (('extract', 'MODEL=gan', 'ONNX_FILES=first.onnx second.onnx'),

@@ -98,7 +98,7 @@ class SequentialExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  it should "chain pooling and ReLU, materialize flatten, and restart" in {
+  it should "chain pooling and ReLU across a flatten alias and restart" in {
     check(pool = true, lanes = 1)
   }
   it should "chain a sequential-only prefix with no overlapping memory stages" in {

@@ -45,24 +45,35 @@ private[control] object TraversalMath {
 /** Registered activation addresses; runtime updates use only constant additions. */
 class SequentialTraversal(p: Sequential, parallelism: Int, capacity: Int, dataWidth: Int,
                           physicalLayout: Boolean = false,
-                          staticChannelStride: Option[Int] = None) extends Module {
+                          staticChannelStride: Option[Int] = None,
+                          staticLayout: StorageLayout = StorageLayout.Packed) extends Module {
   require(parallelism > 0 && capacity >= p.elements && dataWidth > 0)
   require(!(physicalLayout && staticChannelStride.nonEmpty), "A traversal uses either a dynamic or a static physical layout")
   staticChannelStride.foreach { stride =>
     require(p.shape.length > 1, "A statically spaced tensor must have channel and element dimensions")
     require(stride >= p.shape.tail.product, "Physical channel stride must cover one logical channel")
   }
+  require(staticLayout == StorageLayout.Packed || (!physicalLayout && staticChannelStride.isEmpty),
+    "A traversal uses one physical layout description")
+  private val blocks = staticLayout match {
+    case StorageLayout.Packed => staticChannelStride.map(p.shape.tail.product -> _)
+    case StorageLayout.ChannelSpaced(elements, stride) => Some(elements -> stride)
+  }
+  blocks.foreach { case (elements, stride) =>
+    require(p.elements % elements == 0, "Physical blocks must cover the complete tensor")
+    require(BigInt(p.elements / elements - 1) * stride + elements <= capacity,
+      "Physical tensor exceeds activation memory capacity")
+  }
   val io = IO(new TraversalIO(parallelism, capacity, dataWidth, physicalLayout))
   private val addressWidth = counterWidth(capacity)
-  private def physical(address: UInt): UInt = staticChannelStride match {
-    case Some(stride) =>
-      val channelElements = p.shape.tail.product
+  private def physical(address: UInt): UInt = blocks match {
+    case Some((channelElements, stride)) =>
       val channelGap = stride - channelElements
       if (channelGap == 0) address
       else {
         // Planned execution fixes the tensor geometry before elaboration.  Avoid
         // the generic runtime divide/remainder mapping at this memory boundary.
-        val offset = MuxCase(0.U(addressWidth.W), (1 until p.shape.head).reverse.map { channel =>
+        val offset = MuxCase(0.U(addressWidth.W), (1 until p.elements / channelElements).reverse.map { channel =>
           (address >= (channel * channelElements).U) -> (channel * channelGap).U(addressWidth.W)
         })
         (address + offset)(addressWidth - 1, 0)
@@ -71,7 +82,38 @@ class SequentialTraversal(p: Sequential, parallelism: Int, capacity: Int, dataWi
   }
   io.request := 0.U.asTypeOf(io.request)
 
-  p.broadcastOutputs match {
+  if (blocks.exists { case (elements, stride) => stride > elements } &&
+      parallelism == 1 && p.axis.isEmpty && p.passes == 1 && !p.finalFlatPass) {
+    // Keep the original block boundaries after a logical Flatten/Reshape. Only
+    // constant increments feed the address register; the RAM sees its output.
+    val (elements, stride) = blocks.get
+    val outputs = p.broadcastOutputs.getOrElse(1)
+    val feature = RegInit(0.U(counterWidth(p.elements).W))
+    val blockPosition = RegInit(0.U(counterWidth(elements).W))
+    val address = RegInit(0.U(addressWidth.W))
+    val output = RegInit(0.U(counterWidth(outputs).W))
+    val end = feature === (p.elements - 1).U
+    val blockEnd = blockPosition === (elements - 1).U
+    io.request.address(0) := address
+    io.request.enable(0) := true.B
+    io.request.laneValid(0) := true.B
+    io.request.first := feature === 0.U
+    io.request.endGroup := end
+    io.request.last := end && output === (outputs - 1).U
+    when(io.advance) {
+      feature := Mux(end, 0.U, addConstant(feature, 1))
+      blockPosition := Mux(end || blockEnd, 0.U, addConstant(blockPosition, 1))
+      address := Mux(end, 0.U, Mux(blockEnd,
+        addConstant(address, BigInt(stride) - elements + 1), addConstant(address, 1)))
+      when(end) { output := Mux(output === (outputs - 1).U, 0.U, addConstant(output, 1)) }
+    }
+    when(io.start) {
+      feature := 0.U
+      blockPosition := 0.U
+      address := 0.U
+      output := 0.U
+    }
+  } else p.broadcastOutputs match {
     case Some(outputs) =>
       // All active result lanes share one activation feature address.
       val addressReg = RegInit(0.U(addressWidth.W))

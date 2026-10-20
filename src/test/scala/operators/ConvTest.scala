@@ -42,7 +42,7 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
     //   [4, 5, 7, 8] -> 4 + 8 = 12
     //   [5, 6, 8, 9] -> 5 + 9 = 14
 
-    test(new Conv(
+    test(new generator.StoredConv(
       inChannels = 1,
       outChannels = 1,
       height = 3,

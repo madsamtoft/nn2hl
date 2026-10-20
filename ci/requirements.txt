@@ -4,3 +4,4 @@ onnx==1.22.0
 onnxruntime==1.29.0
 onnxscript==0.7.1
 PyYAML==6.0.3
+pyserial==3.5

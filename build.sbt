@@ -1,6 +1,8 @@
 scalaVersion := "2.13.14"
 
 Test / fork := true
+// Shared simulator paths and seeded test helpers require serial suites.
+Test / parallelExecution := false
 Test / javaOptions ++= Seq(
   "-Xmx4G"
 ) ++ Seq(
@@ -9,10 +11,13 @@ Test / javaOptions ++= Seq(
   sys.props.get("parallelism").map(v => s"-Dparallelism=$v"),
   sys.props.get("simulator").map(v => s"-Dsimulator=$v"),
   sys.props.get("referenceSource").map(v => s"-DreferenceSource=$v"),
+  sys.props.get("nn2hl.allowLegacyReferences").map(v => s"-Dnn2hl.allowLegacyReferences=$v"),
+  sys.props.get("nn2hl.referencePython").map(v => s"-Dnn2hl.referencePython=$v"),
   sys.props.get("requantizeFractionalBits").map(v => s"-DrequantizeFractionalBits=$v"),
   sys.props.get("softmaxFractionalBits").map(v => s"-DsoftmaxFractionalBits=$v"),
   sys.props.get("nn2hl.verify").map(v => s"-Dnn2hl.verify=$v"),
-  sys.props.get("nn2hl.chainOperators").map(v => s"-Dnn2hl.chainOperators=$v")
+  sys.props.get("nn2hl.chainOperators").map(v => s"-Dnn2hl.chainOperators=$v"),
+  sys.props.get("nn2hl.eliminateViews").map(v => s"-Dnn2hl.eliminateViews=$v")
 ).flatten
 
 Compile / run / fork := true
@@ -22,7 +27,8 @@ Compile / run / javaOptions ++= Seq(
   sys.props.get("requantizeFractionalBits").map(v => s"-DrequantizeFractionalBits=$v"),
   sys.props.get("softmaxFractionalBits").map(v => s"-DsoftmaxFractionalBits=$v"),
   sys.props.get("nn2hl.verify").map(v => s"-Dnn2hl.verify=$v"),
-  sys.props.get("nn2hl.chainOperators").map(v => s"-Dnn2hl.chainOperators=$v")
+  sys.props.get("nn2hl.chainOperators").map(v => s"-Dnn2hl.chainOperators=$v"),
+  sys.props.get("nn2hl.eliminateViews").map(v => s"-Dnn2hl.eliminateViews=$v")
 ).flatten
 
 scalacOptions ++= Seq(

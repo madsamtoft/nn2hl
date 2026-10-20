@@ -3,37 +3,21 @@ package operators
 import chisel3._
 import chisel3.util._
 import operators.common.MAC
-import interfaces.{TraversalOperatorIO, StreamChecks}
+import interfaces.{TraversalOperatorIO, StreamChecks, ScalarParameterResponse}
 import stream.TensorStream.counterWidth
 import config.HardwareConfig._
-import memory.ParameterMemory
 
 /** One reused MAC accepts one tap per clock when the destination is ready.
   * The input register aligns activation/flags with synchronous parameter reads.
   * The completed MAC result is consumed while the next window starts.
+  * last marks the final assigned window, independent of its global identity.
   */
-class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSize: Int, stride: Int,
-           padding: Int, weightFile: String, biasFile: String) extends Module {
-  require(inChannels > 0 && outChannels > 0 && height > 0 && width > 0)
-  require(kernelSize > 0 && stride > 0 && padding >= 0)
-  require(height + 2 * padding >= kernelSize && width + 2 * padding >= kernelSize)
+class Conv(taps: Int) extends Module {
+  require(taps > 0)
   require(activationBitWidth == weightBitWidth)
-  val outputHeight = (height + 2 * padding - kernelSize) / stride + 1
-  val outputWidth = (width + 2 * padding - kernelSize) / stride + 1
-  private val planeSize = outputHeight * outputWidth
-  private val taps = inChannels * kernelSize * kernelSize
   val io = IO(new TraversalOperatorIO(1, activationBitWidth, accumulatorBitWidth))
-
-  // These counters index parameters only. WindowControl owns activation addresses.
-  private val outputChannel = RegInit(0.U(counterWidth(outChannels).W))
-  private val planePosition = RegInit(0.U(counterWidth(planeSize).W))
+  val parameters = IO(Input(new ScalarParameterResponse(weightBitWidth, biasBitWidth)))
   private val tapIndex = RegInit(0.U(counterWidth(taps).W))
-  private val weightAddress = RegInit(0.U(counterWidth(outChannels * taps).W))
-  private val lastPosition = planePosition === (planeSize - 1).U
-  val weightMem = Module(new ParameterMemory(weightBitWidth, outChannels * taps, weightFile))
-  val biasMem = Module(new ParameterMemory(biasBitWidth, outChannels, biasFile))
-  weightMem.io.clock := clock
-  biasMem.io.clock := clock
 
   private val operands = Reg(chiselTypeOf(io.in.bits))
   private val operandsValid = RegInit(false.B)
@@ -44,12 +28,8 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
   private val groupBias = RegInit(0.S(biasBitWidth.W))
   private val step = !resultValid || io.out.ready
   io.in.ready := step
-  weightMem.io.enable := io.in.fire
-  weightMem.io.address := weightAddress
-  biasMem.io.enable := io.in.fire && io.in.bits.first
-  biasMem.io.address := outputChannel
-  val weightRead = weightMem.io.data.asSInt
-  val biasRead = biasMem.io.data.asSInt
+  val weightRead = parameters.weight
+  val biasRead = parameters.bias
 
   // Preserve a parameter response if output backpressure freezes its operand.
   private val parametersHeld = RegInit(false.B)
@@ -100,29 +80,9 @@ class Conv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSiz
     assert(io.in.bits.laneValid(0), "Convolution tap must have one valid lane")
     assert(io.in.bits.first === (tapIndex === 0.U), "Incorrect first tap flag")
     assert(io.in.bits.endGroup === (tapIndex === (taps - 1).U), "Incorrect final tap flag")
-    assert(io.in.bits.last === (tapIndex === (taps - 1).U && lastPosition && outputChannel === (outChannels - 1).U), "Incorrect final tensor flag")
-
-    // The current register value launches this read. Prepare the next address
-    // at the same edge: reuse the kernel within a plane, continue into the next
-    // channel, or restart the tensor. Constant arithmetic stays before the
-    // register, never between its output and the synchronous parameter memory.
-    when(io.in.bits.last) {
-      weightAddress := 0.U
-    }.elsewhen(io.in.bits.endGroup && !lastPosition) {
-      weightAddress := weightAddress - (taps - 1).U
-    }.otherwise {
-      weightAddress := weightAddress + 1.U
-    }
-
-    when(io.in.bits.endGroup) {
-      tapIndex := 0.U
-      planePosition := Mux(lastPosition, 0.U, planePosition + 1.U)
-      when(lastPosition) {
-        outputChannel := Mux(io.in.bits.last, 0.U, outputChannel + 1.U)
-      }
-    }.otherwise {
-      tapIndex := tapIndex + 1.U
-    }
+    assert(!io.in.bits.last || io.in.bits.endGroup, "Lane final must end a reduction")
+    tapIndex := Mux(io.in.bits.endGroup, 0.U, tapIndex + 1.U)
   }
+
   StreamChecks.assertStable(io.out)
 }

@@ -1,6 +1,6 @@
 package generator
 
-import interfaces.{TensorReadPort, TensorStreamPort, TraversalStreamPort}
+import interfaces.{TensorStreamPort, TraversalStreamPort}
 
 sealed trait HardwareTensor {
   def shape: Seq[Int]
@@ -9,8 +9,5 @@ sealed trait HardwareTensor {
 }
 
 case class StreamTensor(port: TensorStreamPort, shape: Seq[Int], bitWidth: Int, lanes: Int) extends HardwareTensor
-
-/** Legacy descriptor; generated execution now uses TraversalTensor. */
-case class MemoryTensor(read: TensorReadPort, shape: Seq[Int], bitWidth: Int, lanes: Int) extends HardwareTensor
 
 case class TraversalTensor(port: TraversalStreamPort, shape: Seq[Int], bitWidth: Int, lanes: Int) extends HardwareTensor

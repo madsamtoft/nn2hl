@@ -71,4 +71,27 @@ class ReadLayoutSpec extends AnyFlatSpec with ChiselScalatestTester {
       }
     }
   }
+
+  it should "increment flattened non-power-of-two blocks through stalls, sweeps and restart" in {
+    test(new SequentialTraversal(Sequential(Seq(18), broadcastOutputs = Some(3)), 1, 32, 8,
+      staticLayout = StorageLayout.ChannelSpaced(9, 16)))
+      .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        for (_ <- 0 until 2) {
+          dut.io.advance.poke(false.B); dut.io.start.poke(true.B); dut.clock.step()
+          dut.io.start.poke(false.B)
+          for (row <- 0 until 3; i <- 0 until 18) {
+            val address = (i / 9) * 16 + i % 9
+            for (_ <- 0 until 3) {
+              dut.io.request.address(0).expect(address.U)
+              dut.io.request.first.expect((i == 0).B)
+              dut.io.request.endGroup.expect((i == 17).B)
+              dut.io.request.last.expect((i == 17 && row == 2).B)
+              dut.io.advance.poke(false.B); dut.clock.step()
+            }
+            dut.io.advance.poke(true.B); dut.clock.step()
+          }
+          dut.reset.poke(true.B); dut.clock.step(); dut.reset.poke(false.B)
+        }
+      }
+  }
 }

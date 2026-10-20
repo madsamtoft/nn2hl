@@ -1,0 +1,182 @@
+package generator
+
+import chisel3._
+import chisel3.util._
+import config.{NumericalPrecision, Verification}
+import control._
+import interfaces._
+import memory._
+import model.QuantizedModel
+
+class ParallelExecutionMetrics(capacity: Int, parallelism: Int) extends Bundle {
+  val enqueued = UInt(math.max(1, log2Ceil(capacity + 1)).W)
+  val committed = UInt(math.max(1, log2Ceil(capacity + 1)).W)
+  val physicalReads = UInt(log2Ceil(parallelism + 1).W)
+  val physicalWrites = UInt(log2Ceil(parallelism + 1).W)
+  val readConflict = Bool()
+  val readStall = Bool()
+  val writeStall = Bool()
+  val laneInput = Vec(parallelism, Bool())
+  val laneOutput = Vec(parallelism, Bool())
+  val laneBusy = Vec(parallelism, Bool())
+  val drained = Bool()
+  val parameters = new ConvParameterTraffic(parallelism)
+  val logicalReads = UInt(log2Ceil(parallelism + 1).W)
+  val padding = UInt(log2Ceil(parallelism + 1).W)
+  val activationWait = UInt(log2Ceil(parallelism + 1).W)
+  val resultWait = UInt(log2Ceil(parallelism + 1).W)
+}
+
+/** Banked scheduler for P>1. Unsupported heads retain one scalar chain, sharing
+  * the same 2P banks; no secondary activation tensors or parameter copies.
+  */
+class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
+                          precision: NumericalPrecision, chainOperators: Boolean = ExecutionPlan.chainingEnabled,
+                          eliminateViews: Boolean = ExecutionPlan.viewsEnabled) extends Module {
+  require(parallelism > 0 && isPow2(parallelism))
+  val plan = ExecutionPlan.build(model, chainOperators, eliminateViews)
+  val io = IO(new ModelExecutionIO(parallelism, plan.input.bitWidth, plan.output.bitWidth, plan.stages.size))
+  val metrics = if (Verification.enabled) Some(IO(Output(new ParallelExecutionMetrics(plan.capacity, parallelism)))) else None
+  val configureLoad :: load :: waitLoad :: launch :: execute :: launchDrain :: drain :: restart :: Nil = Enum(8)
+  val state = RegInit(configureLoad)
+  val stageIndex = RegInit(0.U(math.max(1, log2Ceil(plan.stages.size max 1)).W))
+  // Four reserved transactions cover the physical read/assembly pipeline while
+  // keeping the oldest-first arbitration bounded independently of lane count.
+  val fabric = Module(new BankedActivationMemory(plan.capacity, parallelism, plan.storageWidth, queueDepth = 4))
+  fabric.io.restart := state === restart
+  fabric.io.configure.valid := state === configureLoad || state === launch
+  fabric.io.configure.bits.load := state === configureLoad
+  fabric.io.configure.bits.length := plan.input.elements.U
+  fabric.io.read.valid := false.B
+  fabric.io.read.bits := 0.U.asTypeOf(fabric.io.read.bits)
+  fabric.io.response.ready := false.B
+  fabric.io.write.valid := false.B
+  fabric.io.write.bits := 0.U.asTypeOf(fabric.io.write.bits)
+  val loadPosition = RegInit(0.U(math.max(1, log2Ceil(plan.capacity + 1)).W))
+  io.in.ready := state === load && fabric.io.write.ready
+  when(state === load) {
+    fabric.io.write.valid := io.in.valid
+    fabric.io.write.bits.last := io.in.bits.last
+    for (l <- 0 until parallelism) {
+      fabric.io.write.bits.address(l) := loadPosition + l.U
+      fabric.io.write.bits.data(l) := io.in.bits.data(l)
+      fabric.io.write.bits.enable(l) := io.in.bits.laneValid(l)
+    }
+  }
+  when(io.in.fire) {
+    for (l <- 0 until parallelism) {
+      assert(io.in.bits.laneValid(l) === (loadPosition +& l.U < plan.input.elements.U), "Model input must have a packed prefix mask")
+    }
+    loadPosition := loadPosition + PopCount(io.in.bits.laneValid)
+    when(io.in.bits.last) { state := waitLoad }
+  }
+  when(state === configureLoad && fabric.io.configure.fire) { state := load; loadPosition := 0.U }
+  when(state === waitLoad && fabric.io.completed) {
+    state := (if (plan.stages.isEmpty) launchDrain else launch)
+  }
+  val selectedDrained = WireDefault(false.B)
+  metrics.foreach { m =>
+    m.enqueued := fabric.io.enqueued; m.committed := fabric.io.committed
+    m.physicalReads := fabric.traffic.get.reads
+    m.physicalWrites := fabric.traffic.get.writes
+    m.readConflict := fabric.io.read.fire && (for (l <- 0 until parallelism; k <- 0 until l) yield {
+      fabric.io.read.bits.enable(l) && fabric.io.read.bits.enable(k) &&
+        fabric.banking.bank(fabric.io.read.bits.address(l)) === fabric.banking.bank(fabric.io.read.bits.address(k)) &&
+        fabric.io.read.bits.address(l) =/= fabric.io.read.bits.address(k)
+    }).foldLeft(false.B)(_ || _)
+    m.readStall := fabric.io.read.stalled; m.writeStall := fabric.io.write.stalled
+    m.laneInput := VecInit(Seq.fill(parallelism)(false.B))
+    m.laneOutput := VecInit(Seq.fill(parallelism)(false.B))
+    m.laneBusy := VecInit(Seq.fill(parallelism)(false.B))
+    m.drained := selectedDrained
+    m.parameters := 0.U.asTypeOf(m.parameters)
+    m.logicalReads := Mux(fabric.io.read.fire, PopCount(fabric.io.read.bits.enable), 0.U)
+    m.padding := Mux(fabric.io.read.fire, PopCount(fabric.io.read.bits.laneValid) - PopCount(fabric.io.read.bits.enable), 0.U)
+    m.activationWait := 0.U; m.resultWait := 0.U
+  }
+  val stages = plan.stages.map { entry =>
+    val selected = stageIndex === entry.index.U
+    val active = selected && (state === launch || state === execute)
+    val running = selected && state === execute
+    val n = BankedExecutionStage.lanes(entry, parallelism)
+    println(s"Stage ${entry.index} ${entry.head.node.name}: requested P=$parallelism, scalar instances=$n" +
+      (if (n == 1 && parallelism > 1) s" (scalar fallback: ${entry.head.node.nodeType})" else ""))
+    val stage = withReset(reset.asBool || !active) {
+      Module(new BankedExecutionStage(model, entry, parallelism, plan.capacity, plan.storageWidth, precision))
+    }
+    stage.suggestName(s"stage_${entry.index}")
+    stage.io.start := selected && state === launch && fabric.io.configure.fire
+    stage.io.read.ready := running && fabric.io.read.ready
+    stage.io.response.valid := running && fabric.io.response.valid
+    stage.io.response.bits := fabric.io.response.bits
+    stage.io.write.ready := running && fabric.io.write.ready
+    when(selected && state === launch) { fabric.io.configure.bits.length := entry.output.elements.U }
+    when(running) {
+      fabric.io.read.valid := stage.io.read.valid
+      fabric.io.read.bits := stage.io.read.bits
+      fabric.io.response.ready := stage.io.response.ready
+      fabric.io.write.valid := stage.io.write.valid
+      fabric.io.write.bits := stage.io.write.bits
+      selectedDrained := stage.io.drained
+      metrics.foreach { m =>
+        m.laneInput := stage.io.laneInput; m.laneOutput := stage.io.laneOutput; m.laneBusy := stage.io.laneBusy
+        m.parameters := stage.parameterTraffic.get
+        m.activationWait := PopCount(stage.waitTraffic.get.activation)
+        m.resultWait := PopCount(stage.waitTraffic.get.result)
+      }
+    }
+    stage
+  }
+  when(state === launch && fabric.io.configure.fire) { state := execute }
+  when(state === execute && fabric.io.completed) {
+    assert(selectedDrained, "Physical stage completion before scalar lane drain")
+    if (plan.stages.nonEmpty) {
+      when(stageIndex === (plan.stages.size - 1).U) { state := launchDrain }
+        .otherwise { stageIndex := stageIndex + 1.U; state := launch }
+    }
+  }
+
+  // Final row-major gather; tags for mask/last are queued at accepted requests.
+  val outputTraversal = Module(new SequentialTraversal(Sequential(plan.output.shape), parallelism,
+    plan.capacity, plan.storageWidth, staticLayout = plan.outputStorage))
+  val outputMetadata = withReset(reset.asBool || state === restart) {
+    Module(new Queue(new TensorBeat(parallelism, 1), math.max(4, 2 * parallelism)))
+  }
+  val outputEnded = RegInit(false.B)
+  outputTraversal.io.start := state === launchDrain
+  outputTraversal.io.advance := state === drain && fabric.io.read.fire
+  outputMetadata.io.enq.valid := state === drain && fabric.io.read.fire
+  outputMetadata.io.enq.bits := 0.U.asTypeOf(outputMetadata.io.enq.bits)
+  outputMetadata.io.enq.bits.laneValid := outputTraversal.io.request.laneValid
+  outputMetadata.io.enq.bits.last := outputTraversal.io.request.last
+  outputMetadata.io.deq.ready := io.out.fire
+  when(state === launchDrain) { state := drain; outputEnded := false.B }
+  when(state === drain) {
+    fabric.io.read.valid := !outputEnded && outputMetadata.io.enq.ready
+    fabric.io.read.bits.address := outputTraversal.io.request.address
+    fabric.io.read.bits.enable := outputTraversal.io.request.enable
+    fabric.io.read.bits.laneValid := outputTraversal.io.request.laneValid
+    when(fabric.io.read.fire && outputTraversal.io.request.last) { outputEnded := true.B }
+    fabric.io.response.ready := io.out.ready && outputMetadata.io.deq.valid
+  }
+  io.out.valid := state === drain && fabric.io.response.valid && outputMetadata.io.deq.valid
+  for (l <- 0 until parallelism) io.out.bits.data(l) := fabric.io.response.bits.data(l)
+  io.out.bits.laneValid := outputMetadata.io.deq.bits.laneValid
+  io.out.bits.last := outputMetadata.io.deq.bits.last
+  val finished = io.out.fire && io.out.bits.last
+  when(finished) { state := restart; stageIndex := 0.U }
+  when(state === restart) { state := configureLoad }
+  io.status.busy := Mux(state === load, loadPosition =/= 0.U || io.in.valid,
+    state =/= configureLoad || io.in.valid)
+  io.status.done := RegNext(finished, false.B)
+  io.status.stage := stageIndex
+  io.status.sourceIsB := fabric.io.sourceIsB
+  io.status.stageStarted := state === launch && fabric.io.configure.fire
+  io.status.stageFinished := state === execute && fabric.io.completed
+  metrics.foreach { m => StageMeasurements.report(io.status, parallelism, m.laneInput.toSeq,
+    m.laneOutput.toSeq, m.physicalReads, m.readStall, m.writeStall, m.readConflict) }
+  metrics.foreach(m => StageMeasurements.parameters(io.status, parallelism, m.parameters))
+  metrics.foreach(m => StageMeasurements.delivery(io.status, parallelism, m.logicalReads,
+    m.padding, m.activationWait, m.resultWait))
+  StreamChecks.assertStable(io.out)
+}
