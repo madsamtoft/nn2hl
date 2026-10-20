@@ -14,7 +14,6 @@ from verification import test_reference_provenance as fixtures
 
 ROOT = Path(__file__).resolve().parents[1]
 
-
 class ProjectIdentityTest(unittest.TestCase):
     def setUp(self):
         fixture = fixtures.ReferenceProvenanceTest()
@@ -186,8 +185,6 @@ if {[llength [info commands ::build::verify_identity]] != 1} { error {Global bui
         self.assertIn(f'REGISTER -fileset constrs_1 -norecurse {loader}', result.stdout)
         self.assertIn('run_hook::constraints', loader.read_text())
 
-
-
 class ProjectOpenTest(unittest.TestCase):
     def test_actual_open_project_is_required_and_project_identity_is_checked(self):
         harness_text = r'''
@@ -229,7 +226,6 @@ if {[catch {project::open_existing} message]} { puts stderr $message; exit 1 }
                         self.assertIn('OPENED ' + str(xpr), result.stdout)
                     if mode != 'valid':
                         self.assertTrue(result.stderr.strip())
-
 
 class DockerWrapperTest(unittest.TestCase):
     def setUp(self):
@@ -285,7 +281,6 @@ if sys.argv[1] == os.environ.get('DOCKER_FAIL_STAGE'):
         self.assertEqual(result.returncode, 2)
         self.assertIn('GUI is unavailable', result.stderr)
         self.assertFalse(self.log.exists())
-
 
 if __name__ == '__main__':
     unittest.main()
