@@ -13,6 +13,18 @@ The full Python suite discovers them automatically. See
 [cleanup ownership](development.md#cleanup-ownership). Do not reset real artifacts
 to test cleanup unless deliberately authorized.
 
+Activation storage optionally uses P/2 true dual-port banks per ping-pong
+buffer, selected by `-Dnn2hl.dualPortActivation=true` during elaboration or model
+simulation. The default uses P scalar banks per buffer. The option requires
+power-of-two P>=2; it does not replicate tensors. Each lane half uses a separate
+port of each shared bank. P=8 therefore has eight scalar banks or four dual-port
+banks per buffer, with no implied physical-board support. `memory.BankedActivationMemorySpec` tests both
+layouts, using Verilator for the dual-port Verilog resource. For executor and
+saved-model tests, pass `-Dsimulator=verilator` as well. Generate each synthesis
+variant into a separate fresh RTL directory; switching this JVM property alone
+does not invalidate Make's existing RTL cache. BRAM counts depend on tensor
+capacity and width and must come from matching synthesis reports.
+
 Run from repo root with the [required environment](requirements.md). Choose the
 smallest relevant check; compilation, simulation, synthesis and physical execution
 are different evidence. Artifacts and references come from [training](training.md).

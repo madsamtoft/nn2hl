@@ -7,13 +7,23 @@ import interfaces.StreamChecks
 
 /** Shared ping-pong fabric for P>1 execution; P=1 retains MemoryHandler.
   * Each accepted read reserves a result slot through response consumption.
+  * The optional dual-port layout partitions each tensor over P/2 shared arrays.
   * Banks choose the oldest requesting slot independently; only delivery is FIFO.
   */
 class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
-                             queueDepth: Int = 0, tagWidth: Int = 8) extends Module {
+                             queueDepth: Int = 0, tagWidth: Int = 8,
+                             dualPortActivation: Boolean = false) extends Module {
   require(parallelism > 0 && isPow2(parallelism))
   require(dataWidth > 0 && tagWidth > 0)
-  val banking = ActivationBanking(capacity, parallelism)
+  require(!dualPortActivation || parallelism >= 2, "Dual-port activation layout requires P>=2")
+  val bankCount = if (dualPortActivation) parallelism / 2 else parallelism
+  val banking = ActivationBanking(capacity, bankCount)
+  // Contiguous lane halves use separate ports: lane b and lane b+P/2 can
+  // access bank b together. A port arbitrates matching lanes oldest-first.
+  private def matchesPort(address: UInt, lane: Int, port: Int): Bool =
+    if (dualPortActivation) banking.bank(address) === (port / 2).U &&
+      (lane / bankCount == port % 2).B
+    else banking.bank(address) === port.U
   val slots: Int = if (queueDepth == 0) math.max(4, 2 * parallelism) else queueDepth
   require(slots > 0 && isPow2(slots), "Transaction slots must be a positive power of two")
   private val pointerWidth = math.max(1, log2Ceil(slots))
@@ -21,20 +31,22 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
   private val elementCountWidth = math.max(1, log2Ceil(capacity + 1))
   val io = IO(new BankedActivationIO(capacity, parallelism, dataWidth, tagWidth))
   val banks = withReset(reset.asBool || io.restart) {
-    Seq.tabulate(2, parallelism) { (buffer, bank) =>
+    if (dualPortActivation) Seq.empty[Seq[ActivationBank]] else Seq.tabulate(2, parallelism) { (buffer, bank) =>
       val memory = Module(new ActivationBank(banking.depths(bank), dataWidth))
       memory.suggestName(s"memory${if (buffer == 0) "A" else "B"}_bank_$bank")
       memory
     }
   }
+  // Two ports share each partition; no tensor or partition is copied per lane.
+  val dualBanks = if (dualPortActivation) Seq.tabulate(2, bankCount) { (buffer, bank) =>
+    val memory = Module(new DualPortRAM(SInt(dataWidth.W), banking.depths(bank) max 1, useFpgaRam = true))
+    memory.suggestName(s"memory${if (buffer == 0) "A" else "B"}_dual_$bank")
+    memory
+  } else Seq.empty[Seq[DualPortRAM[SInt]]]
   val traffic = if (Verification.enabled) Some(IO(Output(new Bundle {
     val reads = UInt(log2Ceil(parallelism + 1).W)
     val writes = UInt(log2Ceil(parallelism + 1).W)
   }))) else None
-  traffic.foreach { t =>
-    t.reads := PopCount(VecInit(banks.flatten.map(_.io.readEnable)))
-    t.writes := PopCount(VecInit(banks.flatten.map(_.io.writeEnable)))
-  }
   private def next(index: UInt): UInt =
     if (slots == 1) 0.U(pointerWidth.W) else (index + 1.U)(pointerWidth - 1, 0)
 
@@ -101,7 +113,7 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
       // circular one-hot priority. Arbitration order and registers are unchanged.
       val local = (0 until slots).map { slot =>
         val lanes = VecInit((0 until parallelism).map { lane =>
-          needed(slot)(lane) && banking.bank(requests(slot).address(lane)) === bank.U
+          needed(slot)(lane) && matchesPort(requests(slot).address(lane), lane, bank)
         })
         val chosen = PriorityEncoderOH(lanes.asUInt)
         val address = Mux1H((0 until parallelism).map(l => chosen(l) -> requests(slot).address(l)))
@@ -128,11 +140,17 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
       pendingSlot(bank) := RegEnable(OHToUInt(selected).pad(pointerWidth), readGrant(bank))
       pendingMask(bank) := RegEnable(grantMask(bank), readGrant(bank))
       val bufferB = RegEnable(sourceIsB, readGrant(bank))
-      responseData(bank) := Mux(bufferB, banks(1)(bank).io.readData, banks(0)(bank).io.readData)
+      responseData(bank) := (if (dualPortActivation) {
+        val a = if (bank % 2 == 0) dualBanks(0)(bank / 2).io.q_a else dualBanks(0)(bank / 2).io.q_b
+        val b = if (bank % 2 == 0) dualBanks(1)(bank / 2).io.q_a else dualBanks(1)(bank / 2).io.q_b
+        Mux(bufferB, b, a)
+      } else Mux(bufferB, banks(1)(bank).io.readData, banks(0)(bank).io.readData))
       when(pending(bank)) {
         assert(readUsed(pendingSlot(bank)), "RAM response without reserved transaction")
-        assert(Mux(bufferB, banks(1)(bank).io.readValid, banks(0)(bank).io.readValid),
-          "Physical bank must respond one cycle after issue")
+        if (!dualPortActivation) {
+          assert(Mux(bufferB, banks(1)(bank).io.readValid, banks(0)(bank).io.readValid),
+            "Physical bank must respond one cycle after issue")
+        }
       }
     }
 
@@ -185,7 +203,7 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
     val headRemaining = remaining(writeHead)
     for (bank <- 0 until parallelism) {
       val candidates = VecInit((0 until parallelism).map { lane =>
-        headRemaining(lane) && banking.bank(headWrite.address(lane)) === bank.U
+        headRemaining(lane) && matchesPort(headWrite.address(lane), lane, bank)
       })
       writeGrant(bank) := running && active && writeUsed(writeHead) && candidates.asUInt.orR
       // Keep the lowest-lane grant one-hot through selection and commit.
@@ -204,7 +222,8 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
     val lastWrite = VecInit((0 until slots).map { slot =>
       val conflicts = for (lane <- 0 until parallelism; other <- 0 until lane) yield {
         remaining(slot)(lane) && remaining(slot)(other) &&
-          banking.bank(writes(slot).address(lane)) === banking.bank(writes(slot).address(other))
+          banking.bank(writes(slot).address(lane)) === banking.bank(writes(slot).address(other)) &&
+          (if (dualPortActivation) (lane / bankCount == other / bankCount).B else true.B)
       }
       !conflicts.foldLeft(false.B)(_ || _)
     })
@@ -246,14 +265,35 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
     }
 
     for (buffer <- 0 until 2; bank <- 0 until parallelism) {
-      val memory = banks(buffer)(bank)
       val isSource = sourceIsB === (buffer == 1).B
       val isDestination = Mux(loading, (buffer == 0).B, !isSource)
-      memory.io.readEnable := readGrant(bank) && isSource
-      memory.io.readRow := banking.row(grantAddress(bank))
-      memory.io.writeEnable := writeGrant(bank) && isDestination
-      memory.io.writeRow := banking.row(writeAddress(bank))
-      memory.io.writeData := writeData(bank)
+      if (dualPortActivation) {
+        val memory = dualBanks(buffer)(bank / 2)
+        val writing = writeGrant(bank) && isDestination
+        val address = banking.row(Mux(writing, writeAddress(bank), grantAddress(bank)))
+        if (bank % 2 == 0) {
+          memory.io.en_a := (readGrant(bank) && isSource) || writing
+          memory.io.addr_a := address
+          memory.io.data_a := writeData(bank)
+          memory.io.wren_a := writing
+        } else {
+          memory.io.en_b := (readGrant(bank) && isSource) || writing
+          memory.io.addr_b := address
+          memory.io.data_b := writeData(bank)
+          memory.io.wren_b := writing
+        }
+      } else {
+        val memory = banks(buffer)(bank)
+        memory.io.readEnable := readGrant(bank) && isSource
+        memory.io.readRow := banking.row(grantAddress(bank))
+        memory.io.writeEnable := writeGrant(bank) && isDestination
+        memory.io.writeRow := banking.row(writeAddress(bank))
+        memory.io.writeData := writeData(bank)
+      }
+    }
+    traffic.foreach { t =>
+      t.reads := PopCount(readGrant)
+      t.writes := PopCount(writeGrant)
     }
 
     io.configure.ready := running && !active && readCount === 0.U && writeCount === 0.U &&

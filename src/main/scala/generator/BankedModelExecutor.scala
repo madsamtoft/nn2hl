@@ -28,11 +28,12 @@ class ParallelExecutionMetrics(capacity: Int, parallelism: Int) extends Bundle {
 }
 
 /** Banked scheduler for P>1. Unsupported heads retain one scalar chain, sharing
-  * the same 2P banks; no secondary activation tensors or parameter copies.
+  * the activation fabric; no secondary activation tensors or parameter copies.
   */
 class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
                           precision: NumericalPrecision, chainOperators: Boolean = ExecutionPlan.chainingEnabled,
-                          eliminateViews: Boolean = ExecutionPlan.viewsEnabled) extends Module {
+                          eliminateViews: Boolean = ExecutionPlan.viewsEnabled,
+                          dualPortActivation: Boolean = sys.props.get("nn2hl.dualPortActivation").exists(_.toBoolean)) extends Module {
   require(parallelism > 0 && isPow2(parallelism))
   val plan = ExecutionPlan.build(model, chainOperators, eliminateViews)
   val io = IO(new ModelExecutionIO(parallelism, plan.input.bitWidth, plan.output.bitWidth, plan.stages.size))
@@ -42,7 +43,8 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
   val stageIndex = RegInit(0.U(math.max(1, log2Ceil(plan.stages.size max 1)).W))
   // Four reserved transactions cover the physical read/assembly pipeline while
   // keeping the oldest-first arbitration bounded independently of lane count.
-  val fabric = Module(new BankedActivationMemory(plan.capacity, parallelism, plan.storageWidth, queueDepth = 4))
+  val fabric = Module(new BankedActivationMemory(plan.capacity, parallelism, plan.storageWidth,
+    queueDepth = 4, dualPortActivation = dualPortActivation))
   fabric.io.restart := state === restart
   fabric.io.configure.valid := state === configureLoad || state === launch
   fabric.io.configure.bits.load := state === configureLoad
@@ -82,7 +84,8 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
     m.readConflict := fabric.io.read.fire && (for (l <- 0 until parallelism; k <- 0 until l) yield {
       fabric.io.read.bits.enable(l) && fabric.io.read.bits.enable(k) &&
         fabric.banking.bank(fabric.io.read.bits.address(l)) === fabric.banking.bank(fabric.io.read.bits.address(k)) &&
-        fabric.io.read.bits.address(l) =/= fabric.io.read.bits.address(k)
+        fabric.io.read.bits.address(l) =/= fabric.io.read.bits.address(k) &&
+        (if (dualPortActivation) (l / fabric.bankCount == k / fabric.bankCount).B else true.B)
     }).foldLeft(false.B)(_ || _)
     m.readStall := fabric.io.read.stalled; m.writeStall := fabric.io.write.stalled
     m.laneInput := VecInit(Seq.fill(parallelism)(false.B))

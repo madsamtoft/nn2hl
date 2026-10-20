@@ -17,7 +17,8 @@ Test / javaOptions ++= Seq(
   sys.props.get("softmaxFractionalBits").map(v => s"-DsoftmaxFractionalBits=$v"),
   sys.props.get("nn2hl.verify").map(v => s"-Dnn2hl.verify=$v"),
   sys.props.get("nn2hl.chainOperators").map(v => s"-Dnn2hl.chainOperators=$v"),
-  sys.props.get("nn2hl.eliminateViews").map(v => s"-Dnn2hl.eliminateViews=$v")
+  sys.props.get("nn2hl.eliminateViews").map(v => s"-Dnn2hl.eliminateViews=$v"),
+  sys.props.get("nn2hl.dualPortActivation").map(v => s"-Dnn2hl.dualPortActivation=$v")
 ).flatten
 
 Compile / run / fork := true
@@ -28,7 +29,8 @@ Compile / run / javaOptions ++= Seq(
   sys.props.get("softmaxFractionalBits").map(v => s"-DsoftmaxFractionalBits=$v"),
   sys.props.get("nn2hl.verify").map(v => s"-Dnn2hl.verify=$v"),
   sys.props.get("nn2hl.chainOperators").map(v => s"-Dnn2hl.chainOperators=$v"),
-  sys.props.get("nn2hl.eliminateViews").map(v => s"-Dnn2hl.eliminateViews=$v")
+  sys.props.get("nn2hl.eliminateViews").map(v => s"-Dnn2hl.eliminateViews=$v"),
+  sys.props.get("nn2hl.dualPortActivation").map(v => s"-Dnn2hl.dualPortActivation=$v")
 ).flatten
 
 scalacOptions ++= Seq(

@@ -16,8 +16,9 @@ object SimulationBackend {
     "--output-split", "0", "--output-split-cfuncs", "0", "--output-split-ctrace", "0"
   )
 
-  def select(annotations: Seq[Annotation]): Seq[Annotation] = {
-    sys.props.getOrElse("simulator", "treadle") match {
+  def select(annotations: Seq[Annotation],
+             simulator: String = sys.props.getOrElse("simulator", "treadle")): Seq[Annotation] = {
+    simulator match {
       case "verilator" =>
         val existingFlags = annotations.collectFirst { case VerilatorFlags(flags) => flags }.getOrElse(Seq.empty)
         val existingCFlags = annotations.collect { case VerilatorCFlags(flags) => flags }.flatten

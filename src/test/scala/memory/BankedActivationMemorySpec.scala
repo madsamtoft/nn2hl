@@ -8,8 +8,8 @@ import config.Verification
 import org.scalatest.flatspec.AnyFlatSpec
 import scala.util.Random
 
-class ObservedBankedMemory(capacity: Int, lanes: Int, slots: Int)
-  extends BankedActivationMemory(capacity, lanes, 16, slots) {
+class ObservedBankedMemory(capacity: Int, lanes: Int, slots: Int, val dual: Boolean = false)
+  extends BankedActivationMemory(capacity, lanes, 16, slots, dualPortActivation = dual) {
   val probe = IO(Output(new Bundle {
     val read = Vec(2 * lanes, Bool())
     val readRow = Vec(2 * lanes, UInt(math.max(1, log2Ceil(capacity)).W))
@@ -19,11 +19,22 @@ class ObservedBankedMemory(capacity: Int, lanes: Int, slots: Int)
   }))
   for (buffer <- 0 until 2; bank <- 0 until lanes) {
     val index = buffer * lanes + bank
-    probe.read(index) := banks(buffer)(bank).io.readEnable
-    probe.readRow(index) := banks(buffer)(bank).io.readRow
-    probe.write(index) := banks(buffer)(bank).io.writeEnable
-    probe.writeRow(index) := banks(buffer)(bank).io.writeRow
-    probe.writeData(index) := banks(buffer)(bank).io.writeData
+    if (dual) {
+      val ram = dualBanks(buffer)(bank / 2).io
+      val enabled = if (bank % 2 == 0) ram.en_a else ram.en_b
+      val writing = if (bank % 2 == 0) ram.wren_a else ram.wren_b
+      probe.read(index) := enabled && !writing
+      probe.write(index) := enabled && writing
+      probe.readRow(index) := (if (bank % 2 == 0) ram.addr_a else ram.addr_b)
+      probe.writeRow(index) := probe.readRow(index)
+      probe.writeData(index) := (if (bank % 2 == 0) ram.data_a else ram.data_b)
+    } else {
+      probe.read(index) := banks(buffer)(bank).io.readEnable
+      probe.readRow(index) := banks(buffer)(bank).io.readRow
+      probe.write(index) := banks(buffer)(bank).io.writeEnable
+      probe.writeRow(index) := banks(buffer)(bank).io.writeRow
+      probe.writeData(index) := banks(buffer)(bank).io.writeData
+    }
   }
 }
 
@@ -77,13 +88,15 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
       var commits = 0
       for (i <- 0 until 2 * lanes) {
         if (dut.probe.read(i).peek().litToBoolean) {
-          val address = dut.probe.readRow(i).peek().litValue.toInt * lanes + i % lanes
+          val address = dut.probe.readRow(i).peek().litValue.toInt * dut.bankCount +
+            (if (dut.dual) (i % lanes) / 2 else i % lanes)
           assert(address < capacity && !reset)
           readOps :+= (i / lanes, address)
           readCycles :+= (cycle, address)
         }
         if (dut.probe.write(i).peek().litToBoolean) {
-          val address = dut.probe.writeRow(i).peek().litValue.toInt * lanes + i % lanes
+          val address = dut.probe.writeRow(i).peek().litValue.toInt * dut.bankCount +
+            (if (dut.dual) (i % lanes) / 2 else i % lanes)
           assert(address < capacity && !reset)
           writeOps :+= ((i / lanes, address, dut.probe.writeData(i).peek().litValue.toInt))
           writeCycles :+= s"$cycle:${i / lanes}:$address:${dut.probe.writeData(i).peek().litValue}"
@@ -215,7 +228,12 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
         ticks += 1
       }
       assert(sent == requests.size && received == requests.size, "Read progress bound exceeded")
-      assert(readOps.size - startReads == requests.map(_.physicalReads).sum, "Read repeated or broadcast lost")
+      val expectedReads = requests.map { r =>
+        if (dut.dual) r.active.indices.filter(l => r.active(l) && r.enabled(l))
+          .map(l => (l / dut.bankCount, r.address(l))).distinct.size
+        else r.physicalReads
+      }.sum
+      assert(readOps.size - startReads == expectedReads, "Read repeated or broadcast lost")
       if (stall && requests.size > dut.slots) assert(saturated && heldOutput)
       dut.io.read.valid.poke(false.B)
       dut.io.response.ready.poke(true.B)
@@ -232,13 +250,13 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
       .digest(trace.getBytes(java.nio.charset.StandardCharsets.UTF_8)).map(b => f"${b & 255}%02x").mkString
   }
 
-  for (p <- Seq(1, 2, 4, 8)) {
-    it should s"preserve capacity, mapping, conflicts, broadcast and FIFO delivery at P=$p" in {
+  for ((p, dual) <- Seq(1 -> false, 2 -> false, 4 -> false, 8 -> false, 2 -> true, 8 -> true)) {
+    it should s"preserve capacity, mapping, conflicts, broadcast and FIFO delivery at P=$p dual=$dual" in {
       val capacity = math.max(17, p * p + 1)
       val geometry = ActivationBanking(capacity, p)
       assert(geometry.depths.sum == capacity && geometry.depths.max - geometry.depths.min <= 1)
-      test(Verification.withEnabled(true) { new ObservedBankedMemory(capacity, p, 4) })
-        .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+      test(Verification.withEnabled(true) { new ObservedBankedMemory(capacity, p, 4, dual) })
+        .withAnnotations(if (dual) testutil.SimulationBackend.select(Seq.empty, "verilator") else testutil.SimulationBackend.select(Seq.empty)) { dut =>
           val driver = new Driver(dut, capacity, p)
           driver.initialize()
           val values = (0 until capacity).map(i => i -> (i * 7 - 63)).toMap
@@ -260,9 +278,22 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
               active, enabled, Vector.fill(p)(-32768), i)
           }
           driver.reads(requests, values, stall = true)
+          if (p >= 2) {
+            val start = driver.readCycles.size
+            driver.reads(Vector(Read(Vector.tabulate(p)(_ * p), Vector.fill(p)(true), Vector.fill(p)(true),
+              Vector.fill(p)(0), 89)), values, stall = false)
+            val issueCycles = driver.readCycles.drop(start).map(_._1).distinct
+            assert(issueCycles.size == (if (dual) p / 2 else p),
+              "Same-bank addresses must use both dual ports or serialize on one bank")
+            val contiguousStart = driver.readCycles.size
+            driver.reads(Vector(Read(Vector.tabulate(p)(identity), Vector.fill(p)(true), Vector.fill(p)(true),
+              Vector.fill(p)(0), 92)), values, stall = false)
+            assert(driver.readCycles.drop(contiguousStart).map(_._1).distinct.size == 1,
+              "Contiguous lanes must issue together across all physical ports")
+          }
           // Distinct banks can service a younger transaction while bank zero
           // continues the older fully conflicting transaction.
-          if (p > 1) {
+          if (p > 1 && !dual) {
             val start = driver.readCycles.size
             driver.reads(Vector(
               Read(Vector.tabulate(p)(_ * p), Vector.fill(p)(true), Vector.fill(p)(true), Vector.fill(p)(0), 90),
@@ -273,10 +304,10 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
         }
     }
 
-    it should s"track real write commits and fence whole-buffer ownership at P=$p" in {
+    it should s"track real write commits and fence whole-buffer ownership at P=$p dual=$dual" in {
       val capacity = 4 * p * p + 1
-      test(Verification.withEnabled(true) { new ObservedBankedMemory(capacity, p, 2) })
-        .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+      test(Verification.withEnabled(true) { new ObservedBankedMemory(capacity, p, 2, dual) })
+        .withAnnotations(if (dual) testutil.SimulationBackend.select(Seq.empty, "verilator") else testutil.SimulationBackend.select(Seq.empty)) { dut =>
           val d = new Driver(dut, capacity, p)
           d.initialize()
           val source = (0 until capacity).map(a => a -> (a - 31)).toMap
@@ -308,10 +339,10 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
         }
     }
 
-    it should s"retain channel-spaced addresses and cancel queues on reset/restart at P=$p" in {
+    it should s"retain channel-spaced addresses and cancel queues on reset/restart at P=$p dual=$dual" in {
       val capacity = math.max(31, p * p + 1)
-      test(Verification.withEnabled(true) { new ObservedBankedMemory(capacity, p, 2) })
-        .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+      test(Verification.withEnabled(true) { new ObservedBankedMemory(capacity, p, 2, dual) })
+        .withAnnotations(if (dual) testutil.SimulationBackend.select(Seq.empty, "verilator") else testutil.SimulationBackend.select(Seq.empty)) { dut =>
           val d = new Driver(dut, capacity, p)
           d.initialize()
           val addresses = (0 until 9) ++ (16 until 25)
@@ -340,13 +371,29 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
         }
     }
 
-    it should s"handle capacity smaller than P with inaccessible empty partitions at P=$p" in {
-      test(Verification.withEnabled(true) { new ObservedBankedMemory(1, p, 1) })
-        .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+    it should s"handle capacity smaller than P with inaccessible empty partitions at P=$p dual=$dual" in {
+      test(Verification.withEnabled(true) { new ObservedBankedMemory(1, p, 1, dual) })
+        .withAnnotations(if (dual) testutil.SimulationBackend.select(Seq.empty, "verilator") else testutil.SimulationBackend.select(Seq.empty)) { dut =>
           val d = new Driver(dut, 1, p); d.initialize()
           d.fill(Seq(0 -> -123), load = true)
           d.reads(Vector.tabulate(7)(i => Read(Vector.fill(p)(0), Vector.fill(p)(true), Vector.fill(p)(true), Vector.fill(p)(0), i)), Map(0 -> -123), stall = true)
         }
+    }
+  }
+
+  for (p <- Seq(2, 4, 8)) {
+    it should s"emit P shared dual-port banks across both buffers at P=$p" in {
+      val dir = s"build/banked-activation/rtl/dual-p$p"
+      val circuit = (new ChiselStage).emitChirrtl(Verification.withEnabled(false) {
+        new BankedActivationMemory(17, p, 8, 4, dualPortActivation = true)
+      }, Array("--target-dir", dir))
+      assert("inst memory[AB]_dual_[0-9]+ of DualPortRAM".r.findAllIn(circuit).size == p)
+      assert(ActivationBanking(17, p / 2).depths.sum == 17)
+      assert(!circuit.contains("of ActivationBank"))
+      assert(!circuit.contains(" seen"), "Verification bitmap leaked into production RTL")
+      intercept[IllegalArgumentException] {
+        (new ChiselStage).emitChirrtl(new BankedActivationMemory(17, 1, 8, dualPortActivation = true))
+      }
     }
   }
 
