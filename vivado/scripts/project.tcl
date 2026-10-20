@@ -56,16 +56,14 @@ proc project::create {} {
     set build_dir [file normalize [cfg::require BUILD_DIR]]
     set rtl_dir [file normalize [cfg::require RTL_DIR]]
     set mode [cfg::require MODE]
-    set rtl_files [util::find_files $rtl_dir {.v .sv .vhd .vhdl}]
-    if {[llength $rtl_files] == 0} { error "No generated RTL found in $rtl_dir. Run make compile-model first." }
+    set rtl_files [util::rtl_files $rtl_dir [cfg::require TOP]]
 
     set wrappers [util::find_files [cfg::get WRAPPER_DIR ""] {.v .sv .vhd .vhdl}]
     set sources [lsort -unique [concat $rtl_files $wrappers]]
     set headers [lsort -unique [concat [util::find_files $rtl_dir {.vh .svh}] [util::find_files [cfg::get WRAPPER_DIR ""] {.vh .svh}]]]
-    set memory_files [lsort -unique [concat [util::find_files $rtl_dir {.hex .mem}] [util::find_files [cfg::get PARAMETER_DIR ""] {.hex .mem}]]]
-    # Include exactly the referenced generated partitions, without stale banks
-    # from other models or test elaborations in the same generated directory.
-    set memory_files [lsort -unique [concat $memory_files [project::parameter_files $rtl_files]]]
+    # Register exactly the initialization files named by this RTL. Content-
+    # addressed partitions from other elaborations may share a directory.
+    set memory_files [project::parameter_files $rtl_files]
 
     if {$mode eq "default"} {
         set constraints [util::find_files [cfg::require XDC_DIR] {.xdc}]
@@ -160,14 +158,17 @@ proc project::check {{results 1}} {
         util::require_file $path
         lappend actual [file normalize $path]
     }
-    foreach path [concat [util::find_files [cfg::require RTL_DIR] {.v .sv .vhd .vhdl .vh .svh}] \
-                         [project::parameter_files [util::find_files [cfg::require RTL_DIR] {.v .sv}]] \
+    foreach path [concat [util::rtl_files [cfg::require RTL_DIR] [cfg::require TOP]] \
+                         [util::find_files [cfg::require RTL_DIR] {.vh .svh}] \
+                         [project::parameter_files [util::rtl_files [cfg::require RTL_DIR] [cfg::require TOP]]] \
                          [util::find_files [cfg::require XDC_DIR] {.xdc}] [list [cfg::require ASYNC_IO_TCL]]] {
         if {[file normalize $path] ni $actual} { error "Required source is not registered in [project::path]: $path" }
     }
     clock_ip::check_configuration
     foreach relative $::project_files {
-        if {[file extension $relative] in {.v .sv .vhd .vhdl .vh .svh .hex .mem .xdc} &&
+        # Artifact HEX files are hashed as model inputs, but only the files
+        # actually referenced by this RTL belong in Vivado's sources fileset.
+        if {[file extension $relative] in {.v .sv .vhd .vhdl .vh .svh .xdc} &&
             [file normalize [file join $::repo_root $relative]] ni $actual} {
             error "Required project file is not registered: $relative"
         }

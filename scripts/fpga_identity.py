@@ -19,7 +19,14 @@ def model_identity(model, artifacts=Path('artifacts')):
 
 def rtl_hashes(directory):
     return {p.relative_to(directory).as_posix(): sha256(p)
-            for p in sorted(directory.rglob('*')) if p.suffix in ('.v', '.sv', '.vhd', '.vhdl')}
+            for p in active_rtl_files(directory)}
+
+
+def active_rtl_files(directory):
+    """Use the selected board elaboration, excluding older standalone tops."""
+    obsolete_tops = {'FPGATop.sv', 'ModelTop.sv'}
+    return [p for p in sorted(directory.rglob('*')) if p.is_file() and
+            p.suffix in ('.v', '.sv', '.vhd', '.vhdl') and p.name not in obsolete_tops]
 
 
 def elaboration_sources():
@@ -29,7 +36,7 @@ def elaboration_sources():
 
 
 def initialization_hashes(directory):
-    files = {Path(name) for source in directory.rglob('*') if source.suffix in ('.v', '.sv')
+    files = {Path(name) for source in active_rtl_files(directory) if source.suffix in ('.v', '.sv')
              for name in re.findall(r'\.INIT_FILE\("([^"]+)"\)', source.read_text())}
     return {str(p): sha256(p) for p in sorted(files)}
 
@@ -66,12 +73,14 @@ def project_inputs(destination, settings):
         raise ValueError(f'RTL identity differs from selected model/configuration: {rtl / "identity.json"}')
     paths = {rtl / 'identity.json', rtl / 'clock-output-hz.txt', Path('artifacts') / model / 'model.json'}
     paths.update(Path('artifacts') / model / p for p in expected['parameter_sha256'])
-    for directory, suffixes in ((rtl, {'.v', '.sv', '.vhd', '.vhdl', '.vh', '.svh', '.hex', '.mem'}),
-                                (Path(settings['PARAMETER_DIR']), {'.hex', '.mem'}),
+    active_sources = set(active_rtl_files(rtl))
+    for directory, suffixes in ((rtl, {'.v', '.sv', '.vhd', '.vhdl', '.vh', '.svh'}),
                                 (Path(settings['WRAPPER_DIR']), {'.v', '.sv', '.vhd', '.vhdl', '.vh', '.svh'}),
                                 (Path(settings['XDC_DIR']), {'.xdc'}),
                                 (Path('vivado/scripts'), {'.tcl'})):
-        paths.update(p for p in directory.rglob('*') if p.is_file() and p.suffix.lower() in suffixes)
+        paths.update(p for p in directory.rglob('*') if p.is_file() and p.suffix.lower() in suffixes
+                     and (directory != rtl or p.suffix not in {'.v', '.sv', '.vhd', '.vhdl'}
+                          or p in active_sources))
     paths.add(Path(settings['ASYNC_IO_TCL']))
     paths.add(Path('vivado/sim/clock_board_tb.sv'))
     for source in list(paths):

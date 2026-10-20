@@ -179,7 +179,7 @@ help:
 	@echo "  verify-model / verify-nodes  Retrain and verify only model or nodes"
 	@echo "  all (default)              train-onnx + test (may repeat training)"
 	@echo "  coverage                   Run the sbt coverageTest alias"
-	@echo "  fpga-project / fpga-synth / fpga-build / fpga-program"
+	@echo "  fpga-project / fpga-synth / fpga-ooc-synth / fpga-build / fpga-program"
 	@echo "  fpga-program-only / fpga-reports / fpga-clean"
 	@echo "  fpga-gui / fpga-gui-only   Open selected project / require existing project"
 	@echo "  fpga-project-check         Reopen and validate selected project headlessly"

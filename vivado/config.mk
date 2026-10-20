@@ -8,12 +8,13 @@ PYTHON ?= python3
 # Load overrides before deriving the selected profile's paths and clocking.
 -include $(VIVADO_DIR)/local.mk
 
-# The Mini is the sole physical board target. Reject stale local overrides.
+# The generated wrapper requires the Mini clock/reset/UART interface. A different
+# part is permitted only with an explicitly selected matching board XDC.
 FPGA_PROFILE ?= shengteng_mini
 FPGA_PART ?= xc7a200tfbv484-2
 FPGA_TOP ?= ShengtengMiniTop
-ifneq ($(FPGA_PROFILE):$(FPGA_TOP):$(FPGA_PART),shengteng_mini:ShengtengMiniTop:xc7a200tfbv484-2)
-$(error Only shengteng_mini:ShengtengMiniTop:xc7a200tfbv484-2 is supported)
+ifneq ($(FPGA_PROFILE):$(FPGA_TOP),shengteng_mini:ShengtengMiniTop)
+$(error Only shengteng_mini:ShengtengMiniTop is supported by this RTL)
 endif
 FPGA_PROJECT ?= nn_$(QUANT_MODEL)
 FPGA_VERSION := 2026.1
@@ -34,10 +35,15 @@ FPGA_RTL_DIR ?= generated/fpga/$(QUANT_MODEL)/p$(PARALLELISM)/
 FPGA_PARAMETER_DIR ?= artifacts/$(QUANT_MODEL)
 FPGA_WRAPPER_DIR ?= $(VIVADO_DIR)/rtl
 FPGA_XDC_DIR ?= $(VIVADO_DIR)/constraints/
+ifneq ($(FPGA_PART),xc7a200tfbv484-2)
+ifeq ($(patsubst %/,%,$(FPGA_XDC_DIR)),$(VIVADO_DIR)/constraints)
+$(error FPGA_PART=$(FPGA_PART) requires an explicit FPGA_XDC_DIR for the actual board)
+endif
+endif
 FPGA_BUILD_ROOT ?= $(VIVADO_DIR)/build/$(QUANT_MODEL)/p$(PARALLELISM)/$(FPGA_PART)/$(FPGA_TOP)
 FPGA_PROJECT_FILE = $(FPGA_BUILD_ROOT)/board/project/$(FPGA_PROJECT).xpr
 FPGA_MESSAGE_DIR ?= $(FPGA_BUILD_ROOT)/messages
-FPGA_RUNTIME ?= $(if $(filter Darwin,$(shell uname -s)),docker,native)
+FPGA_RUNTIME ?= $(if $(filter Darwin,$(shell uname -s)),docker,$(if $(findstring microsoft,$(shell uname -r | tr A-Z a-z)),wsl,native))
 REQUANTIZE_FRACTIONAL_BITS ?= 32
 SOFTMAX_FRACTIONAL_BITS ?= 24
 
@@ -52,6 +58,7 @@ FPGA_ASYNC_IO_TCL ?= $(VIVADO_DIR)/clocking/async_io.tcl
 
 # Windows: run GNU Make from Git Bash/MSYS2 with native Windows Vivado installed.
 FPGA_VIVADO_WINDOWS ?= C:/Xilinx/2026.1/Vivado/bin/vivado.bat
+FPGA_VIVADO_WSL ?= /mnt/d/Programmer/Vivado/2026.1/Vivado/bin/vivado.bat
 FPGA_VIVADO_LINUX ?= vivado
 FPGA_OPENFPGALOADER ?= openFPGALoader
 FPGA_OPENFPGALOADER_ARGS ?= -c digilent

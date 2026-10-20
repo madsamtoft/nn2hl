@@ -1,5 +1,5 @@
 # Invoked by project-owned hooks using the accepted project-state.tcl.
-foreach script {common clock_ip build} {
+foreach script {common clock_ip build project} {
     uplevel #0 [list source [file join $::repo_root vivado scripts ${script}.tcl]]
 }
 cfg::parse {*}$::project_settings
@@ -23,11 +23,10 @@ proc run_hook::synth_pre {} {
     set_param general.maxThreads [cfg::require THREADS]
     # Run subprocesses have a different working directory. Supply the literal
     # repository-relative INIT_FILE layout without modifying generated RTL.
-    foreach relative $::project_files {
-        if {[file extension $relative] ni {.hex .mem}} { continue }
-        if {[file pathtype $relative] ne "relative" || ".." in [file split $relative]} {
-            error "Initialization path must be repository-relative: $relative"
-        }
+    set rtl [util::rtl_files [cfg::require RTL_DIR] [cfg::require TOP]]
+    foreach path [project::parameter_files $rtl] {
+        if {![string match "${::repo_root}/*" $path]} { error "Initialization file is outside repository: $path" }
+        set relative [string range $path [expr {[string length $::repo_root] + 1}] end]
         set destination [file join [pwd] $relative]
         file mkdir [file dirname $destination]
         file copy -force [file join $::repo_root $relative] $destination

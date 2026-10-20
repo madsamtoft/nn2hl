@@ -1,10 +1,12 @@
 set script_dir [file dirname [file normalize [info script]]]
 cd [file normalize [file join $script_dir ../..]]
 set exit_code 0
+set status_file ""
 
 if {[catch {
     source [file join $script_dir common.tcl]
     cfg::parse {*}$argv
+    set status_file [cfg::get NN2HL_STATUS_FILE ""]
     set bitstream [file normalize [cfg::require BITSTREAM]]
     if {![file isfile $bitstream]} { error "Bitstream does not exist: $bitstream" }
     open_hw_manager
@@ -24,6 +26,16 @@ if {[catch {
 } message options]} {
     puts stderr "Programming failed: $message"
     set exit_code 1
+}
+if {$status_file ne ""} {
+    if {[catch {
+        set fd [open $status_file w]
+        puts $fd $exit_code
+        close $fd
+    } message]} {
+        puts stderr "Cannot record programming result: $message"
+        set exit_code 1
+    }
 }
 catch {close_hw_target}
 catch {disconnect_hw_server}
