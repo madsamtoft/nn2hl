@@ -179,7 +179,6 @@ class ProjectIdentityTest(unittest.TestCase):
         self.assertEqual(subprocess.run(command + ['--check'], env=env, capture_output=True).returncode, 0)
 
     def test_constraints_are_registered_as_late_unmanaged_tcl_not_restricted_xdc(self):
-        self.inputs(MODE='default', PROJECT='nn_fixture_int8', PART='xc7a200tfbv484-2', CLOCKING='0', PHYS_OPT='1', CLOCK_PORT='FPGA_CLK')
         Path('generated/parameters/unrelated.hex').write_text('ff\n')
         self.inputs(MODE='default', PROJECT='nn_fixture_int8', PART='xc7a200tfbv484-2',
                     CLOCKING='0', PHYS_OPT='1', CLOCK_PORT='FPGA_CLK', THREADS='6')
