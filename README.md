@@ -58,6 +58,9 @@ hardware compatibility, FPGA capacity or timing closure.
 
 ## FPGA operation
 
+For Ubuntu WSL2 with Windows Vivado 2026.1, use the
+[step-by-step WSL2 workflow](docs/WSL2_VIVADO_WORKFLOW.md).
+
 The Mini board top, PLL and pin constraints are selected automatically:
 
 ```bash

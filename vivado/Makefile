@@ -8,6 +8,8 @@ include $(VIVADO_DIR)/config.mk
 
 ifeq ($(FPGA_RUNTIME),docker)
 VIVADO_COMMAND = bash "$(VIVADO_DIR)/docker/vivado-docker"
+else ifeq ($(FPGA_RUNTIME),wsl)
+VIVADO_COMMAND = bash "$(VIVADO_DIR)/scripts/vivado-wsl.sh" "$(FPGA_VIVADO_WSL)"
 else ifeq ($(OS),Windows_NT)
 VIVADO_COMMAND = MSYS2_ARG_CONV_EXCL='*' MSYS_NO_PATHCONV=1 "$(FPGA_VIVADO_WINDOWS)"
 else
@@ -16,7 +18,7 @@ endif
 
 export FPGA_DOCKER_IMAGE FPGA_DOCKER_INSTALL_VOLUME FPGA_DOCKER_USER_VOLUME FPGA_DOCKER_SETTINGS FPGA_DOCKER_MAC_ADDRESS FPGA_LICENSE_FILE
 
-FLOW_ARGS = PROJECT="$(FPGA_PROJECT)" TOP="$(FPGA_TOP)" PART="$(FPGA_PART)" RTL_DIR="$(FPGA_RTL_DIR)" PARAMETER_DIR="$(FPGA_PARAMETER_DIR)" WRAPPER_DIR="$(FPGA_WRAPPER_DIR)" XDC_DIR="$(FPGA_XDC_DIR)" CORE_XDC="$(FPGA_CORE_XDC)" CLOCK_PORT="$(FPGA_CLOCK_PORT)" CLOCK_PERIOD_NS="$(FPGA_CLOCK_PERIOD_NS)" THREADS="$(FPGA_THREADS)" PHYS_OPT="$(FPGA_PHYS_OPT)" FAIL_TIMING="$(FPGA_FAIL_TIMING)"
+FLOW_ARGS = PROJECT="$(FPGA_PROJECT)" TOP="$(FPGA_TOP)" PART="$(FPGA_PART)" RTL_DIR="$(FPGA_RTL_DIR)" PARAMETER_DIR="$(FPGA_PARAMETER_DIR)" WRAPPER_DIR="$(FPGA_WRAPPER_DIR)" XDC_DIR="$(FPGA_XDC_DIR)" $(if $(strip $(FPGA_CORE_XDC)),CORE_XDC="$(FPGA_CORE_XDC)") CLOCK_PORT="$(FPGA_CLOCK_PORT)" CLOCK_PERIOD_NS="$(FPGA_CLOCK_PERIOD_NS)" THREADS="$(FPGA_THREADS)" PHYS_OPT="$(FPGA_PHYS_OPT)" FAIL_TIMING="$(FPGA_FAIL_TIMING)"
 FLOW_ARGS += CLOCKING="$(FPGA_CLOCKING)" CLOCK_INPUT_MHZ="$(CLOCK_INPUT_MHZ)" CLOCK_OUTPUT_MHZ="$(CLOCK_OUTPUT_MHZ)" CLOCK_PRIMITIVE="$(CLOCK_PRIMITIVE)"
 FLOW_ARGS += PROFILE="$(FPGA_PROFILE)" MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)" VERIFICATION_ID="$(FPGA_VERIFICATION_ID)"
 FLOW_ARGS += ASYNC_IO_TCL="$(FPGA_ASYNC_IO_TCL)" BAUD="$(FPGA_BAUD_RATE)" REQUANTIZE="$(REQUANTIZE_FRACTIONAL_BITS)" SOFTMAX="$(SOFTMAX_FRACTIONAL_BITS)" VERSION="$(FPGA_VERSION)" BUILD_ROOT="$(FPGA_BUILD_ROOT)"
@@ -29,7 +31,7 @@ define RUN_FLOW
 	@log="$(FPGA_BUILD_ROOT)/$(2)/logs/$(1)-$$(date -u +%Y%m%dT%H%M%S)-$$$$.log"; \
 	inputs="$(FPGA_BUILD_ROOT)/$(2)/requested-inputs.tcl"; \
 	trap 'status=$$?; if [ "$$status" -ne 0 ] && [ "$(1)" != check ] && [ "$(1)" != gui ]; then rm -f "$(FPGA_BUILD_ROOT)/$(2)/build-receipt.txt" "$(FPGA_BUILD_ROOT)/$(2)/$(FPGA_PROJECT).bit"; fi' EXIT; \
-	$(PYTHON) -m scripts.fpga_identity --project-inputs "$$inputs" --settings $(FLOW_ARGS) MODE=default BUILD_DIR="$(FPGA_BUILD_ROOT)/$(2)"; \
+	$(PYTHON) -m scripts.fpga_identity --project-inputs "$$inputs" --settings $(FLOW_ARGS) MODE=$(if $(filter ooc,$(2)),ooc,default) BUILD_DIR="$(FPGA_BUILD_ROOT)/$(2)"; \
 	if [ "$(1)" = check ] || [ "$(1)" = gui ]; then if test -f "$(FPGA_BUILD_ROOT)/$(2)/build-receipt.txt"; then $(PYTHON) -m scripts.fpga_identity --receipt "$(FPGA_BUILD_ROOT)/$(2)" --verify-receipt; fi; fi; \
 	if $(VIVADO_COMMAND) -mode $(if $(filter gui,$(1)),gui,batch) -log "$$log" -nojournal -source "$(VIVADO_DIR)/scripts/flow.tcl" -tclargs FLOW="$(1)" INPUTS="$$inputs"; then status=0; else status=$$?; fi; \
 	if [ "$$status" -eq 0 ] && [ "$(1)" = build ]; then $(PYTHON) -m scripts.fpga_identity --receipt "$(FPGA_BUILD_ROOT)/$(2)"; fi; \
@@ -37,11 +39,13 @@ define RUN_FLOW
 	echo "Vivado log: $$log"; exit $$status
 endef
 
-.PHONY: project synth build clock-sim program reports gui check clean
+.PHONY: project synth ooc-synth build clock-sim program reports gui check clean
 project:
 	$(call RUN_FLOW,project,board)
 synth: $(filter project,$(MAKECMDGOALS))
 	$(call RUN_FLOW,synth,board)
+ooc-synth:
+	$(call RUN_FLOW,ooc-synth,ooc)
 build: $(filter project synth,$(MAKECMDGOALS))
 	$(call RUN_FLOW,build,board)
 clock-sim:
@@ -57,6 +61,8 @@ ifeq ($(OS),Windows_NT)
 	$(VIVADO_COMMAND) -mode batch -log "$(FPGA_BUILD_ROOT)/board/program.log" -nojournal -source "$(VIVADO_DIR)/scripts/program.tcl" -tclargs BITSTREAM="$(BITSTREAM)" HW_SERVER="$(FPGA_HW_SERVER)" HW_TARGET="$(FPGA_HW_TARGET)" HW_DEVICE="$(FPGA_HW_DEVICE)"
 else ifeq ($(shell uname -s),Darwin)
 	"$(FPGA_OPENFPGALOADER)" $(FPGA_OPENFPGALOADER_ARGS) "$(BITSTREAM)"
+else ifeq ($(FPGA_RUNTIME),wsl)
+	$(VIVADO_COMMAND) -mode batch -log "$(FPGA_BUILD_ROOT)/board/program.log" -nojournal -source "$(VIVADO_DIR)/scripts/program.tcl" -tclargs BITSTREAM="$(BITSTREAM)" HW_SERVER="$(FPGA_HW_SERVER)" HW_TARGET="$(FPGA_HW_TARGET)" HW_DEVICE="$(FPGA_HW_DEVICE)"
 else
 	$(VIVADO_COMMAND) -mode batch -log "$(FPGA_BUILD_ROOT)/board/program.log" -nojournal -source "$(VIVADO_DIR)/scripts/program.tcl" -tclargs BITSTREAM="$(BITSTREAM)" HW_SERVER="$(FPGA_HW_SERVER)" HW_TARGET="$(FPGA_HW_TARGET)" HW_DEVICE="$(FPGA_HW_DEVICE)"
 endif

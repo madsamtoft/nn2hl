@@ -3,9 +3,9 @@ VIVADO_DIR ?= vivado
 PARALLELISM ?= 1
 include $(VIVADO_DIR)/config.mk
 
-.PHONY: fpga-project fpga-synth fpga-build fpga-program fpga-program-only fpga-reports fpga-clean fpga-gui fpga-gui-only fpga-project-check fpga-clock-sim
+.PHONY: fpga-project fpga-synth fpga-ooc-synth fpga-build fpga-program fpga-program-only fpga-reports fpga-clean fpga-gui fpga-gui-only fpga-project-check fpga-clock-sim
 
-fpga-project fpga-synth fpga-build fpga-clock-sim: compile-model
+fpga-project fpga-synth fpga-ooc-synth fpga-build fpga-clock-sim: compile-model
 	$(MAKE) -f "$(VIVADO_DIR)/Makefile" $(patsubst fpga-%,%,$@) QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)"
 
 # Explicit dependency edges order combined goals, including reversed goals/-j.

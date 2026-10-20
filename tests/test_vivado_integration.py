@@ -14,6 +14,31 @@ from verification import test_reference_provenance as fixtures
 
 ROOT = Path(__file__).resolve().parents[1]
 
+<<<<<<< Updated upstream
+=======
+
+@unittest.skipUnless(shutil.which('tclsh'), 'tclsh is required')
+class TclArgumentParsingTest(unittest.TestCase):
+    def test_equals_and_split_forms_preserve_values_and_reject_missing_values(self):
+        script = r'''
+source [lindex $argv 0]
+cfg::parse FLOW=project CORE_XDC {constraint file.xdc} PART xc7a200tfbv484-2 NOTE=a=b
+if {[cfg::require FLOW] ne "project" || [cfg::require CORE_XDC] ne "constraint file.xdc" ||
+    [cfg::require PART] ne "xc7a200tfbv484-2" || [cfg::require NOTE] ne "a=b"} {
+    error {Configuration values changed}
+}
+foreach bad {{FLOW} {FLOW PROJECT=nn} {=value} {FLOW=one FLOW=two} {FLOW project CORE_XDC}} {
+    if {![catch {cfg::parse {*}$bad}]} { error "Accepted malformed arguments: $bad" }
+}
+cfg::parse FLOW project
+if {[cfg::get CORE_XDC ""] ne ""} { error {Absent CORE_XDC is not optional} }
+'''
+        result = subprocess.run(['tclsh', '-', str(ROOT / 'vivado/scripts/common.tcl')],
+                                input=script, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+>>>>>>> Stashed changes
 class ProjectIdentityTest(unittest.TestCase):
     def setUp(self):
         fixture = fixtures.ReferenceProvenanceTest()
@@ -60,6 +85,23 @@ class ProjectIdentityTest(unittest.TestCase):
             self.assertNotEqual(first, self.inputs(), str(path))
             path.write_bytes(original)
         self.assertEqual(first, self.inputs())
+
+    def test_unreferenced_parameter_file_does_not_change_project_identity(self):
+        first = self.inputs()
+        stale = Path('generated/parameters/unrelated.hex')
+        stale.write_text('ff\n')
+        self.assertEqual(first, self.inputs())
+
+    def test_stale_standalone_top_is_excluded_from_active_board_sources(self):
+        first = self.inputs()
+        (self.rtl / 'FPGATop.sv').write_text('module FPGATop; M #(.INIT_FILE("missing.hex")) m(); endmodule')
+        self.assertEqual(first, self.inputs())
+        self.assertNotIn('FPGATop.sv', identity.rtl_hashes(self.rtl))
+        script = 'source [lindex $argv 0]; puts [util::rtl_files [lindex $argv 1] ShengtengMiniTop]'
+        result = subprocess.run(['tclsh', '-', str(ROOT / 'vivado/scripts/common.tcl'),
+                                 str(self.rtl.resolve())], input=script, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn('FPGATop.sv', result.stdout)
 
     def test_missing_rtl_and_initialization_and_wrong_identity_fail_with_paths(self):
         for path in (self.rtl / 'ShengtengMiniTop.sv', self.init, self.fixture.weight):
@@ -137,7 +179,9 @@ class ProjectIdentityTest(unittest.TestCase):
         self.assertEqual(subprocess.run(command + ['--check'], env=env, capture_output=True).returncode, 0)
 
     def test_constraints_are_registered_as_late_unmanaged_tcl_not_restricted_xdc(self):
-        self.inputs(MODE='default', PROJECT='nn_fixture_int8', PART='xc7a200tfbv484-2', CLOCKING='0', PHYS_OPT='1', CLOCK_PORT='FPGA_CLK')
+        Path('generated/parameters/unrelated.hex').write_text('ff\n')
+        self.inputs(MODE='default', PROJECT='nn_fixture_int8', PART='xc7a200tfbv484-2',
+                    CLOCKING='0', PHYS_OPT='1', CLOCK_PORT='FPGA_CLK', THREADS='6')
         script = self.root / 'create.tcl'
         script.write_text(r'''
 source [lindex $argv 0]
@@ -172,6 +216,13 @@ if {[catch {caller::load [file join [cfg::require BUILD_DIR] async-constraints.t
 }
 if {[namespace exists ::caller::build] || [namespace exists ::caller::cfg]} { error {Nested helper namespace created} }
 if {[llength [info commands ::build::verify_identity]] != 1} { error {Global build helper missing} }
+proc set_param {args} {}
+set work [file join [cfg::require BUILD_DIR] synthesis-work]
+file mkdir $work
+cd $work
+if {[catch {::run_hook::synth_pre} message]} { puts stderr $message; exit 1 }
+if {![file isfile [file join $work generated parameters partition.hex]]} { error {Referenced parameter not copied} }
+if {[file exists [file join $work generated parameters unrelated.hex]]} { error {Stale parameter copied} }
 ''')
         result = subprocess.run(['tclsh', str(script), str(ROOT / 'vivado/scripts/common.tcl'),
             str(ROOT / 'vivado/scripts/clock_ip.tcl'), str(ROOT / 'vivado/scripts/project.tcl'), str(self.dest)],

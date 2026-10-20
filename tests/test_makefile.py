@@ -44,7 +44,8 @@ class MakefileTest(unittest.TestCase):
         shutil.copy2(ROOT / 'config.mk', self.directory / 'config.mk')
         for name in ('training', 'extract', 'vivado'):
             (self.directory / name).mkdir()
-        for name in ('training/Makefile', 'extract/Makefile', 'vivado/targets.mk', 'vivado/config.mk'):
+        for name in ('training/Makefile', 'extract/Makefile', 'vivado/Makefile',
+                     'vivado/targets.mk', 'vivado/config.mk'):
             shutil.copy2(ROOT / name, self.directory / name)
         stub = self.directory / 'command_stub.py'
         stub.write_text(COMMAND_STUB)
@@ -161,6 +162,19 @@ class MakefileTest(unittest.TestCase):
                          'FPGA_CLOCKING=0', 'CLOCK_OUTPUT_MHZ=125'):
             result = self.run_make('-n', 'compile-model', override)
             self.assertNotEqual(result.returncode, 0, override)
+
+    def test_p8_elaboration_and_board_outputs_use_the_same_parallelism(self):
+        result = self.run_make('-n', 'fpga-project', 'QUANT_MODEL=simple_mnist_int8',
+                               'PARALLELISM=8', 'FPGA_RUNTIME=wsl')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('runMain top.ShengtengMiniTop simple_mnist_int8 8 100 115200 '
+                      'generated/fpga/simple_mnist_int8/p8/', result.stdout)
+        self.assertIn('vivado/build/simple_mnist_int8/p8/', result.stdout)
+        self.assertIn('vivado-wsl.sh', result.stdout)
+        self.assertNotIn('CORE_XDC=""', result.stdout)
+        result = self.run_make('-n', 'compile-model', 'FPGA_PART=other-part')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('requires an explicit FPGA_XDC_DIR', result.stderr)
 
     def test_physical_targets_select_runner_and_propagate_configuration(self):
         for target, mode in [('verify-uart', 'uart'), ('fpga-verify', 'verify'), ('fpga-sweep', 'sweep')]:
