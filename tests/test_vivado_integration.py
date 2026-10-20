@@ -14,9 +14,6 @@ from verification import test_reference_provenance as fixtures
 
 ROOT = Path(__file__).resolve().parents[1]
 
-<<<<<<< Updated upstream
-=======
-
 @unittest.skipUnless(shutil.which('tclsh'), 'tclsh is required')
 class TclArgumentParsingTest(unittest.TestCase):
     def test_equals_and_split_forms_preserve_values_and_reject_missing_values(self):
@@ -33,12 +30,14 @@ foreach bad {{FLOW} {FLOW PROJECT=nn} {=value} {FLOW=one FLOW=two} {FLOW project
 cfg::parse FLOW project
 if {[cfg::get CORE_XDC ""] ne ""} { error {Absent CORE_XDC is not optional} }
 '''
-        result = subprocess.run(['tclsh', '-', str(ROOT / 'vivado/scripts/common.tcl')],
-                                input=script, text=True, capture_output=True)
+        with tempfile.TemporaryDirectory() as temp:
+            harness = Path(temp) / 'arguments.tcl'
+            harness.write_text(script)
+            result = subprocess.run(['tclsh', str(harness), str(ROOT / 'vivado/scripts/common.tcl')],
+                                    text=True, capture_output=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
->>>>>>> Stashed changes
 class ProjectIdentityTest(unittest.TestCase):
     def setUp(self):
         fixture = fixtures.ReferenceProvenanceTest()
@@ -97,9 +96,10 @@ class ProjectIdentityTest(unittest.TestCase):
         (self.rtl / 'FPGATop.sv').write_text('module FPGATop; M #(.INIT_FILE("missing.hex")) m(); endmodule')
         self.assertEqual(first, self.inputs())
         self.assertNotIn('FPGATop.sv', identity.rtl_hashes(self.rtl))
-        script = 'source [lindex $argv 0]; puts [util::rtl_files [lindex $argv 1] ShengtengMiniTop]'
-        result = subprocess.run(['tclsh', '-', str(ROOT / 'vivado/scripts/common.tcl'),
-                                 str(self.rtl.resolve())], input=script, text=True, capture_output=True)
+        harness = self.root / 'rtl-files.tcl'
+        harness.write_text('source [lindex $argv 0]; puts [util::rtl_files [lindex $argv 1] ShengtengMiniTop]')
+        result = subprocess.run(['tclsh', str(harness), str(ROOT / 'vivado/scripts/common.tcl'),
+                                 str(self.rtl.resolve())], text=True, capture_output=True, timeout=5)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn('FPGATop.sv', result.stdout)
 

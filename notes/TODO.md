@@ -7,6 +7,7 @@
 - Optimize UART testing with make, so that the flow is easy for any platform without having to remember commands
 - Currently the quantization of data should be done before being input to the fpga, this should be moved to the model, so that data can just be sent as-is (as if normal model), like images, etc, to reduce the precomputation of inputs. Can be done with a 256 value lookup table (cheap)
 - Remove flags that aren't important for the new parallelism (some flags for reshape, etc.)
+- Add a clock cycle status register that starts when the vector is ready and stops when the output is ready
 <!-- END: USER-MANAGED TODOs -->
 
 # Development roadmap
