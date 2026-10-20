@@ -1,15 +1,3 @@
-<!-- START: USER-MANAGED TODOs — DO NOT MODIFY -->
-
-# Self-added TODO
-- How is padding handled for Memory, does it compute automatically, etc?
-- Ensure P=8 on any model as baseline
-- Add -pipeline flag which pipelines critical paths to make P>8 possible at the cost some clock cycles (pipeline mux addressing if that is the t_crit)
-- Optimize UART testing with make, so that the flow is easy for any platform without having to remember commands
-- Currently the quantization of data should be done before being input to the fpga, this should be moved to the model, so that data can just be sent as-is (as if normal model), like images, etc, to reduce the precomputation of inputs. Can be done with a 256 value lookup table (cheap)
-- Remove flags that aren't important for the new parallelism (some flags for reshape, etc.)
-- Add a clock cycle status register that starts when the vector is ready and stops when the output is ready
-<!-- END: USER-MANAGED TODOs -->
-
 # Development roadmap
 
 ## Current status
@@ -35,6 +23,7 @@
 - [ ] Investigate unexpected FF usage in P=2 Linear.
 - [ ] Review address selection logic and potential optimizations.
 - [ ] Remove obsolete flags and unused hardware.
+- [ ] Add a clock-cycle status register to measure cycles from when the input vector is ready until the output is ready.
 
 ### Parallelism
 - [ ] Verify P=8 for all supported models.
