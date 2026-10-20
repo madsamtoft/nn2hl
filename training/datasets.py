@@ -2,12 +2,16 @@ import torch
 from torchvision import datasets, transforms
 
 
+def mnist_transform():
+    return transforms.ToTensor()
+
+
 def get_mnist(data_dir):
     dataset = datasets.MNIST(
         root=data_dir,
         train=True,
         download=True,
-        transform=transforms.ToTensor(), 
+        transform=mnist_transform(),
     )
 
     example_input = torch.zeros(

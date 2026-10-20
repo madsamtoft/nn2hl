@@ -6,6 +6,10 @@ Y19, UART RX W17 and TX V17, 115200 baud by default. Run Make from the repositor
 root with the Python environment containing `pyserial` and the project's reference
 generation dependencies. No dependency installation occurs implicitly.
 
+For labeled MNIST images, use the [PNG-to-INT8 UART workflow](mnist-uart.md).
+It generates correctly quantized input and separate ONNX/integer expected outputs
+without replacing permanent reference fixtures.
+
 ```bash
 # Verify the currently programmed FPGA; never programs or resets it.
 make verify-uart MODEL=mnist
