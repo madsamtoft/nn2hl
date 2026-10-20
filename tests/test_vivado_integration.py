@@ -257,8 +257,9 @@ if sys.argv[1] == os.environ.get('DOCKER_FAIL_STAGE'):
             'DOCKER_STUB_LOG': str(self.log), 'FPGA_LICENSE_FILE': str(license_file)}
 
     def run_wrapper(self, *args, **env):
-        return subprocess.run(['bash', str(self.wrapper), *args], cwd='/private/tmp', env=self.env | env,
+        return subprocess.run(['bash', str(self.wrapper), *args], cwd=tempfile.gettempdir(), env=self.env | env,
                               capture_output=True, text=True, timeout=5)
+
 
     def test_container_mount_workdir_and_native_absolute_arguments_map_consistently(self):
         result = self.run_wrapper('-mode', 'batch', '-source', str(self.root / 'vivado/scripts/flow.tcl'),
