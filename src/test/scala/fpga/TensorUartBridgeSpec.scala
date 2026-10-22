@@ -127,6 +127,28 @@ class TensorUartBridgeSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
+  for (p <- Seq(1, 2, 4)) {
+    it should s"quantize raw UART bytes before packing, recover reset and retain metadata at P=$p" in {
+      val table = (0 until 256).map(i => (i * 73 + 129) & 255)
+      test(new TensorUartBridge(257, 10, p, 800, 100, Some(table)))
+        .withAnnotations(SimulationBackend.select(Seq.empty)) { dut =>
+          dut.clock.setTimeout(100000)
+          val d = new Driver(dut, p); d.reset()
+          Seq(1, 255, 0).foreach(d.byte(_)); d.reset()
+          for (_ <- 0 until 2) {
+            val before = d.inputs.size
+            val values = (0 until 257).map(_ & 255)
+            values.foreach(d.byte(_)); d.tick(20)
+            val accepted = d.inputs.drop(before)
+            assert(accepted.flatMap(_._1).toSeq == values.map(table))
+            assert(accepted.count(_._2) == 1 && accepted.last._2)
+            d.output((0 until 10).map(i => i + 128), BigInt("fedcba9876543210", 16))
+            d.finish()
+          }
+        }
+    }
+  }
+
   it should "hold full and partial input beats under stalls and serialize a partial final output beat" in {
     test(new TensorUartBridge(5, 6, 4, 800, 100)).withAnnotations(SimulationBackend.select(Seq.empty)) { dut =>
       dut.clock.setTimeout(5000)

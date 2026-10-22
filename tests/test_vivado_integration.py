@@ -58,9 +58,10 @@ class ProjectIdentityTest(unittest.TestCase):
         self.init.write_text('01\n')
         (self.rtl / 'ShengtengMiniTop.sv').write_text('module ShengtengMiniTop; M #(.INIT_FILE("generated/parameters/partition.hex")) m(); endmodule')
         (self.rtl / 'clock-output-hz.txt').write_text('100000000\n')
+        (self.rtl / 'input-config.json').write_text(json.dumps({'mode': 'quantized'}))
         data = dict(identity.model_identity('fixture_int8'), model='fixture_int8', parallelism=4,
                     top='ShengtengMiniTop', profile='shengteng_mini', clock_input_mhz=50, clock_output_mhz=100,
-                    primitive='PLL', baud=115200, precision=fixture.precision, rtl_sha256=identity.rtl_hashes(self.rtl))
+                    primitive='PLL', baud=115200, input_configuration={'mode': 'quantized'}, precision=fixture.precision, rtl_sha256=identity.rtl_hashes(self.rtl))
         (self.rtl / 'identity.json').write_text(json.dumps(data))
         self.settings = dict(BUILD_ROOT='vivado/build/fixture_int8/p4', BUILD_DIR='vivado/build/fixture_int8/p4/board',
             MODEL='fixture_int8', PARALLELISM='4', TOP='ShengtengMiniTop', PROFILE='shengteng_mini',
@@ -111,7 +112,7 @@ class ProjectIdentityTest(unittest.TestCase):
                 self.inputs()
             self.assertTrue(str(error.exception))
             path.write_bytes(data)
-        for settings in ({'MODEL': 'other_int8'}, {'PARALLELISM': '2'}, {'TOP': 'FPGATop'}, {'BAUD': '57600'}):
+        for settings in ({'MODEL': 'other_int8'}, {'PARALLELISM': '2'}, {'TOP': 'FPGATop'}, {'BAUD': '57600'}, {'INPUT_MODE': 'raw-uint8'}):
             with self.subTest(settings=settings), self.assertRaises((ValueError, FileNotFoundError)):
                 self.inputs(**settings)
 
@@ -155,6 +156,28 @@ class ProjectIdentityTest(unittest.TestCase):
                 identity.receipt_hashes(board, check=True)
             path.write_bytes(original)
 
+    def test_program_receipt_binds_selected_input_mode_and_rtl_identity(self):
+        board = Path('build/program-receipt'); board.mkdir(parents=True)
+        receipt = board / 'build-receipt.txt'
+        receipt.write_text('model=fixture_int8\nbitstream_file=selected.bit\nrtl_identity_sha256=' +
+                           identity.sha256(self.rtl / 'identity.json') + '\n')
+        for name in ('selected.bit', 'post_synth.dcp', 'post_route.dcp'):
+            (board / name).write_bytes(b'accepted output')
+        identity.receipt_hashes(board)
+        command = [sys.executable, '-B', '-m', 'scripts.fpga_identity', '--receipt', str(board),
+                   '--verify-receipt', '--model', 'fixture_int8', '--rtl-dir', str(self.rtl)]
+        env = os.environ | {'PYTHONPATH': str(ROOT)}
+        result = subprocess.run(command, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(subprocess.run(command + ['--input-mode', 'raw-uint8'],
+                                          env=env, capture_output=True).returncode, 0)
+        config = self.rtl / 'input-config.json'
+        original = config.read_text(); config.write_text('{"mode":"raw-uint8"}')
+        self.assertNotEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
+        config.write_text(original)
+        receipt.write_text(receipt.read_text().replace(identity.sha256(self.rtl / 'identity.json'), '0' * 64))
+        self.assertNotEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
+
     def test_rtl_reuse_detects_source_parameter_and_clock_changes(self):
         source = Path('src/main/example.scala')
         source.parent.mkdir(parents=True)
@@ -170,7 +193,7 @@ class ProjectIdentityTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(subprocess.run(command + ['--check'], env=env, capture_output=True).returncode, 0)
 
-        for path in (source, self.init, self.fixture.weight, self.rtl / 'clock-output-hz.txt'):
+        for path in (source, self.init, self.fixture.weight, self.rtl / 'clock-output-hz.txt', self.rtl / 'input-config.json'):
             original = path.read_bytes()
             path.write_bytes(original + b'changed')
             with self.subTest(path=path):

@@ -76,7 +76,8 @@ class TensorToBytes(parallelism: Int) extends Module {
   * ModelExecutor owns the full input and output tensors. The host sends one input
   * tensor and waits for the entire UART response before beginning another.
   */
-class TensorUartBridge(inputElements: Int, outputElements: Int, parallelism: Int, clockFrequencyHz: Int, baudRate: Int) extends Module {
+class TensorUartBridge(inputElements: Int, outputElements: Int, parallelism: Int, clockFrequencyHz: Int, baudRate: Int,
+                       inputTable: Option[Seq[Int]] = None) extends Module {
   require(inputElements > 0 && inputElements < Int.MaxValue)
   require(outputElements > 0 && outputElements < Int.MaxValue)
   require(parallelism > 0 && parallelism < Int.MaxValue)
@@ -110,9 +111,19 @@ class TensorUartBridge(inputElements: Int, outputElements: Int, parallelism: Int
   receiver.io.rx := io.rx
   io.tx := transmitter.io.tx
   io.fault := fault
-  packer.io.in.bits := receiver.io.out.bits
-  packer.io.in.valid := receiver.io.out.valid && acceptingInput
-  receiver.io.out.ready := packer.io.in.ready && acceptingInput
+  // Quantize each accepted byte once, before tensor packing/storage/commit.
+  inputTable match {
+    case Some(table) =>
+      val quantizer = Module(new InputQuantizer(table))
+      quantizer.io.in.bits := receiver.io.out.bits
+      quantizer.io.in.valid := receiver.io.out.valid && acceptingInput
+      receiver.io.out.ready := quantizer.io.in.ready && acceptingInput
+      packer.io.in <> quantizer.io.out
+    case None =>
+      packer.io.in.bits := receiver.io.out.bits
+      packer.io.in.valid := receiver.io.out.valid && acceptingInput
+      receiver.io.out.ready := packer.io.in.ready && acceptingInput
+  }
   io.modelIn.bits := packer.io.out.bits
   io.modelIn.valid := packer.io.out.valid && state === receive && !fault
   packer.io.out.ready := io.modelIn.ready && state === receive && !fault

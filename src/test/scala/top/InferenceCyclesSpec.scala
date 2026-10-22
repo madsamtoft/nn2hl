@@ -10,14 +10,18 @@ import testutil.SimulationBackend
 class InferenceCyclesSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "hardware inference cycle measurement"
 
-  private class BoardHarness(name: String, p: Int) extends Module {
+  private class BoardHarness(name: String, p: Int, inputTable: Option[Seq[Int]] = None) extends Module {
     val io = IO(new Bundle {
       val rx = Input(Bool())
       val tx = Output(Bool())
+      val resetPin = Input(Bool())
+      val runClock = Input(Bool())
     })
-    val design = Module(new FPGATop(name, p, clockFrequencyHz = 800, baudRate = 100))
-    design.FPGA_CLK := clock
-    design.RESET := reset.asBool
+    val design = Module(new FPGATop(name, p, clockFrequencyHz = 800, baudRate = 100, inputTable = inputTable))
+    // Explicit pins let simulation assert reset before the first core edge,
+    // matching Mini PLL startup without relying on implicit harness reset order.
+    design.FPGA_CLK := (clock.asBool && io.runClock).asClock
+    design.RESET := io.resetPin
     design.UART1_RX := io.rx
     io.tx := design.UART1_TX
   }
@@ -141,50 +145,57 @@ class InferenceCyclesSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   for (p <- Seq(1, 2, 4)) {
-    it should s"report the real ModelTop measurement through the FPGA UART wrapper at P=$p" in {
-      fixture(5, viewOnly = false) { name =>
-        test(new BoardHarness(name, p)).withAnnotations(SimulationBackend.select(Seq.empty)) { dut =>
-          dut.clock.setTimeout(10000)
-          dut.io.rx.poke(true.B); dut.reset.poke(true.B); dut.clock.step(3)
-          dut.reset.poke(false.B); dut.clock.step(10)
-          def send(value: Int): Unit = {
-            for (level <- Seq(false) ++ (0 until 8).map(i => ((value >> i) & 1) != 0) ++ Seq(true)) {
-              dut.io.rx.poke(level.B); dut.clock.step(8)
+    for (raw <- Seq(false, true)) {
+      it should s"report the real ModelTop measurement through the FPGA UART wrapper raw=$raw at P=$p" in {
+        fixture(5, viewOnly = false) { name =>
+          val table = (0 until 256).map(i => (i * 73 + 129) & 255)
+          test(new BoardHarness(name, p, if (raw) Some(table) else None)).withAnnotations(SimulationBackend.select(Seq.empty)) { dut =>
+            dut.clock.setTimeout(10000)
+            dut.io.rx.poke(true.B)
+            dut.io.runClock.poke(false.B); dut.io.resetPin.poke(false.B); dut.clock.step()
+            dut.io.resetPin.poke(true.B); dut.clock.step() // Async assertion before core clock.
+            dut.io.runClock.poke(true.B); dut.clock.step(3)
+            dut.io.resetPin.poke(false.B); dut.clock.step(10)
+            def send(value: Int): Unit = {
+              for (level <- Seq(false) ++ (0 until 8).map(i => ((value >> i) & 1) != 0) ++ Seq(true)) {
+                dut.io.rx.poke(level.B); dut.clock.step(8)
+              }
             }
+            def receive(): Int = {
+              var waited = 0
+              while (dut.io.tx.peek().litToBoolean && waited < 2000) { dut.clock.step(); waited += 1 }
+              assert(waited < 2000, "FPGA UART response watchdog")
+              dut.clock.step(4); dut.io.tx.expect(false.B)
+              var value = 0
+              for (bit <- 0 until 8) {
+                dut.clock.step(8)
+                if (dut.io.tx.peek().litToBoolean) value |= 1 << bit
+              }
+              dut.clock.step(8); dut.io.tx.expect(true.B); dut.clock.step(4)
+              value
+            }
+            val values = Seq(0x80, 0xff, 0, 1, 0x7f)
+            var previous = Option.empty[BigInt]
+            for (request <- 0 until 2) {
+              for (value <- values) {
+                if (request == 1) { dut.clock.step(29); dut.io.tx.expect(true.B) }
+                send(value)
+              }
+              val output = Vector.fill(values.size)(receive())
+              assert(output == (if (raw) values.map(table) else values), "FPGA UART changed the model output")
+              val cycles = Vector.fill(8)(receive()).zipWithIndex.foldLeft(BigInt(0)) {
+                case (count, (byte, index)) => count | (BigInt(byte) << (8 * index))
+              }
+              assert(cycles > 0, "FPGA UART must report its completed hardware measurement")
+              previous.foreach(old => assert(cycles == old, "Input UART pauses changed inference cycles"))
+              previous = Some(cycles)
+              dut.clock.step(3) // Finish the last stop and return bridge ownership.
+            }
+            dut.clock.step(100); dut.io.tx.expect(true.B)
           }
-          def receive(): Int = {
-            var waited = 0
-            while (dut.io.tx.peek().litToBoolean && waited < 2000) { dut.clock.step(); waited += 1 }
-            assert(waited < 2000, "FPGA UART response watchdog")
-            dut.clock.step(4); dut.io.tx.expect(false.B)
-            var value = 0
-            for (bit <- 0 until 8) {
-              dut.clock.step(8)
-              if (dut.io.tx.peek().litToBoolean) value |= 1 << bit
-            }
-            dut.clock.step(8); dut.io.tx.expect(true.B); dut.clock.step(4)
-            value
-          }
-          val values = Seq(0x80, 0xff, 0, 1, 0x7f)
-          var previous = Option.empty[BigInt]
-          for (request <- 0 until 2) {
-            for (value <- values) {
-              if (request == 1) { dut.clock.step(29); dut.io.tx.expect(true.B) }
-              send(value)
-            }
-            val output = Vector.fill(values.size)(receive())
-            assert(output == values, "FPGA UART changed the model output")
-            val cycles = Vector.fill(8)(receive()).zipWithIndex.foldLeft(BigInt(0)) {
-              case (count, (byte, index)) => count | (BigInt(byte) << (8 * index))
-            }
-            assert(cycles > 0, "FPGA UART must report its completed hardware measurement")
-            previous.foreach(old => assert(cycles == old, "Input UART pauses changed inference cycles"))
-            previous = Some(cycles)
-            dut.clock.step(3) // Finish the last stop and return bridge ownership.
-          }
-          dut.clock.step(100); dut.io.tx.expect(true.B)
         }
       }
+
     }
 
     it should s"capture simultaneous start/completion for a view-only model at P=$p" in {

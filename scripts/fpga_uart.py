@@ -5,20 +5,26 @@ import hashlib
 import json
 import math
 import time
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import serial
 from serial.tools import list_ports
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Send an int8 tensor to nn2hl over UART")
+    parser = argparse.ArgumentParser(description="Send a quantized INT8 or raw UInt8 tensor to nn2hl over UART")
     parser.add_argument("--port", help="Serial port, e.g. /dev/ttyUSB0 or /dev/cu.usbserial-*")
     parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument("--model", type=Path, help="Generated model JSON used to determine tensor sizes")
     parser.add_argument("--input", type=Path, help="Input tensor file")
+    parser.add_argument("--input-mode", choices=("quantized", "raw-uint8"), default="quantized")
+    parser.add_argument("--identity", type=Path, help="Generated RTL identity.json for the programmed build")
     parser.add_argument("--input-format", choices=("hex", "decimal", "binary"), default="hex")
     parser.add_argument("--expected", type=Path, help="Optional expected output tensor")
     parser.add_argument("--timeout", type=float, default=10.0)
@@ -217,6 +223,36 @@ def load_tensor(path, tensor_format):
     return bytes(int8_to_byte(value) for value in values)
 
 
+def validate_input_identity(model_path, mode, identity_path=None):
+    """Fail before opening UART when representation/build identities disagree."""
+    if identity_path is None:
+        if mode == 'raw-uint8':
+            raise ValueError('Raw input requires --identity for the programmed build')
+        return
+    from scripts.input_quantization import input_configuration
+    identity = json.loads(identity_path.read_text())
+    model_path = Path(model_path)
+    if identity['model_sha256'] != hashlib.sha256(model_path.read_bytes()).hexdigest():
+        raise ValueError('UART model differs from FPGA build identity')
+    config = identity.get('input_configuration', {'mode': 'quantized'})
+    if config['mode'] != mode:
+        raise ValueError('UART input mode differs from FPGA build identity')
+    expected = input_configuration(identity['model'], mode, config.get('contract'), model_path.parent.parent)
+    if config != expected:
+        raise ValueError('FPGA input configuration is stale or incompatible')
+
+
+def load_input(path, tensor_format, mode):
+    if mode == 'raw-uint8':
+        if not path.name.endswith(('.raw-u8.bin', '.raw-u8.hex')):
+            raise ValueError('Raw inputs require an explicit .raw-u8.bin or .raw-u8.hex filename')
+        if tensor_format != ('binary' if path.name.endswith('.bin') else 'hex'):
+            raise ValueError('Raw filename and input format disagree')
+    elif '.raw-u8.' in path.name:
+        raise ValueError('Raw UInt8 input cannot be sent in quantized mode')
+    return load_tensor(path, tensor_format)
+
+
 def read_exactly(uart, count, timeout, trace=None, phase="response", deadline=None):
     result = bytearray()
     deadline = time.monotonic() + timeout if deadline is None else deadline
@@ -254,7 +290,8 @@ def main():
         raise SystemExit("--port, --model and --input are required unless --list-ports is used")
 
     input_elements, output_elements = load_tensor_sizes(args.model)
-    input_data = load_tensor(args.input, args.input_format)
+    validate_input_identity(args.model, args.input_mode, args.identity)
+    input_data = load_input(args.input, args.input_format, args.input_mode)
 
     short_probe = args.diagnostic_short_input and 0 < len(input_data) < input_elements
     if len(input_data) != input_elements and not short_probe:
@@ -265,6 +302,7 @@ def main():
         raise ValueError(f"Expected output contains {len(expected)} elements, model requires {output_elements}")
 
     print(f"Model: {args.model}")
+    print(f"Input mode: {args.input_mode}")
     print(f"Input elements:  {input_elements}")
     print(f"Output elements: {output_elements}")
     print(f"UART: {args.port} @ {args.baud} baud")
@@ -273,10 +311,11 @@ def main():
 
     trace = TransactionTrace(args.diagnostic or args.trace)
     files = [args.model, args.input, Path(__file__)]
-    files += [path for path in (args.expected, args.bitstream) if path]
+    files += [path for path in (args.expected, args.bitstream, args.identity) if path]
     try:
         trace.event("artifacts", sha256={str(p.resolve()): hashlib.sha256(p.read_bytes()).hexdigest() for p in files},
                     bitstream_limit="Supplied file hash; programming/readback verification is separate")
+        trace.event("input_representation", input_mode=args.input_mode, identity=str(args.identity) if args.identity else None)
         trace.event("physical_setup", wiring_state=args.wiring_state, source="Operator supplied; not electrically verified")
         with serial.Serial(
             port=args.port,

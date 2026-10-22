@@ -103,6 +103,7 @@ class CampaignTest(unittest.TestCase):
             identity = dict(v.model_identity(settings['QUANT_MODEL']), model=settings['QUANT_MODEL'],
                             parallelism=int(settings['PARALLELISM']), top=v.TOP, profile=v.PROFILE,
                             clock_input_mhz=50, clock_output_mhz=100, primitive='PLL', baud=self.args.baud,
+                            input_configuration={'mode': 'quantized'},
                             precision={'requantize_fractional_bits': 32, 'softmax_fractional_bits': 24},
                             rtl_sha256=v.rtl_hashes(rtl))
             (rtl / 'identity.json').write_text(json.dumps(identity))
@@ -831,6 +832,17 @@ class SelectionTest(unittest.TestCase):
         for ports in ([], [digilent], [ch340, ch340]):
             with self.assertRaises(v.Failure):
                 v.select_port(ports=ports)
+
+    def test_unsupported_raw_configuration_fails_before_preparation(self):
+        for arguments in (
+            ['verify', '--models', 'gan', '--input-mode', 'raw-uint8'],
+            ['verify', '--models', 'mnist', '--input-mode', 'raw-uint8',
+             '--input-contract', 'mnist-totensor-f32-v1'],
+            ['uart', '--models', 'mnist', '--input-mode', 'raw-uint8',
+             '--input-contract', 'mnist-totensor-f32-v1', '--samples', 'samples'],
+        ):
+            with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                v.arguments(arguments)
 
     def test_names_gan_and_quantized_names(self):
         self.assertEqual(v.resolve_model('mnist'), 'mnist_int8')

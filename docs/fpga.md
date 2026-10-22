@@ -7,7 +7,7 @@ root with the Python environment containing `pyserial` and the project's referen
 generation dependencies. No dependency installation occurs implicitly.
 
 For labeled MNIST images, use the [PNG-to-INT8 UART workflow](mnist-uart.md).
-It generates correctly quantized input and separate ONNX/integer expected outputs
+It generates paired raw UInt8 and quantized INT8 inputs and separate ONNX/integer expected outputs
 without replacing permanent reference fixtures.
 
 ```bash
@@ -133,7 +133,8 @@ cores. The Mini board PLL supplies 100 MHz from its 50 MHz input. Counting start
 on the executor's full-input memory completion edge: P=1 accepts and stores the
 final input beat on this edge; P=2/4 observe `fabric.completed` in `waitLoad`,
 after queued input writes have physically committed and ownership is available.
-Receiving input UART bytes, partial input tensors and host pauses are excluded.
+Receiving input UART bytes, raw-input lookup, partial input tensors and host pauses
+are excluded. Raw conversion occurs before packing and full-input commit.
 
 Counting stops on the final stage's memory completion edge, before output drain:
 P=1 uses `handler.write.completed` (the accepted final destination write);
@@ -196,8 +197,10 @@ selection is needed for a normal command. `vivado/config.mk` loads optional
 `vivado/local.mk`; remove obsolete profile settings there.
 
 `fpga-build` includes `compile-model` exactly once. `compile-model` writes an
-RTL identity containing model/parameter hashes, parallelism, precision, baud and
-RTL hashes. Tcl selects Mini constraints, generates the existing PLL, verifies
+RTL identity containing model/parameter hashes, parallelism, precision, baud,
+input mode/preprocessing/LUT configuration and RTL hashes. Quantized input remains
+the default. Raw MNIST builds explicitly select `FPGA_INPUT_MODE=raw-uint8` and
+`FPGA_INPUT_CONTRACT=mnist-totensor-f32-v1`; see [raw input commands](mnist-uart.md#fpga-input-modes). Tcl selects Mini constraints, generates the existing PLL, verifies
 clock domains and applies **production** `vivado/clocking/async_io.tcl` after
 synthesis. That script retains UART synchronizer properties, first-stage RX
 exceptions, reset assertion exceptions, jitter and TX asynchronous treatment.

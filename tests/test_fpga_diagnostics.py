@@ -142,6 +142,21 @@ class TransactionTest(unittest.TestCase):
                          {"model_output", "cycle_count"})
         self.assertEqual(trace.early, b"")
 
+    def test_raw_and_quantized_files_transmit_exact_bytes_with_unchanged_cycle_protocol(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for mode, name in (('raw-uint8', '5.raw-u8.bin'), ('quantized', '5.quantized-i8.bin')):
+                path = Path(directory) / name
+                path.write_bytes(bytes(range(256)))
+                data = host.load_input(path, 'binary', mode)
+                uart = FakeSerial(data, response=b'\x80\xff' + (1234567890123).to_bytes(8, 'little'), fragments=True)
+                trace = host.TransactionTrace()
+                with patch.object(host.time, 'monotonic', side_effect=lambda: uart.now):
+                    response = host.transact(uart, data, 2, 1, .03, trace, input_elements=256)
+                self.assertEqual(bytes(uart.written), data)
+                self.assertEqual(response.output, b'\x80\xff')
+                self.assertEqual(response.cycles, 1234567890123)
+                self.assertEqual(len(trace.rx), 10)
+
     def test_missing_or_truncated_metadata_fails_and_preserves_tensor_and_timer_bytes(self):
         for length in range(8):
             with self.subTest(length=length):

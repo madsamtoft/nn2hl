@@ -8,7 +8,8 @@ import model.ModelLoader
 import generator.ExecutionPlan
 
 class FPGATop(modelName: String, parallelism: Int, clockFrequencyHz: Int = 100000000, baudRate: Int = 115200,
-              precision: NumericalPrecision = NumericalPrecision.fromSystemProperties) extends RawModule {
+              precision: NumericalPrecision = NumericalPrecision.fromSystemProperties,
+              inputTable: Option[Seq[Int]] = None) extends RawModule {
   require(parallelism > 0, "Parallelism must be positive")
   require(activationBitWidth == 8, "The UART protocol uses one byte per int8 activation")
 
@@ -46,7 +47,7 @@ class FPGATop(modelName: String, parallelism: Int, clockFrequencyHz: Int = 10000
 
   withClockAndReset(FPGA_CLK, modelReset) {
     val network = Module(new ModelTop(modelName, parallelism, precision))
-    val bridge = Module(new TensorUartBridge(inputElements, outputElements, parallelism, clockFrequencyHz, baudRate))
+    val bridge = Module(new TensorUartBridge(inputElements, outputElements, parallelism, clockFrequencyHz, baudRate, inputTable))
     bridge.io.rx := UART1_RX
     UART1_TX := bridge.io.tx
     network.io.in <> bridge.io.modelIn

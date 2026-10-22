@@ -163,6 +163,13 @@ class MakefileTest(unittest.TestCase):
             result = self.run_make('-n', 'compile-model', override)
             self.assertNotEqual(result.returncode, 0, override)
 
+    def test_raw_input_generation_selects_contract_and_identity(self):
+        result = self.run_make('-n', 'compile-model', 'MODEL=mnist',
+                               'FPGA_INPUT_MODE=raw-uint8', 'FPGA_INPUT_CONTRACT=mnist-totensor-f32-v1')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('raw-uint8 mnist-totensor-f32-v1', result.stdout)
+        self.assertIn('--input-mode raw-uint8 --input-contract mnist-totensor-f32-v1', result.stdout)
+
     def test_p8_elaboration_and_board_outputs_use_the_same_parallelism(self):
         result = self.run_make('-n', 'fpga-project', 'QUANT_MODEL=simple_mnist_int8',
                                'PARALLELISM=8', 'FPGA_RUNTIME=wsl')

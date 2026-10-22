@@ -7,6 +7,7 @@
     "controller.SharedWindowControlSpec",
     "controller.WindowControlSpec",
     "fpga.UartSpec",
+    "fpga.InputQuantizerSpec",
     "fpga.TensorUartBridgeSpec",
     "top.InferenceCyclesSpec",
     "generator.DirectMemoryReadSpec",

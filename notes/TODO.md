@@ -36,11 +36,11 @@
 - [ ] Improve diagnostic logging across failed Vivado runs.
 
 ### Additional features
-- [ ] Move input quantization into hardware.
 - [ ] Investigate automatic preprocessing based on model requirements.
 
 ## Completed
 
+- [x] Move input quantization into hardware.
 - [x] 64-bit inference-cycle status register and UART reporting after the output tensor.
 - [x] P=1/2/4 parallel execution and physical FPGA verification.
 - [x] Model and operator verification with strict reference checks.
