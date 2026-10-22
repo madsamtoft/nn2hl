@@ -29,6 +29,22 @@ foreach bad {{FLOW} {FLOW PROJECT=nn} {=value} {FLOW=one FLOW=two} {FLOW project
 }
 cfg::parse FLOW project
 if {[cfg::get CORE_XDC ""] ne ""} { error {Absent CORE_XDC is not optional} }
+cfg::parse THREADS=6 SYNTH_THREADS=1 IMPL_THREADS=4
+if {[cfg::threads] != 6 || [cfg::threads SYNTH_THREADS] != 1 || [cfg::threads IMPL_THREADS] != 4} {
+    error {Per-stage thread limits changed}
+}
+cfg::parse THREADS=2
+if {[cfg::threads SYNTH_THREADS] != 2 || [cfg::threads IMPL_THREADS] != 2} {
+    error {Stage limits must fall back to THREADS}
+}
+foreach key {THREADS SYNTH_THREADS IMPL_THREADS} {
+    foreach bad {0 -1 9 1.5 auto {}} {
+        set settings [list THREADS=6]
+        if {$key eq "THREADS"} { set settings {} }
+        cfg::parse {*}$settings $key=$bad
+        if {![catch {cfg::threads $key}]} { error "Accepted $key=$bad" }
+    }
+}
 '''
         with tempfile.TemporaryDirectory() as temp:
             harness = Path(temp) / 'arguments.tcl'
@@ -204,7 +220,8 @@ class ProjectIdentityTest(unittest.TestCase):
     def test_constraints_are_registered_as_late_unmanaged_tcl_not_restricted_xdc(self):
         Path('generated/parameters/unrelated.hex').write_text('ff\n')
         self.inputs(MODE='default', PROJECT='nn_fixture_int8', PART='xc7a200tfbv484-2',
-                    CLOCKING='0', PHYS_OPT='1', CLOCK_PORT='FPGA_CLK', THREADS='6')
+                    CLOCKING='0', PHYS_OPT='1', CLOCK_PORT='FPGA_CLK', THREADS='6',
+                    SYNTH_THREADS='1', IMPL_THREADS='4')
         script = self.root / 'create.tcl'
         script.write_text(r'''
 source [lindex $argv 0]
@@ -239,13 +256,14 @@ if {[catch {caller::load [file join [cfg::require BUILD_DIR] async-constraints.t
 }
 if {[namespace exists ::caller::build] || [namespace exists ::caller::cfg]} { error {Nested helper namespace created} }
 if {[llength [info commands ::build::verify_identity]] != 1} { error {Global build helper missing} }
-proc set_param {args} {}
+proc set_param {args} { puts "PARAM $args" }
 set work [file join [cfg::require BUILD_DIR] synthesis-work]
 file mkdir $work
 cd $work
 if {[catch {::run_hook::synth_pre} message]} { puts stderr $message; exit 1 }
 if {![file isfile [file join $work generated parameters partition.hex]]} { error {Referenced parameter not copied} }
 if {[file exists [file join $work generated parameters unrelated.hex]]} { error {Stale parameter copied} }
+::run_hook::impl_pre
 ''')
         result = subprocess.run(['tclsh', str(script), str(ROOT / 'vivado/scripts/common.tcl'),
             str(ROOT / 'vivado/scripts/clock_ip.tcl'), str(ROOT / 'vivado/scripts/project.tcl'), str(self.dest)],
@@ -258,6 +276,10 @@ if {[file exists [file join $work generated parameters unrelated.hex]]} { error 
         self.assertIn(f'PROCESSING_ORDER LATE {loader}', result.stdout)
         self.assertIn(f'REGISTER -fileset constrs_1 -norecurse {loader}', result.stdout)
         self.assertIn('run_hook::constraints', loader.read_text())
+        self.assertIn('PARAM general.maxThreads 1', result.stdout)
+        self.assertIn('PARAM general.maxThreads 4', result.stdout)
+        self.assertIn(f'STEPS.INIT_DESIGN.TCL.PRE {self.dest.parent.resolve() / "hooks/impl-pre.tcl"} impl_1',
+                      result.stdout)
 
 class ProjectOpenTest(unittest.TestCase):
     def test_actual_open_project_is_required_and_project_identity_is_checked(self):

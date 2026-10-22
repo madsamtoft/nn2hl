@@ -53,7 +53,11 @@ SOFTMAX_FRACTIONAL_BITS ?= 24
 FPGA_CLOCK_PORT ?= FPGA_CLK
 FPGA_CLOCK_PERIOD_NS ?= 10.0
 FPGA_CORE_XDC ?=
-FPGA_THREADS ?= 6
+FPGA_THREADS ?= 2
+# Per-run limits inherit the existing setting. Lower synthesis independently in
+# small VMs without changing the implementation's established thread count.
+FPGA_SYNTH_THREADS ?= $(FPGA_THREADS)
+FPGA_IMPL_THREADS ?= $(FPGA_THREADS)
 FPGA_PHYS_OPT ?= 1
 FPGA_FAIL_TIMING ?= 1
 FPGA_ASYNC_IO_TCL ?= $(VIVADO_DIR)/clocking/async_io.tcl

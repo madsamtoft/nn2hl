@@ -15,6 +15,8 @@ set configured_top [lindex $argv 2]
 set ::sources_top [lindex $argv 3]
 set ::actual_top [lindex $argv 4]
 set ::missing_module [lindex $argv 5]
+set ::fail_implementation [lindex $argv 6]
+set ::opened_runs {}
 source [file join $::repo_root vivado scripts common.tcl]
 source [file join $::repo_root vivado scripts build.tcl]
 source [file join $::repo_root vivado scripts project.tcl]
@@ -41,7 +43,15 @@ proc get_property {property object} {
         NAME { return design_1 }
         TOP { return $::sources_top }
         PART { return xc7a200tfbv484-2 }
-        NEEDS_REFRESH { return 0 }
+        NEEDS_REFRESH {
+            if {$object eq "impl_1" && [llength $::opened_runs]} {
+                error "Supervisor opened a netlist before implementation finished"
+            }
+            if {$object eq "impl_1" && $::fail_implementation eq "fail"} {
+                error "Implementation worker failed"
+            }
+            return 0
+        }
         PROGRESS { return 100% }
         STATUS { return {write_bitstream Complete!} }
         DIRECTORY { return $::build_dir }
@@ -59,7 +69,7 @@ proc get_cells {args} {
     if {$module eq "FPGATop" && $::actual_top ne "ShengtengMiniTop"} { return {} }
     return [list cell_$module]
 }
-proc write_checkpoint {args} {}
+proc write_checkpoint {args} { puts "CHECKPOINT [file tail [lindex $args end]]" }
 proc build::report {stage} {}
 proc get_timing_paths {args} { return {} }
 set fd [open [file join $build_dir ShengtengMiniTop.bit] w]
@@ -109,13 +119,13 @@ if {[catch {build::launch impl_1 write_bitstream} message]} { puts stderr $messa
                         self.assertIn('/run/diagnostics/runme.log', result.stderr)
 
     def run_tcl(self, configured='ShengtengMiniTop', sources='ShengtengMiniTop',
-                actual='ShengtengMiniTop', missing='none'):
+                actual='ShengtengMiniTop', missing='none', implementation='pass'):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory)
             harness = base / 'receipt.tcl'
             harness.write_text(HARNESS)
             result = subprocess.run([shutil.which('tclsh') or 'tclsh', str(harness), str(ROOT), str(base),
-                                     configured, sources, actual, missing],
+                                     configured, sources, actual, missing, implementation],
                                     capture_output=True, text=True, timeout=10)
             receipt_path = base / 'build-receipt.txt'
             receipt = (dict(line.split('=', 1) for line in receipt_path.read_text().splitlines())
@@ -144,6 +154,13 @@ if {[catch {build::launch impl_1 write_bitstream} message]} { puts stderr $messa
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn(message, result.stderr)
                 self.assertIsNone(receipt)
+
+    def test_implementation_failure_preserves_synthesis_diagnostics_without_acceptance(self):
+        result, receipt = self.run_tcl(implementation='fail')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('Implementation worker failed', result.stderr)
+        self.assertIn('CHECKPOINT post_synth.dcp', result.stdout)
+        self.assertIsNone(receipt)
 
 
 if __name__ == '__main__':

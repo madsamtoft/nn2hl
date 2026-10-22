@@ -15,6 +15,9 @@ if {[catch {
     cfg::parse {*}$::project_settings INPUTS=$inputs FLOW=$flow
     cfg::paths
     if {[version -short] ne [cfg::require VERSION]} { error "Expected Vivado [cfg::require VERSION], running [version -short]" }
+    # Cap project/IP preparation and open_run/report work as well as run workers.
+    set_param general.maxThreads [cfg::threads]
+    foreach key {SYNTH_THREADS IMPL_THREADS} { cfg::threads $key }
     if {$flow ni {project synth build clock-sim check gui ooc-synth}} { error "Unsupported FLOW=$flow" }
     if {$flow eq "ooc-synth"} {
         ooc::run

@@ -334,6 +334,18 @@ raise SystemExit(7)
                 self.assertIn('mnist_int8/p4/xc7a200tfbv484-2/ShengtengMiniTop/board/project/nn_mnist_int8.xpr', result.stdout)
                 self.assertNotIn('find ', result.stdout)
 
+    def test_vivado_stage_thread_limits_inherit_global_limit_and_allow_overrides(self):
+        shutil.copy2(ROOT / 'vivado/Makefile', self.directory / 'vivado/Makefile')
+        for settings, synth, impl in (((), '2', '2'),
+                                     (('FPGA_SYNTH_THREADS=1', 'FPGA_IMPL_THREADS=4'), '1', '4')):
+            with self.subTest(settings=settings):
+                result = self.run_make('-n', '-f', 'vivado/Makefile', 'build',
+                                       'FPGA_THREADS=2', *settings)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('THREADS="2"', result.stdout)
+                self.assertIn(f'SYNTH_THREADS="{synth}"', result.stdout)
+                self.assertIn(f'IMPL_THREADS="{impl}"', result.stdout)
+
     def test_dependency_installation_is_explicit(self):
         result = self.run_make('ensure-dependencies')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

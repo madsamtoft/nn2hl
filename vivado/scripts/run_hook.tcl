@@ -16,11 +16,11 @@ proc run_hook::constraints {} {
 }
 
 proc run_hook::impl_pre {} {
-    set_param general.maxThreads [cfg::require THREADS]
+    set_param general.maxThreads [cfg::threads IMPL_THREADS]
 }
 
 proc run_hook::synth_pre {} {
-    set_param general.maxThreads [cfg::require THREADS]
+    set_param general.maxThreads [cfg::threads SYNTH_THREADS]
     # Run subprocesses have a different working directory. Supply the literal
     # repository-relative INIT_FILE layout without modifying generated RTL.
     set rtl [util::rtl_files [cfg::require RTL_DIR] [cfg::require TOP]]

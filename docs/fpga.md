@@ -355,7 +355,40 @@ version/part/settings/source signature and reuses matching products. Direct
 Vivado Make requires already generated RTL with matching identity.
 
 `FPGA_THREADS=6`, `FPGA_PHYS_OPT=1` and `FPGA_FAIL_TIMING=1` retain the implementation
-settings. Each invocation retains a separate `board/logs/<flow>-<time>-<pid>.log`;
+settings. `FPGA_THREADS` caps the supervising process before project/IP preparation
+and reporting. `FPGA_SYNTH_THREADS` and `FPGA_IMPL_THREADS` each inherit it unless
+overridden; run hooks apply them in the synthesis and implementation workers,
+including implementation initialization. Valid thread limits are 1–8. For example,
+`make fpga-build MODEL=mnist PARALLELISM=4 FPGA_THREADS=2 FPGA_SYNTH_THREADS=1 FPGA_IMPL_THREADS=6`
+reduces synthesis concurrency while retaining six implementation threads. Thread
+settings are part of the project content identity, so changing them invalidates
+run reuse. Lower limits can reduce worker memory at a runtime cost; memory savings
+and utilization/timing equivalence require measurement for the selected design.
+
+Synthesis and implementation already run sequentially in separate Vivado worker
+processes (`launch_runs -jobs 1`). During `fpga-build`, the supervisor exports the
+synthesis checkpoint/reports after the implementation worker exits, also on an
+implementation failure. This avoids retaining the supervisor's synthesis-netlist
+and timing/report heap alongside the implementation worker. Standalone `fpga-synth`
+still exports its results immediately. Checkpoints, reports, timing gates and
+implementation directives are preserved. `fpga-project-check` explicitly reopens
+and reports both completed designs and can itself need substantial memory.
+
+Diagnose VM memory separately from the worker's logged `Memory (MB): peak`:
+that value does not establish aggregate RAM across the supervisor, synthesis
+helpers, runtime/translation and guest OS. The preserved 2026-10-22 MNIST P=8
+failure ran six synthesis processes in an 8,306 MB guest with no swap; it reached
+83 MB free physical memory and was killed during synthesis, before reporting or
+implementation. The failure is consistent with guest memory exhaustion; a kernel
+OOM record would confirm the killer. P=8 also has a larger RTL workload and lacks
+accepted physical support. Lower thread limits cannot guarantee that a small VM
+can hold the design. For a future comparison, keep RTL/model/P/tool/constraints
+and VM resources identical, capture guest/container aggregate peak memory plus
+each run log, and compare utilization and routed timing. A host-side timing of the
+Docker client does not measure Vivado's guest RSS. No full before/after build or
+quantified memory saving is established by these script changes.
+
+Each invocation retains a separate `board/logs/<flow>-<time>-<pid>.log`;
 run logs remain under the project's `.runs/` directory. Failed preparation/builds
 invalidate acceptance, preserve diagnostic logs and return nonzero through Make.
 `fpga-clean` removes only the selected, marked generated Vivado build tree,
