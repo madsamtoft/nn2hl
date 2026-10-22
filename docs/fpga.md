@@ -212,6 +212,8 @@ All board commands select the same project:
 `vivado/build/<quantized-model>/p<P>/xc7a200tfbv484-2/ShengtengMiniTop/board/project/nn_<quantized-model>.xpr`.
 The RTL lives in `generated/fpga/<quantized-model>/p<P>/`. Model/P directories
 isolate projects even though the project basename is shared across parallelisms.
+With `DUALPORT=true`, both default paths use `p<P>-dual/` instead of `p<P>/`,
+keeping scalar and true dual-port configurations separate.
 `FPGA_BUILD_ROOT` and `FPGA_RTL_DIR` can select other persistent directories inside
 the repository; build roots must be below `vivado/build/` or `build/`.
 

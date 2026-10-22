@@ -63,7 +63,7 @@ class MakefileTest(unittest.TestCase):
         # Default-value assertions must not inherit a developer's training settings.
         # Tests of environment precedence opt in through environment_overrides.
         for name in ('MODEL', 'DATASET', 'BATCH_SIZE', 'EPOCHS', 'LEARNING_RATE',
-                     'DEVICE', 'ONNX_FILES'):
+                     'DEVICE', 'ONNX_FILES', 'DUALPORT'):
             environment.pop(name, None)
         environment.update(environment_overrides or {})
         if fail_module:
@@ -163,6 +163,46 @@ class MakefileTest(unittest.TestCase):
             result = self.run_make('-n', 'compile-model', override)
             self.assertNotEqual(result.returncode, 0, override)
 
+    def test_dualport_reaches_elaboration_tests_and_rtl_cache(self):
+        for target in ('compile-model', 'fpga-project', 'test-model'):
+            for value in ('false', 'true'):
+                with self.subTest(target=target, value=value):
+                    result = self.run_make('-n', target, 'PARALLELISM=4', f'DUALPORT={value}')
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(f'-Dnn2hl.dualPortActivation={value}', result.stdout)
+                    if target != 'test-model':
+                        self.assertIn(f'--dualport {value}', result.stdout)
+        result = self.run_make('-n', 'compile-model', 'PARALLELISM=4')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('-Dnn2hl.dualPortActivation=false', result.stdout)
+        self.assertIn('--dualport false', result.stdout)
+
+    def test_dualport_selects_separate_rtl_and_project_paths(self):
+        for target in ('fpga-project', 'fpga-gui-only', 'fpga-project-check', 'fpga-program-only'):
+            for value, suffix in (('false', ''), ('true', '-dual')):
+                with self.subTest(target=target, value=value):
+                    result = self.run_make('-n', target, 'QUANT_MODEL=mnist_int8',
+                                           'PARALLELISM=8', f'DUALPORT={value}')
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertIn(f'vivado/build/mnist_int8/p8{suffix}/', result.stdout)
+                    if target != 'fpga-program-only':
+                        self.assertIn(f'generated/fpga/mnist_int8/p8{suffix}/', result.stdout)
+        result = self.run_make('-n', 'fpga-project', 'PARALLELISM=8', 'DUALPORT=true',
+                               'FPGA_RTL_DIR=generated/custom-rtl/', 'FPGA_BUILD_ROOT=build/custom-vivado')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('generated/custom-rtl/', result.stdout)
+        self.assertIn('build/custom-vivado/board', result.stdout)
+        self.assertNotIn('p8-dual/', result.stdout)
+
+    def test_dualport_rejects_invalid_boolean_and_scalar_parallelism(self):
+        for options, message in ((('DUALPORT=yes',), 'DUALPORT must be true or false'),
+                                 (('DUALPORT=true', 'PARALLELISM=1'), 'PARALLELISM>=2')):
+            with self.subTest(options=options):
+                result = self.run_make('compile-model', *options)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(self.records(), [])
+
     def test_p8_elaboration_and_board_outputs_use_the_same_parallelism(self):
         result = self.run_make('-n', 'fpga-project', 'QUANT_MODEL=simple_mnist_int8',
                                'PARALLELISM=8', 'FPGA_RUNTIME=wsl')
@@ -235,15 +275,15 @@ class MakefileTest(unittest.TestCase):
         (self.directory / 'command_stub.py').write_text('''import json
 import os
 from pathlib import Path
-keys = ('PYTHON', 'DATASET', 'BATCH_SIZE', 'EPOCHS', 'LEARNING_RATE', 'DEVICE')
+keys = ('PYTHON', 'DATASET', 'BATCH_SIZE', 'EPOCHS', 'LEARNING_RATE', 'DEVICE', 'DUALPORT')
 Path(os.environ['MAKE_STUB_LOG']).write_text(json.dumps({k: os.environ.get(k) for k in keys}) + '\\n')
 ''')
         for target in ('fpga-verify', 'fpga-sweep'):
             result = self.run_make(target, 'EPOCHS=2', 'BATCH_SIZE=7', 'LEARNING_RATE=0.005',
-                                   'DATASET=mnist', 'DEVICE=cpu')
+                                   'DATASET=mnist', 'DEVICE=cpu', 'PARALLELISM=4', 'DUALPORT=true')
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(self.records(), [dict(PYTHON=self.python_command, DATASET='mnist',
-                             BATCH_SIZE='7', EPOCHS='2', LEARNING_RATE='0.005', DEVICE='cpu')])
+                             BATCH_SIZE='7', EPOCHS='2', LEARNING_RATE='0.005', DEVICE='cpu', DUALPORT='true')])
 
     def vivado_stage_stub(self):
         (self.directory / 'vivado/Makefile').write_text('''include vivado/config.mk
@@ -288,6 +328,26 @@ project synth build gui check:
         result = self.run_make('-j4', 'fpga-build', 'fpga-gui', fail_module='vivado_stage')
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse(any(r['args'][:3] == ['-m', 'vivado_stage', 'gui'] for r in self.records()))
+
+    def test_successful_project_collects_messages_without_script_execute_permission(self):
+        scripts = self.directory / 'vivado/scripts'
+        scripts.mkdir()
+        collector = scripts / 'collect_messages.sh'
+        shutil.copy2(ROOT / 'vivado/scripts/collect_messages.sh', collector)
+        collector.chmod(0o644)
+        fake = self.directory / 'fake-vivado'
+        fake.write_text('''#!/usr/bin/env python3
+from pathlib import Path
+import sys
+Path(sys.argv[sys.argv.index('-log') + 1]).write_text('WARNING: simulated project warning\\n')
+''')
+        fake.chmod(0o755)
+        result = self.run_make('-f', 'vivado/Makefile', 'project', 'FPGA_RUNTIME=native',
+                               'FPGA_BUILD_ROOT=vivado/build/selected/p4', f'FPGA_VIVADO_LINUX={fake}')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        messages = self.directory / 'vivado/build/selected/p4/messages'
+        self.assertEqual((messages / 'warnings').read_text(), 'WARNING: simulated project warning\n')
+        self.assertEqual((messages / 'errors').read_text(), '')
 
     def test_vivado_failure_invalidates_acceptance_and_keeps_diagnostics(self):
         shutil.copy2(ROOT / 'vivado/Makefile', self.directory / 'vivado/Makefile')

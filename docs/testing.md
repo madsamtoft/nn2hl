@@ -20,10 +20,12 @@ power-of-two P>=2; it does not replicate tensors. Each lane half uses a separate
 port of each shared bank. P=8 therefore has eight scalar banks or four dual-port
 banks per buffer, with no implied physical-board support. `memory.BankedActivationMemorySpec` tests both
 layouts, using Verilator for the dual-port Verilog resource. For executor and
-saved-model tests, pass `-Dsimulator=verilator` as well. Generate each synthesis
-variant into a separate fresh RTL directory; switching this JVM property alone
-does not invalidate Make's existing RTL cache. BRAM counts depend on tensor
-capacity and width and must come from matching synthesis reports.
+saved-model tests, pass `-Dsimulator=verilator` as well. Make commands accept
+`DUALPORT=true` with `PARALLELISM>=2` and track the setting in the RTL cache.
+For example, `make test-model MODEL=mnist PARALLELISM=4 DUALPORT=true` selects
+the dual-port layout. Default dual-port RTL/build paths use `p<P>-dual/`,
+separate from scalar `p<P>/` paths, to retain synthesis comparisons. BRAM counts depend on tensor capacity and width and must come
+from matching synthesis reports.
 
 Run from repo root with the [required environment](requirements.md). Choose the
 smallest relevant check; compilation, simulation, synthesis and physical execution

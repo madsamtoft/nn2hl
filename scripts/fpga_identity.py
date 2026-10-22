@@ -137,6 +137,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--model')
     parser.add_argument('--parallelism', type=int)
+    parser.add_argument('--dualport', choices=('true', 'false'), default='false')
     parser.add_argument('--rtl-dir', type=Path)
     parser.add_argument('--baud', type=int)
     parser.add_argument('--requantize', type=int)
@@ -165,7 +166,8 @@ def main():
     if 'ShengtengMiniTop.sv' not in identity['rtl_sha256']:
         raise ValueError('Missing Mini RTL')
     stamp = args.rtl_dir / 'elaboration.json'
-    elaboration = {'identity': identity, 'source_sha256': elaboration_sources(),
+    elaboration = {'identity': identity, 'dual_port_activation': args.dualport == 'true',
+                   'source_sha256': elaboration_sources(),
                    'initialization_sha256': initialization_hashes(args.rtl_dir),
                    'clock_output_sha256': sha256(args.rtl_dir / 'clock-output-hz.txt')}
     if args.check:

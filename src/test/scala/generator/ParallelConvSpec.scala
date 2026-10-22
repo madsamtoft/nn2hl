@@ -172,7 +172,20 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
           assert(broadcasts>0 && waits>0 && reads+broadcasts==p.outputs*p.taps)
           val fingerprint=trace.digest().map(b=>f"${b & 0xff}%02x").mkString
           info(s"CONV-PARAMETER-STRESS P=$lanes run=$run weights=$reads broadcasts=$broadcasts lane_waits=$waits cycles=$tick sha256=$fingerprint")
-          dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+          // Live requests during reset must neither consume activations nor
+          // issue parameter reads. The next run must still start cleanly.
+          dut.reset.poke(true.B)
+          for(l <- 0 until lanes) {
+            dut.io(l).in.valid.poke(true.B)
+            dut.io(l).out.ready.poke(true.B)
+          }
+          for(_ <- 0 until 2) {
+            for(l <- 0 until lanes) dut.io(l).in.ready.expect(false.B)
+            dut.traffic.weights.expect(0.U); dut.traffic.biases.expect(0.U)
+            dut.traffic.broadcasts.expect(0.U); dut.traffic.waits.expect(0.U)
+            dut.clock.step()
+          }
+          dut.reset.poke(false.B)
         }
       }
     }

@@ -39,6 +39,7 @@ REFERENCE_SOURCE ?= integer
 REFERENCE_SEED ?=
 ALLOW_LEGACY_REFERENCES ?= false
 PARALLELISM  ?= 1
+DUALPORT     ?= false
 VERIFY       ?= false
 SIMULATOR    ?= verilator
 
@@ -65,6 +66,7 @@ SBT = sbt \
 	-Dmodel=$(QUANT_MODEL) \
 	-Dtests=$(TEST_VECTORS) \
 	-Dparallelism=$(PARALLELISM) \
+	-Dnn2hl.dualPortActivation=$(DUALPORT) \
 	-Dsimulator=$(SIMULATOR) \
 	-DreferenceSource=$(REFERENCE_SOURCE) \
 	-Dnn2hl.allowLegacyReferences=$(ALLOW_LEGACY_REFERENCES) \

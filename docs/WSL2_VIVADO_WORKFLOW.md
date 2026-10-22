@@ -7,6 +7,9 @@ checkout to a temporary Windows drive letter. Vivado reads the generated RTL,
 parameter initialization files, constraints, project, and reports from the same
 checkout; there is no copy or sync step.
 
+For a step-by-step model-to-bitstream walkthrough and the model/P/dual-port
+combination table, see [ONNX to FPGA](ONNX_TO_FPGA.md).
+
 ## Start a new terminal session
 
 1. Open Ubuntu WSL2 in Windows Terminal and enter the checkout:
@@ -70,14 +73,58 @@ reset design remain fixed. A board with a different clock, reset, or pin
 interface needs a reviewed hardware/constraint change before a bitstream build.
 The combined `fpga-verify` runner remains specifically tied to the Mini profile.
 
+## Select and prepare a model
+
+All model commands run from the repository root. `MODEL` selects the training
+workflow; `QUANT_MODEL` selects an extracted artifact directory. The configured
+hardware workflow list in [config.mk](../config.mk) is:
+
+| `MODEL` | `QUANT_MODEL` | Workload |
+| --- | --- | --- |
+| `simple_mnist` | `simple_mnist_int8` | Small convolutional digit classifier |
+| `mnist` | `mnist_int8` | Conv/pool classifier with dense layers and Softmax |
+| `mlp` | `mlp_int8` | Dense digit classifier |
+| `denoising_cnn` | `denoising_cnn_int8` | Image-to-image denoiser |
+| `gan` | `gan_generator_int8` | Dense generator: 100 noise values to a 28×28 image |
+
+`MODEL=gan` automatically selects `gan_generator_int8`; there is no `gan_int8`
+artifact. The registry also contains `gan_generator` and `gan_discriminator`,
+which are not independent training tasks. The discriminator contains unsupported
+LeakyReLU/Sigmoid operators and is not a supported hardware workload.
+`small_resnet` is available for training but excluded from the hardware workflow
+because residual branches/Add are unsupported. See [training](training.md) for
+model structures and [architecture](architecture.md) for execution limits.
+Being listed does not establish device capacity, routed timing or board validation.
+
+For a missing model, prepare only that model:
+
+```bash
+make train-onnx MODEL=mnist
+```
+
+Substitute any of the five workflow names above. If you already have exported
+ONNX and its export manifest, use `make extract MODEL=mnist` instead. Training
+and extraction write artifacts; preserve trusted artifacts and references before
+intentional regeneration. RTL generation itself does not train or need reference
+vectors. For saved-model simulation, prepare references only when absent:
+
+```bash
+make reference-only MODEL=mnist TEST_VECTORS=10 REFERENCE_SEED=0
+make test-model MODEL=mnist PARALLELISM=1
+```
+
+`reference-only` can overwrite the selected reference cohort; reuse an existing
+strict cohort without running that command again.
+
 ## Generate and inspect a configuration
 
 `QUANT_MODEL` selects the extracted model data and `PARALLELISM` selects the
 actual hardware lanes, including the positional Chisel argument. The RTL and
-Vivado output paths contain `p1` or `p8`; the selected model's referenced
+Vivado output paths contain `p<P>`; the selected model's referenced
 parameter `.hex` files are generated during Chisel elaboration and registered
-with the Vivado project. Missing model data requires the existing
-`make train-onnx MODEL=simple_mnist` workflow first.
+with the Vivado project. Prepare missing data using the model workflow above.
+Use the same model and P for every stage; `MODEL=mnist` is equivalent to
+`QUANT_MODEL=mnist_int8` for these build commands.
 
 ```bash
 make compile-model QUANT_MODEL=simple_mnist_int8 PARALLELISM=1
@@ -99,6 +146,18 @@ nohup make fpga-gui QUANT_MODEL=simple_mnist_int8 PARALLELISM=1 \
 If the project was already built and only the GUI is needed, use
 `make fpga-gui-only QUANT_MODEL=simple_mnist_int8 PARALLELISM=1`. On WSL2,
 Windows Vivado provides the GUI. The headless macOS Docker runtime does not.
+
+To create separate projects for all five existing model artifacts at P=1:
+
+```bash
+for model in simple_mnist mnist mlp denoising_cnn gan; do
+  make fpga-project MODEL="$model" PARALLELISM=1 || break
+done
+```
+
+This creates projects without synthesis or programming. `PARALLELISM=2` and
+`PARALLELISM=4` select banked scalar lanes with scalar Softmax fallback. Default
+P=1 remains the starting point; each model/P needs its own validation.
 
 For P=8, substitute `PARALLELISM=8` in **every** command. Its RTL lives at
 `generated/fpga/simple_mnist_int8/p8/`, with a separate Vivado build under
@@ -145,6 +204,34 @@ clock/exception/CDC reports and the Vivado log. The accepted bitstream is
 receipt binds it to model, RTL, part, constraints and tool settings. If timing,
 constraints or a Vivado stage fail, Make returns nonzero. The build can take a
 long time; start it intentionally.
+
+## Optional dual-port activation memory
+
+If needed, enable true dual-port activation memory with `DUALPORT=true`:
+
+```bash
+make compile-model QUANT_MODEL=simple_mnist_int8 PARALLELISM=2 DUALPORT=true
+make fpga-project QUANT_MODEL=simple_mnist_int8 PARALLELISM=2 DUALPORT=true
+```
+
+The default is `DUALPORT=false`: P scalar banks per
+ping-pong buffer. Setting it to `true` uses P/2 true dual-port banks per buffer
+while preserving the two-buffer ownership. This option requires power-of-two
+P>=2 (for example, `PARALLELISM=2`, `4` or `8`); it does not apply to P=1.
+
+Use `DUALPORT=true` consistently for subsequent Make commands. Make forwards
+it as `-Dnn2hl.dualPortActivation=true` and tracks it in the RTL cache.
+Dual-port outputs automatically use a `-dual` suffix on the parallelism directory.
+For `QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=true`, the locations are:
+
+- RTL: `generated/fpga/mnist_int8/p8-dual/`
+- Project: `vivado/build/mnist_int8/p8-dual/xc7a200tfbv484-2/ShengtengMiniTop/board/project/nn_mnist_int8.xpr`
+
+Scalar outputs retain `p8/`. Explicit `FPGA_RTL_DIR` and `FPGA_BUILD_ROOT`
+overrides still take precedence. Older dual-port outputs in `p8/` are not moved;
+rerun `fpga-project` with `DUALPORT=true` to generate the separate project.
+BRAM savings depend on tensor size and RAM packing; this option does not
+establish routed timing or physical-board support.
 
 ## Program and test the physical board
 

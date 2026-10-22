@@ -170,6 +170,16 @@ class ProjectIdentityTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(subprocess.run(command + ['--check'], env=env, capture_output=True).returncode, 0)
 
+        # The same emitted bytes must not be reused for a different layout.
+        dual_command = command + ['--dualport', 'true']
+        self.assertNotEqual(subprocess.run(dual_command + ['--check'], env=env, capture_output=True).returncode, 0)
+        result = subprocess.run(dual_command, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(subprocess.run(dual_command + ['--check'], env=env, capture_output=True).returncode, 0)
+        self.assertNotEqual(subprocess.run(command + ['--check'], env=env, capture_output=True).returncode, 0)
+        result = subprocess.run(command, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
         for path in (source, self.init, self.fixture.weight, self.rtl / 'clock-output-hz.txt'):
             original = path.read_bytes()
             path.write_bytes(original + b'changed')
