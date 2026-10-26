@@ -18,8 +18,6 @@ ifneq ($(filter test test-all test-single test-model test-nodes test-operators v
 .NOTPARALLEL:
 endif
 
-MAKEFLAGS="-j2 VM_PARALLEL_BUILDS=1"
-
 # ============================================================================
 # Main Workflows
 # ============================================================================
