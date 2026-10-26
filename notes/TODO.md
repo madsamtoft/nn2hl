@@ -16,8 +16,10 @@
 - [ ] Verify quantization and layout combinations at P=2/4.
 - [ ] Check denoising CNN status and finish missing verification.
 - [ ] Collect comparable P=1/2/4 performance results.
+- [ ] How does P scale memory/clock cycles/delay/hardware
 
 ### Hardware
+- [ ] Guard the memory at I/O with registers 
 - [ ] Verify functionality of clock cycle register
 - [ ] Investigate activation memory padding and BRAM utilization.
 - [ ] Check whether small parameter ROMs should use distributed memory.
