@@ -6,3 +6,5 @@ onnxscript==0.7.1
 PyYAML==6.0.3
 pyserial==3.5
 Pillow==13.0.0
+torch==2.13.0
+torchvision==0.28.0

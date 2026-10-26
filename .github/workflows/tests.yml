@@ -27,8 +27,8 @@ env:
   MKL_NUM_THREADS: '1'
 
 jobs:
-  python:
-    name: Python regressions and deterministic fixtures
+  python-tests:
+    name: Python regression tests
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -38,7 +38,15 @@ jobs:
           training-tests: 'true'
       - name: Discover and run all Python tests
         run: python -m ci.run_python
-      - name: Generate synthetic ONNX artifacts and seeded references (no training)
+
+  fixtures:
+    name: Generate deterministic reference fixtures
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-python
+      - name: Generate synthetic ONNX artifacts and seeded references
         run: |
           python -m ci.generate_models
           python -m ci.check_references | tee build/onnx-comparison.txt
@@ -57,9 +65,9 @@ jobs:
 
   scala:
     name: Scala and Chisel unit/integration tests
-    needs: python
+    needs: fixtures
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-python
