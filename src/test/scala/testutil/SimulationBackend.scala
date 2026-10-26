@@ -13,7 +13,7 @@ object SimulationBackend {
   // incompatible PCH path without changing RTL, tracing, or assertions.
   private val aggregateBuildFlags = Seq("--output-split", "0", "--output-split-cfuncs", "0", "--output-split-ctrace", "0")
 
-  val verilatorJobs = sys.props.get("verilatorJobs").map(_.toInt).getOrElse(2)
+  private val verilatorJobs = sys.props.get("verilatorJobs").map(_.trim).filter(_.nonEmpty).map(_.toInt).getOrElse(2)
   require(verilatorJobs > 0)
 
   def select(annotations: Seq[Annotation]): Seq[Annotation] = {

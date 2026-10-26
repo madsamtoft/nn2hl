@@ -41,7 +41,7 @@ LEGACY_REFERENCES ?= false
 PARALLELISM    ?= 1
 VERIFY         ?= false
 SIMULATOR      ?= verilator
-VERILATOR_JOBS ?=
+VERILATOR_JOBS ?= 2
 
 # ============================================================================
 # Directories
