@@ -777,7 +777,7 @@ class Campaign:
         rows = [(str(c['model']), str(c['parallelism']), str(c['discovered']),
                 str(c['passed']), str(c['failed']), str(c['skipped']), str(c['result']))
                 for c in self.report['configurations']]
-        widths = [max(len(columns[i]), *(len(row[i]) for row in rows)) for i in range(len(columns))]
+        widths = [max(len(columns[i]), max((len(row[i]) for row in rows), default=0)) for i in range(len(columns))]
         def format_row(row):
             return ' | '.join(f'{value:<{width}}' for value, width in zip(row, widths))
         print()

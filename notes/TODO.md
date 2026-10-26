@@ -18,6 +18,7 @@
 - [ ] Collect comparable P=1/2/4 performance results.
 
 ### Hardware
+- [ ] Verify functionality of clock cycle register
 - [ ] Investigate activation memory padding and BRAM utilization.
 - [ ] Check whether small parameter ROMs should use distributed memory.
 - [ ] Investigate unexpected FF usage in P=2 Linear.
