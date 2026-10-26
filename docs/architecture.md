@@ -16,11 +16,11 @@ Paths below are relative to `src/main/scala/` unless stated otherwise.
 | Parse model data, infer shapes, resolve parameters | `model/ModelLoader.scala`, `ModelInference.scala`, `ModelNode.scala`, `QuantizedModel.scala` |
 | Derive tensor layouts, access patterns, stages, storage capacity | `generator/ExecutionPlan.scala`, `NodeSemantics.scala` |
 | Schedule stages and own shared tensor lifetimes | `generator/ModelExecutor.scala`, `BankedModelExecutor.scala` |
-| Connect scalar chains, traversal and output addresses | `generator/ExecutionStage.scala`, `BankedExecutionStage.scala`, `BankedReadDispatcher.scala`, `HardwareTensor.scala` |
+| Connect scalar chains, traversal and output addresses | `generator/ExecutionStage.scala`, `BankedExecutionStage.scala`, `BufferedConvStage.scala`, `BankedReadDispatcher.scala`, `HardwareTensor.scala` |
 | Instantiate supported operators and validate their attributes | `generator/NodeBuilder.scala` |
 | Computation and fixed-point arithmetic | `operators/`, `operators/common/`, `config/HardwareConfig.scala` |
 | Tensor storage and RAM resources | `memory/`, `src/main/resources/` (repository root) |
-| Address generation and traversal | `control/AccessPattern.scala`, `WindowControl.scala`, `SequentialTraversal.scala`, `PoolControl.scala`, `LaneTraversal.scala`, `ConvLaneTraversal.scala` |
+| Address generation and traversal | `control/AccessPattern.scala`, `WindowControl.scala`, `SequentialTraversal.scala`, `PoolControl.scala`, `LaneTraversal.scala`, `ConvLaneTraversal.scala`, `BufferedConvControl.scala` |
 | Stream and memory interface contracts | `interfaces/Interfaces.scala`, `stream/TensorStream.scala` |
 | Model interface and FPGA/UART integration | `top/ModelTop.scala`, `top/FPGATop.scala`, `fpga/` |
 | Software reference behavior | `verification/reference/`, `verification/generate_reference.py` (repository root) |
@@ -29,9 +29,9 @@ Paths below are relative to `src/main/scala/` unless stated otherwise.
 
 - `ExecutionPlan` requires one input/output, batch size 1, and a single live tensor chain. Branches and skip connections require tensor-lifetime allocation beyond the current two-buffer scheme.
 - Each stage contains a memory-backed or sequential operator followed by compatible element-wise operators. `ModelExecutor` shares two activation tensor memories and switches ownership after the stage completes its final write.
-- Parallelism must be a positive power of two. P=1 retains the original scheduler and cycles; P=2/4/8 run independent scalar Conv/Linear/MaxPool/sequential chains with shared partitioned banks. `config.mk` still defaults to P=1. P=8 has exact MNIST and focused protocol coverage, but fails routed 100 MHz setup timing; see [P=8 validation](archive/parallel-p8-validation.md). Higher powers remain structural elaboration coverage only.
+- Parallelism must be a positive power of two. P=1 retains the original scheduler; P=2/4/8 run independent scalar Conv/Linear/MaxPool/sequential chains with shared partitioned banks. `config.mk` still defaults to P=1. The earlier direct-window P=8 implementation had exact MNIST and focused protocol coverage, but failed routed 100 MHz setup timing; see [P=8 validation](archive/parallel-p8-validation.md). Buffered Conv and pipelined Linear require their own physical implementation evidence. Higher powers remain structural elaboration coverage only.
 - Softmax retains one complete scalar chain per stage in banked configurations, reported explicitly during elaboration. It must retain complete normalization groups. Unsupported scalar operator attributes still fail the existing validation rather than silently changing arithmetic.
-- P=1 convolution stages share a scalar `WindowControl`. Banked scalar fallbacks use their original traversal with reserved activation responses. Parallel windows use `LaneTraversal`.
+- P=1 convolution stages share a scalar `WindowControl`. Banked scalar fallbacks use their original traversal with reserved activation responses. Banked Conv uses `BufferedConvControl`; other parallel traversal uses `LaneTraversal`.
 - Default activations/weights are signed INT8; biases/accumulators are INT32. Preserve quantization, rounding, shapes, and stream handshake semantics across hardware and software references.
 
 Operators implement computation; scheduling, storage ownership, and traversal belong to their existing modules. When adding an operator, inspect extraction, model parsing, `NodeSemantics`, `NodeBuilder`, and software references for the required integration points. Use existing operator and generator tests as patterns.
@@ -39,20 +39,53 @@ Operators implement computation; scheduling, storage ownership, and traversal be
 `operators.Conv(taps)` and `operators.Linear(inFeatures)` are independently usable
 scalar arithmetic cores with external `ScalarParameterResponse` inputs. A matching
 weight, and bias for a first operand, must arrive one cycle after input acceptance.
-Conv retains its response-hold registers; Linear retains its capture/commit/drain
-pipeline and exports its local feature/consume event as `LinearParameterProgress`.
-`generator.StoredConv` and `StoredLinear` own the original P=1 parameter ROMs and
-global parameter traversal without adding registers or changing enabled addresses.
+Both cores accept one operand per clock when output capacity is available and
+retain synchronous parameter responses if an operand stalls. Linear exports its
+input-acceptance position as `LinearParameterProgress`; its weight and bias-neuron
+addresses advance on accepted input, allowing consecutive neurons without a
+mandatory drain pause. With no stalls, the last operand drains in two clocks.
+`generator.StoredConv` and `StoredLinear` own the P=1 parameter ROMs and global
+parameter traversal; Linear's acceptance-based progression also applies at P=1.
 `NodeBuilder` uses those compatibility adapters. Banked scalar lanes use shared external parameter delivery rather than
 replicating these full-ROM adapters.
 
-Banked Conv lanes instantiate `operators.Conv` directly. `ConvLaneTraversal`
-assigns complete windows `lane, lane+P, ...` and preserves input-channel/kernel
-tap order. `ConvParameterDelivery` partitions kernels by output channel modulo P,
-arbitrates divergent addresses and broadcasts identical reads. ROMs issue only
-on scalar input acceptance, retaining the core's one-cycle response and hold
-contract. Traversal and global output/parameter identities remain outside scalar
-arithmetic. See [parallel Conv](archive/parallel-conv.md) for evidence and limitations.
+`BankedReadDispatcher` reserves operand capacity before accepting traversal
+requests into a two-entry queue. Its enqueue availability uses registered
+occupancy, with no combinational path from fabric readiness back to lane address
+capture. Request metadata travels in the same queue and moves to the response
+metadata FIFO only when the fabric accepts its request. A full queue resumes
+reservation one cycle after a slot frees; otherwise enqueue and dequeue can run
+every cycle. Reset cancels queued requests, metadata and operand reservations.
+
+Banked Conv uses `BufferedConvStage` with unchanged scalar `operators.Conv`
+cores. Lane l owns output channels l, l+P, ...; spatial positions are processed
+in row-major order. `BufferedConvControl` refills only missing input rows into
+`memory.ConvWindowStorage`, streams synchronous cached tap reads through a reserved
+operand queue, and broadcasts each tap across a group of output channels. Each
+lane acknowledges a tap independently; the queued operand and metadata remain
+stable until every active recipient accepts it. Uneven groups mask absent
+channels, including C_out<P.
+
+The cache has kernel-height row slots plus one spare, each retaining all input
+channels and partitioned by column for P-wide refill writes. Tagged rows support
+padding, stride and channel-spaced input storage without duplicating the input tensor.
+Padding is generated locally. Cached tap reads can issue every clock, including
+across output-channel groups and spatial positions, without preparing a complete
+window snapshot first. A separate refill engine prefetches the next output row's
+missing input rows into slots outside the current kernel-height range. Slot tags
+become valid only after the row's final response commits. This hides row refill
+when it finishes in time; startup, insufficient refill bandwidth, and output
+backpressure can still introduce waits. Low output-channel counts can leave MAC
+lanes idle. Simulation throughput does not establish FPGA timing.
+
+Weights/biases remain uniquely partitioned by output channel modulo P. Each active
+lane reads its own ROM on scalar acceptance, preserving the one-cycle parameter
+response contract. Results carry channel/spatial destination addresses through
+per-lane queues and the existing physical write-commit barrier. P=1 retains
+`StoredConv` and `WindowControl`. `ConvLaneTraversal` and `ConvParameterDelivery`
+retain the earlier direct-window path and focused component coverage; archived
+[parallel Conv](archive/parallel-conv.md) measurements describe that earlier path,
+not the buffered scheduler.
 
 `generator.LaneWork`, `LaneOutput`, `LaneOutstanding`, and `LaneCompletion` are
 elaboration/reference contract descriptions only. They distinguish logical output
@@ -62,8 +95,8 @@ transactions to drain and every expected output to commit. They do not instantia
 controllers or alter today's P=1 stage scheduling. See
 [scalar parameter delivery](archive/scalar-parameter-delivery.md) for verification evidence.
 
-`memory.BankedActivationMemory` provides a separate foundation with P partitioned
-banks per activation buffer, reserved and ordered read responses, conflict
+`memory.BankedActivationMemory` provides a separate foundation with P scalar banks
+(or P/2 dual-port banks) per activation buffer, reserved and ordered read responses, conflict
 arbitration, addressed writes and physical commit accounting. P must be a power
 of two; the logical capacity remains unchanged. The P>1 executor uses this fabric;
 its variable-latency protocol is separate from `TensorReadPort`. See
@@ -131,8 +164,10 @@ accepts the matching activation/parameter transaction. Reset cancels outstanding
 work; tests must verify clean restart rather than accepting stale outputs.
 
 P=1 uses the existing synchronous TensorMemory/read-response path. P>1 uses two
-activation buffers with P banks each: bank is the address's low bits and row is
-the remaining address. `BankedActivationMemory` reserves ordered transaction
+activation buffers with P scalar banks each, or P/2 dual-port banks when
+`nn2hl.dualPortActivation=true`. Bank is the address's low bank-count bits and
+row is the remaining address. In dual-port mode the two lane halves use separate
+ports of each bank. `BankedActivationMemory` reserves ordered transaction
 slots, arbitrates conflicts and handles variable-latency responses. A write
 queue's acceptance is not physical commit. Stage completion waits for every
 expected destination write to commit, lane pipelines and outstanding reads to

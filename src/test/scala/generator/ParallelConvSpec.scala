@@ -29,7 +29,7 @@ class ConvFeederHarness(p: Window, lanes: Int, weights: Vector[BigInt], biases: 
 }
 
 class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
-  behavior of "output-window partitioned scalar Conv execution"
+  behavior of "buffered output-channel scalar Conv execution"
   private val q = QuantizedTensorSpec("input", "int8", 8, true, 1.0, 0)
   private def values(n: Int): Vector[BigInt] = Vector.tabulate(n)(i => BigInt((i * 29 + 7) % 256 - 128))
   private val shapes = Seq(
@@ -37,7 +37,9 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
     Window(3,3,5,7,2,2,0), // stride and channel-spaced destinations
     Window(2,5,3,3,3,1,0), // output strides cross several channels
     Window(1,2,1,1,1,1,0), // empty assignments, singleton ROMs/reductions
-    Window(2,3,1,2,1,2,3)) // entirely padded windows; no physical activation reads
+    Window(2,3,1,2,1,2,3), // entirely padded windows; no physical activation reads
+    Window(2,6,7,9,2,3,1), // skipped rows and a partial channel group
+    Window(2,3,2,3,5,2,3)) // kernel larger than input; multiple padded cache rows
   private def fixture(p: Window, tail: Boolean): QuantizedModel = {
     val dir = Paths.get(s"build/parallel-conv/fixtures/${p.inChannels}-${p.outChannels}-${p.height}-${p.width}-${p.kernelSize}-${p.stride}-${p.padding}")
     Files.createDirectories(dir)
@@ -205,11 +207,13 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
         dut.io.response.valid.poke(false.B); dut.io.response.bits.tag.poke(0.U)
         for(l <- 0 until lanes) { dut.io.response.bits.data(l).poke(0.S); dut.io.response.bits.laneValid(l).poke(false.B) }
         dut.clock.step()
-        for(run <- 0 until 3) {
+        for(run <- 0 until 4) {
           dut.io.start.poke(true.B); dut.clock.step(); dut.io.start.poke(false.B)
           val replies=mutable.Queue.empty[Reply]; val seen=mutable.Set.empty[Int]
-          var tick=0; var padding=0; var held=Option.empty[(Vector[BigInt],Vector[BigInt],Vector[Boolean],Boolean)]
-          while(!dut.io.drained.peek().litToBoolean && tick<30000 && (run!=0 || tick<40)) {
+          var tick=0; var padding=0; val reads=mutable.Set.empty[Int]; var held=Option.empty[(Vector[BigInt],Vector[BigInt],Vector[Boolean],Boolean)]
+          // Cancel once during refill and once with replay/results backpressured.
+          val abortAt=if(run==0) 40 else 200
+          while(!dut.io.drained.peek().litToBoolean && tick<30000 && (run>=2 || tick<abortAt)) {
             dut.io.read.ready.poke((tick%7!=1).B)
             val reply=replies.headOption.filter(_.due<=tick)
             dut.io.response.valid.poke(reply.nonEmpty.B)
@@ -223,7 +227,9 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
               val data=Vector.tabulate(lanes){ l =>
                 if(mask(l) && dut.io.read.bits.enable(l).peek().litToBoolean) {
                   val a=dut.io.read.bits.address(l).peek().litValue.toInt
-                  assert(a%21<15 && a<57); input(a/21*15+a%21)
+                  assert(a%21<15 && a<57)
+                  assert(!reads(a), s"Cached input address $a was fetched twice"); reads+=a
+                  input(a/21*15+a%21)
                 } else { if(mask(l)) padding+=1; dut.io.read.bits.padding(l).peek().litValue }
               }
               replies.enqueue(Reply(data,mask,tick+2+tick%9))
@@ -252,13 +258,159 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
             } else assert(held.isEmpty)
             dut.clock.step(); tick+=1
           }
-          if(run!=0) {
+          if(run>=2) {
             assert(seen.toSet==expected.indices.toSet); assert(replies.isEmpty)
-            assert(if(pad==0) padding==0 else padding>0)
+            assert(padding==0, "Padding is generated locally without activation reads")
+            assert(reads.size==p.elements, "Every input pixel is loaded once across channel-group replay")
             dut.io.drained.expect(true.B)
           }
           dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
           dut.io.response.valid.poke(false.B)
+        }
+      }
+    }
+  }
+
+  for(lanes <- Seq(2,4,8)) {
+    it should s"stream cached 28x28 windows without bubbles and prefetch rows safely P=$lanes" in {
+      val p = Window(1,lanes,28,28,3,1,0)
+      val input = values(p.elements)
+      val expected = (0 until p.outputHeight*p.outputWidth).flatMap(o => taps(p,input,o)).toVector
+      test(new control.BufferedConvControl(p,lanes,p.elements,8,StorageLayout.Packed,8))
+        .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        case class Reply(data: Vector[BigInt], mask: Vector[Boolean], due: Int)
+        dut.clock.setTimeout(0)
+        dut.io.start.poke(false.B); dut.io.advance.poke(false.B)
+        dut.io.read.ready.poke(false.B); dut.io.response.valid.poke(false.B)
+        dut.io.response.bits.tag.poke(0.U)
+        for(l <- 0 until lanes) {
+          dut.io.response.bits.data(l).poke(0.S)
+          dut.io.response.bits.laneValid(l).poke(false.B)
+        }
+        dut.clock.step()
+        // Cancel with operands in flight, then run both an uninterrupted and a
+        // delayed/backpressured traversal. No reset may clear the RAM contents.
+        for(run <- 0 until 3) {
+          val stress = run == 2
+          val replies = mutable.Queue.empty[Reply]
+          val addresses = mutable.Set.empty[Int]
+          var held = Option.empty[(BigInt,BigInt,BigInt,BigInt)]
+          var tick = 0; var received = 0; var previous = -1; var overlapped = false
+          dut.io.start.poke(true.B); dut.clock.step(); dut.io.start.poke(false.B)
+          while(!dut.io.drained.peek().litToBoolean && tick < 30000 && (run != 0 || received < 7)) {
+            dut.io.read.ready.poke((!stress || tick%7 != 1).B)
+            dut.io.advance.poke((!stress || tick%23 >= 11).B)
+            val reply = replies.headOption.filter(_.due <= tick)
+            dut.io.response.valid.poke(reply.nonEmpty.B)
+            for(l <- 0 until lanes) {
+              dut.io.response.bits.data(l).poke(reply.map(_.data(l)).getOrElse(BigInt(0)).S)
+              dut.io.response.bits.laneValid(l).poke(reply.exists(_.mask(l)).B)
+            }
+            if(dut.io.read.valid.peek().litToBoolean && dut.io.read.ready.peek().litToBoolean) {
+              val mask = dut.io.read.bits.laneValid.map(_.peek().litToBoolean).toVector
+              val data = Vector.tabulate(lanes) { l =>
+                if(mask(l)) {
+                  dut.io.read.bits.enable(l).expect(true.B)
+                  val a = dut.io.read.bits.address(l).peek().litValue.toInt
+                  assert(a < input.size && !addresses(a), s"Invalid or repeated row-refill address $a")
+                  addresses += a; input(a)
+                } else BigInt(0)
+              }
+              replies.enqueue(Reply(data,mask,tick+2+(if(stress) tick%9 else 0)))
+              overlapped ||= dut.io.valid.peek().litToBoolean
+            }
+            if(reply.nonEmpty && dut.io.response.ready.peek().litToBoolean) replies.dequeue()
+            if(dut.io.valid.peek().litToBoolean) {
+              val value = (dut.io.operand.peek().litValue,dut.io.tap.peek().litValue,
+                dut.io.group.peek().litValue,dut.io.position.peek().litValue)
+              held.foreach(v => assert(v == value, "A stalled tap and its metadata must remain stable"))
+              assert(received < expected.size)
+              assert(value == ((expected(received),BigInt(received%p.taps),BigInt(0),BigInt(received/p.taps))))
+              if(dut.io.advance.peek().litToBoolean) {
+                if(run == 1 && previous >= 0) assert(tick == previous+1, s"Unnecessary tap bubble at $received")
+                previous = tick; received += 1; held = None
+              } else held = Some(value)
+            } else assert(held.isEmpty)
+            dut.clock.step(); tick += 1
+          }
+          if(run != 0) {
+            assert(received == expected.size && replies.isEmpty && held.isEmpty)
+            assert(addresses.size == p.elements && overlapped)
+            dut.io.drained.expect(true.B)
+            info(s"CONV-STREAM P=$lanes stress=$stress taps=$received cycles=$tick row_reads=${addresses.size}")
+          } else assert(received == 7 && !dut.io.drained.peek().litToBoolean)
+          dut.reset.poke(true.B)
+          dut.io.valid.expect(false.B); dut.io.read.valid.expect(false.B); dut.io.response.ready.expect(false.B)
+          dut.clock.step(2); dut.reset.poke(false.B)
+          dut.io.response.valid.poke(false.B)
+        }
+      }
+    }
+  }
+
+  for(lanes <- Seq(2,4,8)) {
+    it should s"run every MAC continuously through real activation memory for 28x28 Conv P=$lanes" in {
+      val p = Window(1,lanes,28,28,3,1,0)
+      val m = fixture(p,tail=true)
+      val input = values(p.elements)
+      val expected = golden(m,p,input,true)
+      val tapsPerLane = p.outputHeight*p.outputWidth*p.taps
+      test(Verification.withEnabled(true) { new LinearMetricsHarness(m,lanes) })
+        .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        dut.clock.setTimeout(0)
+        dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B); dut.clock.step()
+        // Includes real bank arbitration, parameter ROMs, lane pipelines, result
+        // queues and physical output commits, rather than an always-ready tap sink.
+        for(run <- 0 until 2) {
+          var sent = 0; var received = 0; var tick = 0
+          var previousTap = -1; var previousResult = -1
+          var tapCount = 0; var resultCount = 0; var reads = 0; var writes = 0
+          var executing = false
+          while(received < expected.size && tick < 30000) {
+            dut.io.in.valid.poke((sent < input.size).B)
+            dut.io.in.bits.last.poke((sent+lanes >= input.size).B)
+            for(l <- 0 until lanes) {
+              dut.io.in.bits.laneValid(l).poke((sent+l < input.size).B)
+              dut.io.in.bits.data(l).poke(input.lift(sent+l).getOrElse(BigInt(0)).S)
+            }
+            dut.io.out.ready.poke(true.B)
+            if(dut.io.status.stageStarted.peek().litToBoolean) executing = true
+            if(executing) {
+              reads += dut.metrics.physicalReads.peek().litValue.toInt
+              writes += dut.metrics.physicalWrites.peek().litValue.toInt
+              dut.metrics.writeStall.expect(false.B)
+              dut.metrics.resultWait.expect(0.U)
+              val inputs = dut.metrics.laneInput.map(_.peek().litToBoolean)
+              if(inputs.exists(identity)) {
+                assert(inputs.forall(identity), "All output-channel lanes must accept the same tap")
+                if(previousTap >= 0) assert(tick == previousTap+1, s"MAC input bubble after tap $tapCount")
+                previousTap = tick; tapCount += 1
+              }
+              val outputs = dut.metrics.laneOutput.map(_.peek().litToBoolean)
+              if(outputs.exists(identity)) {
+                assert(outputs.forall(identity))
+                if(previousResult >= 0) assert(tick == previousResult+p.taps, "A result must finish every nine taps")
+                previousResult = tick; resultCount += 1
+              }
+            }
+            if(dut.io.status.stageFinished.peek().litToBoolean) executing = false
+            if(sent < input.size && dut.io.in.ready.peek().litToBoolean) sent += lanes
+            if(dut.io.out.valid.peek().litToBoolean) {
+              for(l <- 0 until lanes) {
+                val enabled = received+l < expected.size
+                dut.io.out.bits.laneValid(l).expect(enabled.B)
+                if(enabled) dut.io.out.bits.data(l).expect(expected(received+l).S)
+              }
+              dut.io.out.bits.last.expect((received+lanes >= expected.size).B)
+              received += lanes
+            }
+            dut.clock.step(); tick += 1
+          }
+          assert(received >= expected.size && tapCount == tapsPerLane)
+          assert(resultCount == p.outputHeight*p.outputWidth)
+          assert(reads == input.size && writes == expected.size)
+          info(s"CONV-CONTINUOUS P=$lanes run=$run consecutive_taps=$tapCount results_per_lane=$resultCount reads=$reads writes=$writes cycles=$tick")
+          dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B); dut.clock.step(3)
         }
       }
     }
@@ -300,17 +452,20 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  it should "elaborate P scalar cores and unique partitioned capacity with exactly 2P activation banks" in {
-    for(p <- Seq(2,4,8); channels <- Seq(1,3,9)) {
+  it should "elaborate P scalar cores and unique parameter capacity with scalar and dual-port activation banks" in {
+    for(p <- Seq(2,4,8); channels <- Seq(1,3,9); dual <- Seq(false,true)) {
       val w=Window(2,channels,3,5,2,1,0); val m=fixture(w,false)
-      val rtl=(new ChiselStage).emitChirrtl(Verification.withEnabled(false){new ModelExecutor(m,p)},
-        Array("--target-dir",s"build/parallel-conv/structure/p${p}c$channels"))
+      val rtl=(new ChiselStage).emitChirrtl(Verification.withEnabled(false){new BankedModelExecutor(m,p,NumericalPrecision.fromSystemProperties,dualPortActivation=dual)},
+        Array("--target-dir",s"build/parallel-conv/structure/p${p}c${channels}dual$dual"))
       def count(name:String)=rtl.linesIterator.map(_.trim.split("\\s+")).count(f =>
         f.length>=4 && f(0)=="inst" && f(2)=="of" && f(3).matches(name+"(?:_[0-9]+)?"))
-      assert(count("Conv")==p && count("StoredConv")==0 && count("ActivationBank")==2*p)
+      assert(count("Conv")==p && count("StoredConv")==0)
+      assert(count("ActivationBank")== (if(dual) 0 else 2*p))
+      assert(count("DualPortRAM")== (if(dual) p else 0))
       assert(count("ParameterMemory")==2*(p min channels))
       assert(count("ParameterMemoryBank")==2*(p min channels))
-      val depths="parameter DEPTH = ([0-9]+)".r.findAllMatchIn(rtl).map(_.group(1).toInt).sum
+      val depths=rtl.split("\n\n").filter(_.contains("defname = ParameterMemoryBank"))
+        .flatMap(block => "parameter DEPTH = ([0-9]+)".r.findAllMatchIn(block).map(_.group(1).toInt)).sum
       assert(depths==channels*(w.taps+1)); assert(!rtl.contains("div(") && !rtl.contains("rem("))
     }
   }

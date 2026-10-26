@@ -69,6 +69,14 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
     }.toMap finally source.close()
   }
 
+  private lazy val pipelinedLinearTraces = {
+    val source = scala.io.Source.fromResource("linear-pipelined-address-traces.txt")
+    try source.getLines().filterNot(_.startsWith("#")).filter(_.nonEmpty).map { line =>
+      val Array(key, hash) = line.split(" ")
+      key -> hash
+    }.toMap finally source.close()
+  }
+
   for (convolution <- Seq(true, false); taps <- Seq(1, 3)) {
     it should s"accept externally assigned scalar work with exact response timing (conv=$convolution, taps=$taps)" in {
       test(new ExternalParameterHarness(taps, convolution))
@@ -90,12 +98,11 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
             var pending = Option.empty[Int]
             var operand = Option.empty[Int]
             var result = Option.empty[Int]
-            var linearState = 0
             var inputHeld = false
             while (received < jobs.size && cycle < 1000) {
               val outputReady = cycle % 11 >= 4
-              val output = if (convolution) result else if (linearState == 2) operand else None
-              val ready = if (convolution) output.isEmpty || outputReady else linearState == 0
+              val output = result
+              val ready = output.isEmpty || outputReady
               val valid = sent < beats && (inputHeld || cycle % 7 != 2)
               dut.io.in.valid.poke(valid.B)
               dut.io.in.bits.data(0).poke(activation(sent).S)
@@ -118,16 +125,9 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
               }
               val fire = valid && ready
               if (output.nonEmpty && outputReady) received += 1
-              if (convolution) {
-                if (ready) {
-                  result = operand.filter(_ % taps == taps - 1)
-                  operand = if (fire) Some(sent) else None
-                }
-              } else linearState match {
-                case 0 => if (fire) { operand = Some(sent); linearState = 1 }
-                case 1 => linearState = if (operand.get % taps == taps - 1) 3 else 0
-                case 2 => if (outputReady) linearState = 0
-                case 3 => linearState = 2
+              if (ready) {
+                result = operand.filter(_ % taps == taps - 1)
+                operand = if (fire) Some(sent) else None
               }
               pending = if (fire) Some(sent) else None
               inputHeld = valid && !ready
@@ -165,10 +165,10 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  // This is the pre-optimization interface contract: Conv has one operand slot
-  // and one result slot with a shared enable; Linear reads, accumulates, then
-  // captures the parameter response, commits on the next read clock, then
-  // drains the final MAC before presenting a result. Check every cycle.
+  // Both scalar cores have one operand slot and one result slot with a shared
+  // enable. Every accepted operand's parameter response arrives on the following
+  // clock; completed reductions drain two clocks after final input acceptance.
+  // Check exact values, addresses and valid/ready on every clock.
   private def exercise(clock: Clock, io: TraversalOperatorIO, reads: ParameterReadProbe,
                        taps: Int, channels: Int, plane: Int, convolution: Boolean,
                        weights: Seq[BigInt], biases: Seq[BigInt], stalled: Boolean): Unit = {
@@ -192,7 +192,6 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
     var cycle = 0
     var operand = Option.empty[Int]
     var result = Option.empty[Int]
-    var linearState = 0 // read, capture response, output, final MAC drain
     var delayedBeat = -1
     var delay = 0
     var outputHold = 0
@@ -207,8 +206,8 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
       }
       val inputValid = sent < beats * runs && delay == 0
       val outputReady = !stalled || outputHold >= 4
-      val output = if (convolution) result else if (linearState == 2) operand else None
-      val ready = if (convolution) output.isEmpty || outputReady else linearState == 0
+      val output = result
+      val ready = output.isEmpty || outputReady
       io.in.valid.poke(inputValid.B)
       io.in.bits.data(0).poke(activation(sent).S)
       io.in.bits.laneValid(0).poke(true.B)
@@ -249,18 +248,9 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
         if (outputReady) { received += 1; outputHold = 0 }
         else outputHold += 1
       }
-      if (convolution) {
-        if (ready) {
-          result = operand.filter(i => tap(i) == taps - 1)
-          operand = if (fire) Some(sent) else None
-        }
-      } else {
-        linearState match {
-          case 0 => if (fire) { operand = Some(sent); linearState = 1 }
-          case 1 => linearState = if (tap(operand.get) == taps - 1) 3 else 0
-          case 2 => if (outputReady) linearState = 0
-          case 3 => linearState = 2
-        }
+      if (ready) {
+        result = operand.filter(i => tap(i) == taps - 1)
+        operand = if (fire) Some(sent) else None
       }
       if (fire) {
         weightResponse = Some(weights(channel(sent) * taps + tap(sent)))
@@ -280,8 +270,8 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
         assert(Set("position", "channel", "final tap", "tensor").subsetOf(blocked), s"Missing boundary stalls: $blocked")
         if (taps == 2) assert(blocked.contains("kernel"))
       }
-    } else if (convolution) {
-      assert(cycle == beats * runs + 2, "Conv must accept one tap/clock and drain in two clocks")
+    } else {
+      assert(cycle == beats * runs + 2, "Each core must accept one operand/clock and drain in two clocks")
     }
     io.in.valid.poke(false.B)
     io.out.ready.poke(true.B)
@@ -293,8 +283,9 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
     val hash = digest.digest().map(b => f"${b & 0xff}%02x").mkString
     val parameterBytes = s"${weights.mkString(",")};${biases.mkString(",")}".getBytes(StandardCharsets.UTF_8)
     val signature = MessageDigest.getInstance("SHA-256").digest(parameterBytes).map(b => f"${b & 0xff}%02x").mkString
-    assert(originalTraces(s"$convolution,$taps,$channels,$plane,$stalled,$signature") == hash,
-      "Cycle/address/output trace changed from the original P=1 implementation")
+    val traces = if (convolution) originalTraces else pipelinedLinearTraces
+    assert(traces(s"$convolution,$taps,$channels,$plane,$stalled,$signature") == hash,
+      "Cycle/address/output trace differs from its specified protocol")
     info(s"TRACE conv=$convolution taps=$taps channels=$channels plane=$plane stalled=$stalled cycles=$cycle sha256=$hash")
   }
 

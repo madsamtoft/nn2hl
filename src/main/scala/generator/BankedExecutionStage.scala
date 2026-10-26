@@ -22,24 +22,26 @@ class LaneWaitTraffic(p: Int) extends Bundle {
   val result = Vec(p, Bool())
 }
 
+class BankedExecutionStageIO(parallelism: Int, capacity: Int, width: Int) extends Bundle {
+  val start = Input(Bool())
+  val read = new StreamPort(new BankedReadRequest(capacity, parallelism, width, 8))
+  val response = Flipped(new StreamPort(new BankedReadResponse(parallelism, width, 8)))
+  val write = new StreamPort(new BankedWriteRequest(capacity, parallelism, width))
+  val drained = Output(Bool())
+  val laneInput = Output(Vec(parallelism, Bool()))
+  val laneOutput = Output(Vec(parallelism, Bool()))
+  val laneBusy = Output(Vec(parallelism, Bool()))
+}
+
 /** Scalar chains own arithmetic; this stage owns traversal, activation credits,
   * logical result identities and addressed output queues. drained means enqueue
   * and operator drain, NOT physical commit. The executor supplies that barrier.
   */
-class BankedExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
+class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
                            capacity: Int, width: Int, precision: NumericalPrecision) extends Module {
   require(parallelism > 0 && isPow2(parallelism))
   val executionLanes = BankedExecutionStage.lanes(plan, parallelism)
-  val io = IO(new Bundle {
-    val start = Input(Bool())
-    val read = new StreamPort(new BankedReadRequest(capacity, parallelism, width, 8))
-    val response = Flipped(new StreamPort(new BankedReadResponse(parallelism, width, 8)))
-    val write = new StreamPort(new BankedWriteRequest(capacity, parallelism, width))
-    val drained = Output(Bool())
-    val laneInput = Output(Vec(parallelism, Bool()))
-    val laneOutput = Output(Vec(parallelism, Bool()))
-    val laneBusy = Output(Vec(parallelism, Bool()))
-  })
+  val io = IO(new BankedExecutionStageIO(parallelism, capacity, width))
   val dispatcher = Module(new BankedReadDispatcher(capacity, parallelism, width))
   val started = RegInit(false.B)
   when(io.start) { started := true.B }
@@ -176,4 +178,25 @@ class BankedExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: 
   io.drained := packed === plan.output.elements.U && !packetValid && !dispatcher.io.busy &&
     !cores.map(_.io.control.busy).reduce(_ || _) && !mask.asUInt.orR
   StreamChecks.assertStable(io.write)
+}
+
+/** Select buffered output-channel scheduling for banked Conv; other operators
+  * retain their scalar-lane traversal. P=1 never enters this boundary.
+  */
+class BankedExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
+                           capacity: Int, width: Int, precision: NumericalPrecision) extends Module {
+  val io = IO(new BankedExecutionStageIO(parallelism, capacity, width))
+  val waitTraffic = if (Verification.enabled) Some(IO(Output(new LaneWaitTraffic(parallelism)))) else None
+  val parameterTraffic = if (Verification.enabled) Some(IO(Output(new ConvParameterTraffic(parallelism)))) else None
+  if (parallelism > 1 && plan.head.node.isInstanceOf[ConvNode]) {
+    val stage = Module(new BufferedConvStage(model, plan, parallelism, capacity, width, precision))
+    io <> stage.io
+    waitTraffic.foreach(_ := stage.waitTraffic.get)
+    parameterTraffic.foreach(_ := stage.parameterTraffic.get)
+  } else {
+    val stage = Module(new DirectBankedExecutionStage(model, plan, parallelism, capacity, width, precision))
+    io <> stage.io
+    waitTraffic.foreach(_ := stage.waitTraffic.get)
+    parameterTraffic.foreach(_ := stage.parameterTraffic.get)
+  }
 }

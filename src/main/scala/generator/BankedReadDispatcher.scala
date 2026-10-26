@@ -29,31 +29,34 @@ class BankedReadDispatcher(capacity: Int, lanes: Int, width: Int, depth: Int = 8
     val reserved = Output(Vec(lanes, UInt(log2Ceil(depth + 1).W)))
   })
   val credit = RegInit(VecInit(Seq.fill(lanes)(0.U(log2Ceil(depth + 1).W))))
-  val packetValid = RegInit(false.B)
-  val packet = Reg(new BankedReadRequest(capacity, lanes, width, 8))
-  val packetMetadata = Reg(new Metadata)
+  class Request extends Bundle {
+    val packet = new BankedReadRequest(capacity, lanes, width, 8)
+    val metadata = new Metadata
+  }
+  // Neither flow nor pipe: enqueue availability depends only on registered
+  // occupancy, never on fabric.ready. Two slots retain one request per cycle
+  // in steady state while cutting the fabric -> reservation -> address path.
+  val requests = Module(new Queue(new Request, 2, pipe = false, flow = false))
   val metadata = Module(new Queue(new Metadata, math.max(4, 2 * lanes)))
   val queues = Seq.fill(lanes)(Module(new Queue(new TraversalBeat(1, width), depth)))
-  io.read.valid := packetValid && metadata.io.enq.ready && !reset.asBool
-  io.read.bits := packet
-  metadata.io.enq.valid := packetValid && io.read.ready && !reset.asBool
-  metadata.io.enq.bits := packetMetadata
-  when(io.read.fire) { packetValid := false.B }
+  io.read.valid := requests.io.deq.valid && metadata.io.enq.ready && !reset.asBool
+  io.read.bits := requests.io.deq.bits.packet
+  requests.io.deq.ready := io.read.ready && metadata.io.enq.ready && !reset.asBool
+  metadata.io.enq.valid := io.read.fire
+  metadata.io.enq.bits := requests.io.deq.bits.metadata
   val eligible = VecInit((0 until lanes).map(l => io.requests(l).laneValid(0) && credit(l) < depth.U))
-  val reserve = (!packetValid || io.read.fire) && eligible.asUInt.orR && !reset.asBool
-  when(reserve) {
-    packetValid := true.B
-    packet.tag := 0.U
-    for (l <- 0 until lanes) {
-      packet.address(l) := io.requests(l).address(0)
-      packet.enable(l) := eligible(l) && io.requests(l).enable(0)
-      packet.laneValid(l) := eligible(l)
-      packet.padding(l) := io.requests(l).paddingValue
-      packetMetadata.active(l) := eligible(l)
-      packetMetadata.first(l) := io.requests(l).first
-      packetMetadata.end(l) := io.requests(l).endGroup
-      packetMetadata.last(l) := io.requests(l).last
-    }
+  requests.io.enq.valid := eligible.asUInt.orR && !reset.asBool
+  val reserve = requests.io.enq.fire
+  requests.io.enq.bits.packet.tag := 0.U
+  for (l <- 0 until lanes) {
+    requests.io.enq.bits.packet.address(l) := io.requests(l).address(0)
+    requests.io.enq.bits.packet.enable(l) := eligible(l) && io.requests(l).enable(0)
+    requests.io.enq.bits.packet.laneValid(l) := eligible(l)
+    requests.io.enq.bits.packet.padding(l) := io.requests(l).paddingValue
+    requests.io.enq.bits.metadata.active(l) := eligible(l)
+    requests.io.enq.bits.metadata.first(l) := io.requests(l).first
+    requests.io.enq.bits.metadata.end(l) := io.requests(l).endGroup
+    requests.io.enq.bits.metadata.last(l) := io.requests(l).last
   }
   // Every returning lane already owns an operand FIFO entry: credit is reserved
   // before the request and released only when the scalar consumes that operand.
@@ -87,6 +90,6 @@ class BankedReadDispatcher(capacity: Int, lanes: Int, width: Int, depth: Int = 8
     when(io.operands(l).fire) { assert(credit(l) =/= 0.U) }
   }
   io.reserved := credit
-  io.busy := packetValid || metadata.io.deq.valid || credit.asUInt.orR
+  io.busy := requests.io.deq.valid || metadata.io.deq.valid || credit.asUInt.orR
   StreamChecks.assertStable(io.read)
 }

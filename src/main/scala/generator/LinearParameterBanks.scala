@@ -76,12 +76,14 @@ class LaneLinear(inFeatures: Int, weights: Vector[BigInt], biases: Vector[BigInt
     biasMem.io.address := neuron
     core.parameters.weight := weightMem.io.data.asSInt
     core.parameters.bias := biasMem.io.data.asSInt
-    // Advance on the original consume clock, keeping carry off the ROM-enable
-    // acceptance cone even for non-power-of-two feature counts.
+    // The enabled ROM read uses the current address; acceptance prepares the
+    // next address, including non-power-of-two feature counts.
     when(core.parameterProgress.valid) {
       address := Mux(core.parameterProgress.last, 0.U, address + 1.U)
     }
-    when(io.out.fire) { neuron := Mux(io.out.bits.last, 0.U, neuron + 1.U) }
+    when(io.in.fire && io.in.bits.endGroup) {
+      neuron := Mux(io.in.bits.last, 0.U, neuron + 1.U)
+    }
     when(weightMem.io.enable) { assert(address < weights.size.U) }
     when(biasMem.io.enable) { assert(neuron < biases.size.U) }
   } else {
