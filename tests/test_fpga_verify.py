@@ -509,7 +509,7 @@ class CampaignTest(unittest.TestCase):
                             path.write_bytes(contents)
                 else:
                     self.assertEqual(settings['REFERENCE_SOURCE'], 'integer')
-                    self.assertEqual(settings['ALLOW_LEGACY_REFERENCES'], 'false')
+                    self.assertEqual(settings['LEGACY_REFERENCES'], 'false')
                     self.cohort(int(settings['TEST_VECTORS']))
                     self.fixture.manifest['seed'] = int(settings['REFERENCE_SEED'])
                     self.fixture.save()

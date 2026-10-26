@@ -388,7 +388,7 @@ python3 -B -m verification.reference.provenance --model simple_mnist_int8 --test
 # Expected strict rejection for this historical manifest.
 python3 -B -m verification.reference.provenance --model simple_mnist_int8 --tests 1 --allow-legacy
 sbt -Dsimulator=verilator -Dmodel=simple_mnist_int8 -Dtests=1 -Dparallelism=1 \
-  -Dnn2hl.allowLegacyReferences=true 'testOnly top.ModelTopTest -- -z reference'
+  -Dnn2hl.legacyReferences=true 'testOnly top.ModelTopTest -- -z reference'
 ```
 
 Replay existing RTL, including real UART FSMs, without elaboration or board I/O:

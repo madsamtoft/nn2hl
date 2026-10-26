@@ -10,7 +10,7 @@ object ReferenceUtils {
   /** Use CI's shared preflight once per suite, never once per node or simulation clock. */
   def validateReferences(model: String, count: Int): String =
     validateReferences(model, count, TestUtils.vectorDirectory(model), Paths.get("artifacts"),
-      TestUtils.referenceSource, sys.props.getOrElse("nn2hl.allowLegacyReferences", "false").toBoolean)
+      TestUtils.referenceSource, sys.props.getOrElse("nn2hl.legacyReferences", "false").toBoolean)
 
   def validateReferences(model: String, count: Int, directory: Path, artifacts: Path,
                          source: String, allowLegacy: Boolean): String = {

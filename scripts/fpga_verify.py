@@ -369,7 +369,7 @@ class Campaign:
                         FPGA_MESSAGE_DIR=str((self.directory / c['directory'] / 'messages').relative_to(self.root)),
                         FPGA_XDC_DIR=str(XDC.parent), FPGA_ASYNC_IO_TCL=str(ASYNC_IO),
                         FPGA_PROJECT='nn_' + c['quantized_model'], FPGA_VERIFICATION_ID=c['verification_id'],
-                        REFERENCE_SOURCE='integer', ALLOW_LEGACY_REFERENCES='false',
+                        REFERENCE_SOURCE='integer', LEGACY_REFERENCES='false',
                         REQUANTIZE_FRACTIONAL_BITS=self.args.requantize, SOFTMAX_FRACTIONAL_BITS=self.args.softmax,
                         FPGA_OPENFPGALOADER_ARGS='-c digilent')
         settings.update(overrides)
@@ -410,7 +410,7 @@ class Campaign:
         self.report['preparations'].append(prep)
         self.checkpoint()
         settings = dict(MODEL=model.removesuffix('_int8'), QUANT_MODEL=quantized,
-                        REFERENCE_SOURCE='integer', ALLOW_LEGACY_REFERENCES='false',
+                        REFERENCE_SOURCE='integer', LEGACY_REFERENCES='false',
                         REQUANTIZE_FRACTIONAL_BITS=self.args.requantize,
                         SOFTMAX_FRACTIONAL_BITS=self.args.softmax)
         current = 'training'

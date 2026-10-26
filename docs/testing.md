@@ -131,8 +131,8 @@ python3 -B -m verification.reference.provenance --model mnist_int8 --source inte
 ```
 
 Strict is the default. Only intentional historical **simulation** comparisons
-may use Make `ALLOW_LEGACY_REFERENCES=true`, sbt
-`-Dnn2hl.allowLegacyReferences=true`, or validator `--allow-legacy`. These report
+may use Make `LEGACY_REFERENCES=true`, sbt
+`-Dnn2hl.legacyReferences=true`, or validator `--allow-legacy`. These report
 `UNVERIFIED legacy compatibility` and missing guarantees while still checking
 all available identities and exact layouts. Contradictions, incomplete v2
 manifests, unsupported versions and in-progress markers cannot be bypassed.

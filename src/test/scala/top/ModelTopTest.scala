@@ -2,7 +2,7 @@ package top
 
 import chisel3._
 import chiseltest._
-import chiseltest.simulator.VerilatorBackendAnnotation
+import chiseltest.simulator.{VerilatorBackendAnnotation, VerilatorFlags}
 import model._
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -73,8 +73,9 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
     val vectors = referenceVectors
     val model = ModelLoader.load(modelName)
     test(new ModelTop(modelName, parallelism)).withAnnotations(testutil.SimulationBackend.select(Seq(
-      WriteVcdAnnotation,
-      VerilatorBackendAnnotation
+      //WriteVcdAnnotation,
+      VerilatorBackendAnnotation,
+      VerilatorFlags(Seq("--output-split", "5000", "--output-split-cfuncs", "5000"))
     ))) { dut =>
 
       dut.clock.setTimeout(0)
