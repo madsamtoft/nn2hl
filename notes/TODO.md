@@ -2,7 +2,7 @@
 
 ## Current status
 
-- MNIST, simple-MNIST, MLP and GAN verified on FPGA at P=1/2/4.
+- MNIST, simple-MNIST, MLP and GAN verified on FPGA at P=1/2/4/8.
 - P=8 works in previous MNIST simulations, but timing does not close at 100 MHz.
 - P=1 remains the default.
 - Parameter ROM banking is implemented (4096-word partitions).
@@ -25,14 +25,13 @@
 - [ ] Remove obsolete flags and unused hardware.
 
 ### Parallelism
-- [ ] Verify P=8 for all supported models.
-- [ ] Investigate P=8 critical paths and timing failures.
-- [ ] Consider optional pipelining for P>8.
+- [ ] Verify P=16 for all supported models.
+- [ ] Investigate P=16 critical paths and timing failures.
+- [ ] Consider optional pipelining for P>=16.
 
 ### FPGA and CI
 - [ ] Make performance comparisons reproducible.
 - [ ] Collect synthesis, implementation and timing reports.
-- [ ] Verify hosted CI from a clean environment.
 - [ ] Improve diagnostic logging across failed Vivado runs.
 
 ### Additional features

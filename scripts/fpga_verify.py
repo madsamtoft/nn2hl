@@ -30,6 +30,8 @@ XDC = Path('vivado/constraints/artix7_200t_mini.xdc')
 ASYNC_IO = Path('vivado/clocking/async_io.tcl')
 
 
+PARALLELISMS = {1, 2, 4, 8, 16}
+
 class Failure(RuntimeError):
     def __init__(self, category, message):
         super().__init__(message)
@@ -693,8 +695,8 @@ class Campaign:
             c['preparation'] = prep['directory'] + '/result.json'
         self.checkpoint()
         try:
-            if parallelism not in (1, 2, 4):
-                raise Failure('unsupported', 'Physical campaign supports PARALLELISM=1, 2, 4')
+            if parallelism not in (PARALLELISMS):
+                raise Failure('unsupported', f'Physical campaign supports PARALLELISM={", ".join(map(str, sorted(PARALLELISMS)))}')
             if self.args.input_mode == 'raw-uint8' and not self.args.samples:
                 raise Failure('unsupported', 'Raw input requires --samples with paired original MNIST pixels')
             input_configuration(c['quantized_model'], self.args.input_mode, self.args.input_contract)
@@ -759,7 +761,7 @@ class Campaign:
         try:
             with hardware_lock(self.root):
                 for model in self.args.models:
-                    if self.args.mode != 'uart' and not self.args.samples and any(p in (1, 2, 4) for p in self.args.parallelisms):
+                    if self.args.mode != 'uart' and not self.args.samples and any(p in PARALLELISMS for p in self.args.parallelisms):
                         self.prepare_model(model, self.args.quant_model or resolve_model(model))
                     for parallelism in self.args.parallelisms:
                         self.configuration(model, parallelism)
@@ -771,9 +773,18 @@ class Campaign:
         finally:
             self.report['finished_utc'] = datetime.now(timezone.utc).isoformat()
             self.checkpoint()
-        print('\nModel | P | Vectors | Passed | Failed | Skipped | Result')
-        for c in self.report['configurations']:
-            print(f"{c['model']} | {c['parallelism']} | {c['discovered']} | {c['passed']} | {c['failed']} | {c['skipped']} | {c['result']}")
+        columns = ('Model', 'P', 'Vectors', 'Passed', 'Failed', 'Skipped', 'Result')
+        rows = [(str(c['model']), str(c['parallelism']), str(c['discovered']),
+                str(c['passed']), str(c['failed']), str(c['skipped']), str(c['result']))
+                for c in self.report['configurations']]
+        widths = [max(len(columns[i]), *(len(row[i]) for row in rows)) for i in range(len(columns))]
+        def format_row(row):
+            return ' | '.join(f'{value:<{width}}' for value, width in zip(row, widths))
+        print()
+        print(format_row(columns))
+        print('-+-'.join('-' * width for width in widths))
+        for row in rows:
+            print(format_row(row))
         print(f"{self.report['status']}; report: {self.directory / 'summary.md'}", flush=True)
         return 0 if self.report['status'] == 'PASS' else 1
 
