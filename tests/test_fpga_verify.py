@@ -769,7 +769,7 @@ class CampaignTest(unittest.TestCase):
                 self.assertEqual(self.calls, [])
 
     def test_unsupported_and_serial_failure_are_explicit(self):
-        self.args.parallelisms = [8]
+        self.args.parallelisms = [3]
         status, report, serial = self.run_campaign()
         self.assertEqual(status, 1)
         self.assertEqual(report['configurations'][0]['result'], 'UNSUPPORTED')
