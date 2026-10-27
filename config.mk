@@ -42,6 +42,7 @@ PARALLELISM    ?= 1
 VERIFY         ?= false
 SIMULATOR      ?= verilator
 VERILATOR_JOBS ?= 2
+VERILATOR_OUTPUT_SPLIT ?= 5000
 
 # ============================================================================
 # Directories
@@ -66,6 +67,7 @@ SBT = sbt \
 	-Dparallelism=$(PARALLELISM) \
 	-Dsimulator=$(SIMULATOR) \
 	-DverilatorJobs=$(VERILATOR_JOBS) \
+	-DverilatorOutputSplit=$(VERILATOR_OUTPUT_SPLIT) \
 	-DreferenceSource=$(REFERENCE_SOURCE) \
 	-Dnn2hl.legacyReferences=$(LEGACY_REFERENCES) \
 	-DrequantizeFractionalBits=$(REQUANTIZE_FRACTIONAL_BITS) \

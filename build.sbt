@@ -3,6 +3,23 @@ scalaVersion := "2.13.14"
 Test / fork := true
 // Shared simulator paths and seeded test helpers require serial suites.
 Test / parallelExecution := false
+// ChiselTest 0.6.2 invokes make -j Runtime.availableProcessors, ignoring
+// Verilator's --build-jobs. Limit the forked test JVM so that actual make uses
+// the requested job count. This does not change hardware PARALLELISM.
+Test / javaOptions ++= {
+  if (sys.props.get("simulator").contains("verilator")) {
+    val jobs = sys.props.get("verilatorJobs").map(_.toInt).getOrElse(1)
+    require(jobs > 0, "verilatorJobs must be positive")
+    Seq(s"-XX:ActiveProcessorCount=$jobs")
+  } else Seq.empty
+}
+// Command-line make variables supplied through MAKEFLAGS override the generated
+// classes.mk, including designs too small to trigger Verilator's split heuristic.
+Test / envVars ++= {
+  if (sys.props.get("simulator").contains("verilator"))
+    Map("MAKEFLAGS" -> (sys.env.getOrElse("MAKEFLAGS", "") + " VM_PARALLEL_BUILDS=1").trim)
+  else Map.empty[String, String]
+}
 Test / javaOptions ++= Seq(
   "-Xmx4G"
 ) ++ Seq(
@@ -11,6 +28,7 @@ Test / javaOptions ++= Seq(
   sys.props.get("parallelism").map(v => s"-Dparallelism=$v"),
   sys.props.get("simulator").map(v => s"-Dsimulator=$v"),
   sys.props.get("verilatorJobs").map(v => s"-DverilatorJobs=$v"),
+  sys.props.get("verilatorOutputSplit").map(v => s"-DverilatorOutputSplit=$v"),
   sys.props.get("referenceSource").map(v => s"-DreferenceSource=$v"),
   sys.props.get("nn2hl.legacyReferences").map(v => s"-Dnn2hl.legacyReferences=$v"),
   sys.props.get("nn2hl.referencePython").map(v => s"-Dnn2hl.referencePython=$v"),

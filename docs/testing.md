@@ -180,20 +180,51 @@ and root test/verify/coverage recipes serialize under `make -j`. `PARALLELISM`
 selects hardware lanes, not host concurrency. Run independent sbt commands one
 at a time in a checkout; this is not an interprocess test lock.
 
-[SimulationBackend](../src/test/scala/testutil/SimulationBackend.scala) retains
-two Verilator 5.044/ChiselTest 0.6.2 compatibility measures:
+[SimulationBackend](../src/test/scala/testutil/SimulationBackend.scala) uses
+Verilator 5.044's ordinary C++ output splitting with ChiselTest 0.6.2:
 
-- Aggregate C++ output (`--output-split* 0`) avoids GCC's forced-header/PCH build
-  conflict. Larger translation units may cost compiler time/memory.
+- `VERILATOR_OUTPUT_SPLIT=5000` (`-DverilatorOutputSplit=5000` with direct sbt)
+  sets both `--output-split` and `--output-split-cfuncs`. This statement/operation
+  threshold is not a byte limit. Zero retains Verilator's existing source/function
+  boundaries. Tracing is unchanged; Verilator defaults its trace-function split
+  threshold to the source threshold unless a suite explicitly sets it.
+- Forked Verilator tests receive `VM_PARALLEL_BUILDS=1` through `MAKEFLAGS`, so
+  generated C++ files compile independently even below the splitting threshold.
+  `__ALL.a` remains the ordinary object archive; `__ALL.cpp` is no longer compiled.
+- `VERILATOR_JOBS=1` (`-DverilatorJobs=1`) bounds native compilation. ChiselTest
+  hardcodes `make -j Runtime.availableProcessors`; [build.sbt](../build.sbt) sets
+  `-XX:ActiveProcessorCount` on the forked Verilator test JVM to supply this count.
+  This also limits the JVM's perceived CPUs; it leaves Treadle's JVM unchanged.
+  Verilator's `--build-jobs` alone would not affect ChiselTest's separate make call.
 - `--threads 1` plus the test-only C++ context header sets `threads(1)` before
   model construction, preventing unused host-sized context pools accumulating
-  across simulations. Native compile-job limits remain separate.
+  across simulations. Simulation threads, compiler jobs and hardware lanes are
+  separate controls.
 
-These settings do not alter RTL or assertions. `testutil.SimulationBackendSpec`
-checks effective generated-build behavior and native context count;
-`testutil.TensorTransferSpec` checks bounded progress. Retain them until an
-updated simulator pairing is validated. Historical resource measurements are
-in [the Scala investigation](archive/scala-test-investigation.md).
+The default favors lower peak memory. To trade memory for faster compilation, use:
+
+```bash
+make test-model MODEL=simple_mnist PARALLELISM=1 VERILATOR_JOBS=2
+```
+
+These settings do not alter RTL or assertions. Separate compilation with the
+existing forced headers and generated PCH is verified on local Apple Clang;
+GitHub Actions configures Verilator with Clang and the same pinned version.
+The former aggregate workaround addressed GCC's forced-header/PCH conflict;
+GCC is not validated by the Clang checks. `testutil.SimulationBackendSpec` checks
+native execution, separate objects, absence of aggregate source, compiler-job
+count and native context count. `testutil.TensorTransferSpec` checks bounded
+progress. Historical resource measurements are in
+[the Scala investigation](archive/scala-test-investigation.md).
+
+The current model tests do not request ChiselTest's opt-in simulation cache.
+ChiselTest deletes the native object directory before Verilation, so repeated
+test invocations rebuild native code. A no-op make in an existing directory is
+not equivalent to a repeated model test. Compare fresh object directories with
+the same compiler-cache policy; do not compare cached objects against clean
+builds. The [simple MNIST compilation measurements](verilator-compilation.md)
+record the time/memory tradeoff behind these defaults. They establish behavior
+for this saved P=1 model, not performance or memory limits for larger models.
 
 ## Broader checks and command side effects
 
