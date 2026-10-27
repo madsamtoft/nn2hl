@@ -33,8 +33,8 @@ def check_reports(directory, expected, model_nodes=None):
         raise RuntimeError(f"Selected suites did not all run: expected={sorted(expected)}, actual={sorted(found)}")
     if model_nodes is not None and found["generator.ModelReferenceTest"] != model_nodes:
         raise RuntimeError("Node suite did not verify every expanded model node")
-    if model_nodes is not None and found["top.ModelTopTest"] != 2:
-        raise RuntimeError("Complete-model suite must run both ordinary reference and protocol stress tests")
+    if model_nodes is not None and found["top.ModelTopTest"] != 1:
+        raise RuntimeError("Complete-model suite must run the reference and inference-cycle test")
     print(f"Verified {len(found)} suites and {sum(found.values())} tests: {found}", flush=True)
     return found
 

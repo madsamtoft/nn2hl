@@ -2,7 +2,7 @@ package generator
 
 import chisel3._
 import chisel3.util._
-import config.{NumericalPrecision, Verification}
+import config.{NumericalPrecision, Profiling}
 import control._
 import interfaces._
 import memory._
@@ -49,7 +49,7 @@ class BankedExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: 
   io.laneInput := VecInit(Seq.fill(parallelism)(false.B))
   io.laneOutput := VecInit(Seq.fill(parallelism)(false.B))
   io.laneBusy := VecInit(Seq.fill(parallelism)(false.B))
-  val waitTraffic = if (Verification.enabled) Some(IO(Output(new LaneWaitTraffic(parallelism)))) else None
+  val waitTraffic = if (Profiling.enabled) Some(IO(Output(new LaneWaitTraffic(parallelism)))) else None
   waitTraffic.foreach(t => t := 0.U.asTypeOf(t))
   for (l <- executionLanes until parallelism) dispatcher.io.operands(l).ready := false.B
 
@@ -63,7 +63,7 @@ class BankedExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: 
       parallelism, model.parameter(n.weight.name).values, model.parameter(n.bias.name).values)))
     case _ => None
   }
-  val parameterTraffic = if (Verification.enabled) Some(IO(Output(new ConvParameterTraffic(parallelism)))) else None
+  val parameterTraffic = if (Profiling.enabled) Some(IO(Output(new ConvParameterTraffic(parallelism)))) else None
   parameterTraffic.foreach { t =>
     t := 0.U.asTypeOf(t)
     convDelivery.foreach(d => t := d.traffic.get)

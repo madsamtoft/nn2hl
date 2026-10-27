@@ -3,7 +3,7 @@ package model
 import chisel3._
 import chisel3.stage.ChiselStage
 import chiseltest._
-import config.{NumericalPrecision, Verification}
+import config.{NumericalPrecision, Profiling, Verification}
 import control.StorageLayout
 import generator._
 import interfaces._
@@ -21,7 +21,9 @@ class LinearMetricsHarness(model: QuantizedModel, p: Int) extends Module {
     io <> executor.io
     metrics := 0.U.asTypeOf(metrics)
   } else {
-    val executor = Module(new BankedModelExecutor(model, p, NumericalPrecision.fromSystemProperties))
+    val executor = Module(Profiling.withEnabled(true) {
+      new BankedModelExecutor(model, p, NumericalPrecision.fromSystemProperties)
+    })
     io <> executor.io
     metrics := executor.metrics.get
   }

@@ -79,9 +79,6 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
         dut.io.out.ready.poke(false.B)
         dut.clock.step()
 
-        var totalExecutionCycles = BigInt(0)
-        var totalTransactionCycles = 0L
-
         for (((input, expected), index) <- vectors.zipWithIndex) {
           val clue = s"model=$modelName P=$parallelism vector=$index"
 
@@ -95,13 +92,10 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
           val executionCycles = dut.inferenceCycles.bits.peek().litValue
           val transactionCycles = inputCycles + outputCycles + (if (index == 0) 1L else 0L)
 
-          totalExecutionCycles += executionCycles
-          totalTransactionCycles += transactionCycles
-
           info(s"Vector $index: execution=$executionCycles cycles, " + s"transaction=$transactionCycles cycles")
         }
 
-        info(s"Model=$modelName P=$parallelism vectors=${vectors.size} " + s"total_execution=$totalExecutionCycles " + s"total_transaction=$totalTransactionCycles")
+        info(s"Model=$modelName P=$parallelism verified_vectors=${vectors.size}")
       }
   }
 }

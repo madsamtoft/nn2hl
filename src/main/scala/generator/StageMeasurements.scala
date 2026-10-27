@@ -2,13 +2,13 @@ package generator
 
 import chisel3._
 import chisel3.util._
-import config.Verification
+import config.Profiling
 import interfaces.ExecutionStatus
 
-/** Simulation diagnostics only; no counters or ports in production hardware. */
+/** Opt-in simulation diagnostics; absent even from verified designs by default. */
 object StageMeasurements {
   def delivery(status: ExecutionStatus, p: Int, logicalReads: UInt, padding: UInt,
-               activationWait: UInt, resultWait: UInt): Unit = if (Verification.enabled) {
+               activationWait: UInt, resultWait: UInt): Unit = if (Profiling.enabled) {
     val active = RegInit(false.B)
     val events = Seq(logicalReads, padding, activationWait, resultWait)
     val totals = RegInit(VecInit(Seq.fill(events.size)(0.U(64.W))))
@@ -19,7 +19,7 @@ object StageMeasurements {
       printf(p"DELIVERY-MEASURE P=${p.U} stage=${status.stage} enabled=${totals(0) + events(0)} padding=${totals(1) + events(1)} activation_lane_waits=${totals(2) + events(2)} result_lane_waits=${totals(3) + events(3)}\n")
     }
   }
-  def parameters(status: ExecutionStatus, p: Int, traffic: ConvParameterTraffic): Unit = if (Verification.enabled) {
+  def parameters(status: ExecutionStatus, p: Int, traffic: ConvParameterTraffic): Unit = if (Profiling.enabled) {
     val active = RegInit(false.B)
     val events = Seq(traffic.weights, traffic.biases, traffic.broadcasts, traffic.waits)
     val totals = RegInit(VecInit(Seq.fill(events.size)(0.U(64.W))))
@@ -34,7 +34,7 @@ object StageMeasurements {
     }
   }
   def report(status: ExecutionStatus, p: Int, inputs: Seq[Bool], outputs: Seq[Bool],
-             reads: UInt, readStall: Bool, writeStall: Bool, conflict: Bool): Unit = if (Verification.enabled) {
+             reads: UInt, readStall: Bool, writeStall: Bool, conflict: Bool): Unit = if (Profiling.enabled) {
     val cycles = RegInit(0.U(64.W))
     val active = RegInit(false.B)
     val physical = RegInit(0.U(64.W))

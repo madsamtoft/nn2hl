@@ -2,7 +2,7 @@ package memory
 
 import chisel3._
 import chisel3.util._
-import config.Verification
+import config.{Profiling, Verification}
 import interfaces.StreamChecks
 
 /** Shared ping-pong fabric for P>1 execution; P=1 retains MemoryHandler.
@@ -27,7 +27,7 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
       memory
     }
   }
-  val traffic = if (Verification.enabled) Some(IO(Output(new Bundle {
+  val traffic = if (Profiling.enabled) Some(IO(Output(new Bundle {
     val reads = UInt(log2Ceil(parallelism + 1).W)
     val writes = UInt(log2Ceil(parallelism + 1).W)
   }))) else None

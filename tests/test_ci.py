@@ -33,7 +33,7 @@ class CiTest(unittest.TestCase):
                     reports = Path('target/test-reports')
                     reports.mkdir()
                     for suite in suites:
-                        count = 2 if suite == 'top.ModelTopTest' else 1
+                        count = 1
                         cases = f'<testcase name="P={parallelism}"/>' * count
                         (reports / f'TEST-{suite}.xml').write_text(
                             f'<testsuite name="{suite}" tests="{count}">{cases}</testsuite>')
@@ -47,18 +47,21 @@ class CiTest(unittest.TestCase):
                 report = Path(f'build/ci-results/model-ci_chain_int8-integer-p{parallelism}/reports/TEST-top.ModelTopTest.xml')
                 self.assertIn(f'P={parallelism}', report.read_text())
 
-    def test_model_reports_reject_missing_protocol_stress(self):
+    def test_model_reports_require_the_reference_and_cycle_test(self):
         suites = ['generator.ModelReferenceTest', 'top.ModelTopTest']
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
             reports = Path(tmp)
             for suite in suites:
                 (reports / f'TEST-{suite}.xml').write_text(
                     f'<testsuite name="{suite}" tests="1"><testcase/></testsuite>')
-            with self.assertRaisesRegex(RuntimeError, 'both ordinary reference and protocol stress'):
-                check_reports(reports, suites, model_nodes=1)
+            self.assertEqual(check_reports(reports, suites, model_nodes=1)['top.ModelTopTest'], 1)
             (reports / 'TEST-top.ModelTopTest.xml').write_text(
                 '<testsuite name="top.ModelTopTest" tests="2"><testcase/><testcase/></testsuite>')
-            self.assertEqual(check_reports(reports, suites, model_nodes=1)['top.ModelTopTest'], 2)
+            with self.assertRaisesRegex(RuntimeError, 'reference and inference-cycle test'):
+                check_reports(reports, suites, model_nodes=1)
+            (reports / 'TEST-top.ModelTopTest.xml').unlink()
+            with self.assertRaisesRegex(RuntimeError, 'did not all run'):
+                check_reports(reports, suites, model_nodes=1)
 
     def test_triggers_and_all_required_stages(self):
         workflow = yaml.load(Path('.github/workflows/tests.yml').read_text(), Loader=yaml.BaseLoader)

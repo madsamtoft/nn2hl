@@ -43,13 +43,15 @@ suites, then model/node comparisons at P=1/2/4 on identical saved vectors.
 [Architecture](architecture.md) distinguishes higher-P simulation/structure from
 physical support. BlackBox-dependent tests need Verilator.
 
-`ModelTopTest` checks exact outputs, lengths, masks/last and idle state. At
-P=1/2/4 it additionally runs deterministic bubbles/backpressure/repeated-inference
-and reset-cancellation schedules against the same data. Loading/draining are
-bounded and report progress. Stress clocks are excluded from ordinary cycle
-records. Use `-- -z reference` after the suite name for the ordinary case only,
-or `-- -z deterministic` for stress; [historical coverage](archive/functional-robustness.md)
-records schedules and their original artifacts.
+`ModelTopTest` validates strict reference provenance, tensor lengths, exact
+outputs and masks/last. It reports model/P/vector count and each vector's hardware
+execution and total transaction cycles. Loading/draining are bounded; detailed
+port state is evaluated only on failure. The initial setup clock is included in
+the first transaction, while `inferenceCycles` freezes at execution completion
+before output drain. Counter reset/restart and output-stall semantics are covered
+by `top.InferenceCyclesSpec`; lane stalls and cancellation by the focused banked
+execution suites. [Historical coverage](archive/functional-robustness.md) records
+the earlier complete-model stress schedules and their original artifacts.
 
 ## References and software oracles
 
@@ -174,6 +176,22 @@ Treadle. Pass `-Dsimulator=verilator` explicitly when required. `build.sbt` forw
 model/count/P/source/precision/verification properties into forked JVMs.
 `test-model`, `test-nodes` and `test-operators` enable `nn2hl.verify`; it adds
 verification logic without selecting tests or generating expectations.
+
+Detailed internal profiling is independent and disabled by default. Explicitly
+set `-Dnn2hl.profile=true` in sbt to elaborate stage/lane/parameter/delivery
+counters, telemetry ports and printfs, including stage configuration messages:
+
+```bash
+sbt -Dsimulator=verilator -Dmodel=simple_mnist_int8 -Dtests=1 -Dparallelism=4 -Dnn2hl.verify=true -Dnn2hl.profile=true "testOnly top.ModelTopTest"
+```
+
+Both test and production run JVMs receive this property. Keep it fixed for the
+whole elaboration; diagnostic test harnesses can scope it with
+`config.Profiling.withEnabled(true)`. With profiling disabled, those counters,
+adders and printfs are absent before FIRRTL optimization, even with verification
+assertions enabled. The `ModelTop.inferenceCycles` counter is always retained.
+Strict preflight success is quiet; failures retain the validation report, and
+legacy compatibility still prints its missing-guarantee warning.
 
 [Test / parallelExecution](../build.sbt) is false, tests fork with a 4 GiB heap,
 and root test/verify/coverage recipes serialize under `make -j`. `PARALLELISM`
