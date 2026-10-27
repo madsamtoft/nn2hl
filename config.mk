@@ -37,10 +37,11 @@ endif
 TEST_VECTORS ?= 1
 REFERENCE_SOURCE ?= integer
 REFERENCE_SEED ?=
-ALLOW_LEGACY_REFERENCES ?= false
-PARALLELISM  ?= 1
-VERIFY       ?= false
-SIMULATOR    ?= verilator
+LEGACY_REFERENCES ?= false
+PARALLELISM    ?= 1
+VERIFY         ?= false
+SIMULATOR      ?= verilator
+VERILATOR_JOBS ?= 2
 
 # ============================================================================
 # Directories
@@ -60,14 +61,13 @@ VERIFICATION_DIR := verification/vectors
 # ============================================================================
 
 SBT = sbt \
-	-J-Xms256m \
-	-J-Xmx1G \
 	-Dmodel=$(QUANT_MODEL) \
 	-Dtests=$(TEST_VECTORS) \
 	-Dparallelism=$(PARALLELISM) \
 	-Dsimulator=$(SIMULATOR) \
+	-DverilatorJobs=$(VERILATOR_JOBS) \
 	-DreferenceSource=$(REFERENCE_SOURCE) \
-	-Dnn2hl.allowLegacyReferences=$(ALLOW_LEGACY_REFERENCES) \
+	-Dnn2hl.legacyReferences=$(LEGACY_REFERENCES) \
 	-DrequantizeFractionalBits=$(REQUANTIZE_FRACTIONAL_BITS) \
 	-DsoftmaxFractionalBits=$(SOFTMAX_FRACTIONAL_BITS) \
 	-Dnn2hl.verify=$(VERIFY)

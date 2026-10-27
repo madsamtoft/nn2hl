@@ -29,6 +29,22 @@ foreach bad {{FLOW} {FLOW PROJECT=nn} {=value} {FLOW=one FLOW=two} {FLOW project
 }
 cfg::parse FLOW project
 if {[cfg::get CORE_XDC ""] ne ""} { error {Absent CORE_XDC is not optional} }
+cfg::parse THREADS=6 SYNTH_THREADS=1 IMPL_THREADS=4
+if {[cfg::threads] != 6 || [cfg::threads SYNTH_THREADS] != 1 || [cfg::threads IMPL_THREADS] != 4} {
+    error {Per-stage thread limits changed}
+}
+cfg::parse THREADS=2
+if {[cfg::threads SYNTH_THREADS] != 2 || [cfg::threads IMPL_THREADS] != 2} {
+    error {Stage limits must fall back to THREADS}
+}
+foreach key {THREADS SYNTH_THREADS IMPL_THREADS} {
+    foreach bad {0 -1 9 1.5 auto {}} {
+        set settings [list THREADS=6]
+        if {$key eq "THREADS"} { set settings {} }
+        cfg::parse {*}$settings $key=$bad
+        if {![catch {cfg::threads $key}]} { error "Accepted $key=$bad" }
+    }
+}
 '''
         with tempfile.TemporaryDirectory() as temp:
             harness = Path(temp) / 'arguments.tcl'
@@ -58,9 +74,10 @@ class ProjectIdentityTest(unittest.TestCase):
         self.init.write_text('01\n')
         (self.rtl / 'ShengtengMiniTop.sv').write_text('module ShengtengMiniTop; M #(.INIT_FILE("generated/parameters/partition.hex")) m(); endmodule')
         (self.rtl / 'clock-output-hz.txt').write_text('100000000\n')
+        (self.rtl / 'input-config.json').write_text(json.dumps({'mode': 'quantized'}))
         data = dict(identity.model_identity('fixture_int8'), model='fixture_int8', parallelism=4,
                     top='ShengtengMiniTop', profile='shengteng_mini', clock_input_mhz=50, clock_output_mhz=100,
-                    primitive='PLL', baud=115200, precision=fixture.precision, rtl_sha256=identity.rtl_hashes(self.rtl))
+                    primitive='PLL', baud=115200, input_configuration={'mode': 'quantized'}, precision=fixture.precision, rtl_sha256=identity.rtl_hashes(self.rtl))
         (self.rtl / 'identity.json').write_text(json.dumps(data))
         self.settings = dict(BUILD_ROOT='vivado/build/fixture_int8/p4', BUILD_DIR='vivado/build/fixture_int8/p4/board',
             MODEL='fixture_int8', PARALLELISM='4', TOP='ShengtengMiniTop', PROFILE='shengteng_mini',
@@ -111,7 +128,7 @@ class ProjectIdentityTest(unittest.TestCase):
                 self.inputs()
             self.assertTrue(str(error.exception))
             path.write_bytes(data)
-        for settings in ({'MODEL': 'other_int8'}, {'PARALLELISM': '2'}, {'TOP': 'FPGATop'}, {'BAUD': '57600'}):
+        for settings in ({'MODEL': 'other_int8'}, {'PARALLELISM': '2'}, {'TOP': 'FPGATop'}, {'BAUD': '57600'}, {'INPUT_MODE': 'raw-uint8'}):
             with self.subTest(settings=settings), self.assertRaises((ValueError, FileNotFoundError)):
                 self.inputs(**settings)
 
@@ -155,6 +172,28 @@ class ProjectIdentityTest(unittest.TestCase):
                 identity.receipt_hashes(board, check=True)
             path.write_bytes(original)
 
+    def test_program_receipt_binds_selected_input_mode_and_rtl_identity(self):
+        board = Path('build/program-receipt'); board.mkdir(parents=True)
+        receipt = board / 'build-receipt.txt'
+        receipt.write_text('model=fixture_int8\nbitstream_file=selected.bit\nrtl_identity_sha256=' +
+                           identity.sha256(self.rtl / 'identity.json') + '\n')
+        for name in ('selected.bit', 'post_synth.dcp', 'post_route.dcp'):
+            (board / name).write_bytes(b'accepted output')
+        identity.receipt_hashes(board)
+        command = [sys.executable, '-B', '-m', 'scripts.fpga_identity', '--receipt', str(board),
+                   '--verify-receipt', '--model', 'fixture_int8', '--rtl-dir', str(self.rtl)]
+        env = os.environ | {'PYTHONPATH': str(ROOT)}
+        result = subprocess.run(command, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotEqual(subprocess.run(command + ['--input-mode', 'raw-uint8'],
+                                          env=env, capture_output=True).returncode, 0)
+        config = self.rtl / 'input-config.json'
+        original = config.read_text(); config.write_text('{"mode":"raw-uint8"}')
+        self.assertNotEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
+        config.write_text(original)
+        receipt.write_text(receipt.read_text().replace(identity.sha256(self.rtl / 'identity.json'), '0' * 64))
+        self.assertNotEqual(subprocess.run(command, env=env, capture_output=True).returncode, 0)
+
     def test_rtl_reuse_detects_source_parameter_and_clock_changes(self):
         source = Path('src/main/example.scala')
         source.parent.mkdir(parents=True)
@@ -170,7 +209,7 @@ class ProjectIdentityTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(subprocess.run(command + ['--check'], env=env, capture_output=True).returncode, 0)
 
-        for path in (source, self.init, self.fixture.weight, self.rtl / 'clock-output-hz.txt'):
+        for path in (source, self.init, self.fixture.weight, self.rtl / 'clock-output-hz.txt', self.rtl / 'input-config.json'):
             original = path.read_bytes()
             path.write_bytes(original + b'changed')
             with self.subTest(path=path):
@@ -181,7 +220,8 @@ class ProjectIdentityTest(unittest.TestCase):
     def test_constraints_are_registered_as_late_unmanaged_tcl_not_restricted_xdc(self):
         Path('generated/parameters/unrelated.hex').write_text('ff\n')
         self.inputs(MODE='default', PROJECT='nn_fixture_int8', PART='xc7a200tfbv484-2',
-                    CLOCKING='0', PHYS_OPT='1', CLOCK_PORT='FPGA_CLK', THREADS='6')
+                    CLOCKING='0', PHYS_OPT='1', CLOCK_PORT='FPGA_CLK', THREADS='6',
+                    SYNTH_THREADS='1', IMPL_THREADS='4')
         script = self.root / 'create.tcl'
         script.write_text(r'''
 source [lindex $argv 0]
@@ -216,13 +256,14 @@ if {[catch {caller::load [file join [cfg::require BUILD_DIR] async-constraints.t
 }
 if {[namespace exists ::caller::build] || [namespace exists ::caller::cfg]} { error {Nested helper namespace created} }
 if {[llength [info commands ::build::verify_identity]] != 1} { error {Global build helper missing} }
-proc set_param {args} {}
+proc set_param {args} { puts "PARAM $args" }
 set work [file join [cfg::require BUILD_DIR] synthesis-work]
 file mkdir $work
 cd $work
 if {[catch {::run_hook::synth_pre} message]} { puts stderr $message; exit 1 }
 if {![file isfile [file join $work generated parameters partition.hex]]} { error {Referenced parameter not copied} }
 if {[file exists [file join $work generated parameters unrelated.hex]]} { error {Stale parameter copied} }
+::run_hook::impl_pre
 ''')
         result = subprocess.run(['tclsh', str(script), str(ROOT / 'vivado/scripts/common.tcl'),
             str(ROOT / 'vivado/scripts/clock_ip.tcl'), str(ROOT / 'vivado/scripts/project.tcl'), str(self.dest)],
@@ -235,6 +276,10 @@ if {[file exists [file join $work generated parameters unrelated.hex]]} { error 
         self.assertIn(f'PROCESSING_ORDER LATE {loader}', result.stdout)
         self.assertIn(f'REGISTER -fileset constrs_1 -norecurse {loader}', result.stdout)
         self.assertIn('run_hook::constraints', loader.read_text())
+        self.assertIn('PARAM general.maxThreads 1', result.stdout)
+        self.assertIn('PARAM general.maxThreads 4', result.stdout)
+        self.assertIn(f'STEPS.INIT_DESIGN.TCL.PRE {self.dest.parent.resolve() / "hooks/impl-pre.tcl"} impl_1',
+                      result.stdout)
 
 class ProjectOpenTest(unittest.TestCase):
     def test_actual_open_project_is_required_and_project_identity_is_checked(self):

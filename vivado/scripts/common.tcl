@@ -45,6 +45,14 @@ proc cfg::bool {name {default 0}} {
     return [expr {$value ? 1 : 0}]
 }
 
+proc cfg::threads {{name THREADS}} {
+    set threads [cfg::get $name [cfg::require THREADS]]
+    if {![string is integer -strict $threads] || $threads < 1 || $threads > 8} {
+        error "$name must be an integer from 1 to 8, got '$threads'"
+    }
+    return $threads
+}
+
 proc cfg::paths {} {
     variable values
     foreach key {BUILD_ROOT BUILD_DIR RTL_DIR PARAMETER_DIR WRAPPER_DIR XDC_DIR ASYNC_IO_TCL CORE_XDC} {

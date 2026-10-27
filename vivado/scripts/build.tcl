@@ -48,9 +48,7 @@ proc build::report {stage} {
 }
 
 proc build::launch {run {step ""}} {
-    set threads [cfg::require THREADS]
-    if {![string is integer -strict $threads] || $threads < 1} { error "THREADS must be a positive integer" }
-    set_param general.maxThreads $threads
+    set_param general.maxThreads [cfg::threads]
     set object [get_runs $run]
     if {[get_property NEEDS_REFRESH $object]} { reset_run $run }
     set status [get_property STATUS $object]
@@ -97,8 +95,15 @@ proc build::run {} {
     if {[cfg::require MODE] ne "default"} { error "A board bitstream requires MODE=default" }
     set build_dir [file normalize [cfg::require BUILD_DIR]]
     set bitstream [file join $build_dir "[cfg::require PROJECT].bit"]
+    build::launch synth_1
+    # Keep the supervisor free of netlist/timing/report allocations while the
+    # implementation worker runs. close_design need not return that heap to the
+    # OS. Implementation reads the project's synthesis DCP, not post_synth.dcp.
+    set code [catch {build::launch impl_1 write_bitstream} message options]
+    # Also export synthesis diagnostics when implementation fails. This reuses
+    # synth_1; it does not synthesize again or alter implementation inputs.
     build::synthesize
-    build::launch impl_1 write_bitstream
+    if {$code} { return -options $options $message }
     open_run impl_1
     build::verify_identity
     clock_ip::verify

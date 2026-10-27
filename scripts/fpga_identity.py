@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 
 from verification.reference.provenance import read_json, sha256
+from scripts.input_quantization import input_configuration
 
 
 def model_identity(model, artifacts=Path('artifacts')):
@@ -69,9 +70,13 @@ def project_inputs(destination, settings):
                     baud=int(settings['BAUD']), precision={
                         'requantize_fractional_bits': int(settings['REQUANTIZE']),
                         'softmax_fractional_bits': int(settings['SOFTMAX'])}, rtl_sha256=rtl_hashes(rtl))
+    expected['input_configuration'] = input_configuration(model, settings.get('INPUT_MODE', 'quantized'),
+                                                         settings.get('INPUT_CONTRACT') or None)
+    if read_json(rtl / 'input-config.json') != expected['input_configuration']:
+        raise ValueError('Emitted input configuration differs from selected preprocessing')
     if identity != expected or settings['TOP'] + '.sv' not in expected['rtl_sha256']:
         raise ValueError(f'RTL identity differs from selected model/configuration: {rtl / "identity.json"}')
-    paths = {rtl / 'identity.json', rtl / 'clock-output-hz.txt', Path('artifacts') / model / 'model.json'}
+    paths = {rtl / 'input-config.json', rtl / 'identity.json', rtl / 'clock-output-hz.txt', Path('artifacts') / model / 'model.json'}
     paths.update(Path('artifacts') / model / p for p in expected['parameter_sha256'])
     active_sources = set(active_rtl_files(rtl))
     for directory, suffixes in ((rtl, {'.v', '.sv', '.vhd', '.vhdl', '.vh', '.svh'}),
@@ -141,6 +146,8 @@ def main():
     parser.add_argument('--baud', type=int)
     parser.add_argument('--requantize', type=int)
     parser.add_argument('--softmax', type=int)
+    parser.add_argument('--input-mode', default='quantized')
+    parser.add_argument('--input-contract')
     parser.add_argument('--check', action='store_true')
     parser.add_argument('--project-inputs', type=Path)
     parser.add_argument('--settings', nargs='*')
@@ -148,8 +155,18 @@ def main():
     parser.add_argument('--verify-receipt', action='store_true')
     args = parser.parse_args()
     if args.receipt:
-        receipt_hashes(args.receipt, args.verify_receipt,
-                       dict(value.split('=', 1) for value in (args.settings or [])))
+        expected = dict(value.split('=', 1) for value in (args.settings or []))
+        if args.rtl_dir:
+            if not args.model:
+                parser.error('Receipt input validation requires --model with --rtl-dir')
+            identity = read_json(args.rtl_dir / 'identity.json')
+            config = input_configuration(args.model, args.input_mode, args.input_contract)
+            if (identity.get('input_configuration') != config or
+                    read_json(args.rtl_dir / 'input-config.json') != config or
+                    any(identity.get(key) != value for key, value in model_identity(args.model).items())):
+                raise ValueError('Programming identity differs from selected model/input configuration')
+            expected['RTL_IDENTITY_SHA256'] = sha256(args.rtl_dir / 'identity.json')
+        receipt_hashes(args.receipt, args.verify_receipt, expected)
         return
     if args.project_inputs:
         project_inputs(args.project_inputs, dict(value.split('=', 1) for value in args.settings))
@@ -162,6 +179,9 @@ def main():
                     precision={'requantize_fractional_bits': args.requantize,
                                'softmax_fractional_bits': args.softmax},
                     rtl_sha256=rtl_hashes(args.rtl_dir))
+    identity['input_configuration'] = input_configuration(args.model, args.input_mode, args.input_contract)
+    if read_json(args.rtl_dir / 'input-config.json') != identity['input_configuration']:
+        raise ValueError('Emitted input configuration differs from selected preprocessing')
     if 'ShengtengMiniTop.sv' not in identity['rtl_sha256']:
         raise ValueError('Missing Mini RTL')
     stamp = args.rtl_dir / 'elaboration.json'

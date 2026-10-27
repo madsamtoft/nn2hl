@@ -1,4 +1,6 @@
 import importlib.util
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -133,10 +135,123 @@ class TransactionTest(unittest.TestCase):
         self.assertEqual(uart.written, b"")
 
     def test_fragmented_fast_genuine_response_survives_final_flush(self):
-        uart = FakeSerial(self.data, response=b"\x80\xff", fragments=True)
+        uart = FakeSerial(self.data, response=b"\x80\xff" + bytes.fromhex("10 32 54 76 98 ba dc fe"), fragments=True)
         trace = host.TransactionTrace()
-        self.assertEqual(self.run_transaction(uart, trace), b"\x80\xff")
+        self.assertEqual(self.run_transaction(uart, trace), (b"\x80\xff", 0xfedcba9876543210))
+        self.assertEqual({e["phase"] for e in trace.events if e["event"] == "rx"},
+                         {"model_output", "cycle_count"})
         self.assertEqual(trace.early, b"")
+
+    def test_raw_and_quantized_files_transmit_exact_bytes_with_unchanged_cycle_protocol(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for mode, name in (('raw-uint8', '5.raw-u8.bin'), ('quantized', '5.quantized-i8.bin')):
+                path = Path(directory) / name
+                path.write_bytes(bytes(range(256)))
+                data = host.load_input(path, 'binary', mode)
+                uart = FakeSerial(data, response=b'\x80\xff' + (1234567890123).to_bytes(8, 'little'), fragments=True)
+                trace = host.TransactionTrace()
+                with patch.object(host.time, 'monotonic', side_effect=lambda: uart.now):
+                    response = host.transact(uart, data, 2, 1, .03, trace, input_elements=256)
+                self.assertEqual(bytes(uart.written), data)
+                self.assertEqual(response.output, b'\x80\xff')
+                self.assertEqual(response.cycles, 1234567890123)
+                self.assertEqual(len(trace.rx), 10)
+
+    def test_missing_or_truncated_metadata_fails_and_preserves_tensor_and_timer_bytes(self):
+        for length in range(8):
+            with self.subTest(length=length):
+                metadata = bytes(range(length))
+                uart = FakeSerial(self.data, response=b"\x80\xff" + metadata, fragments=True)
+                trace = host.TransactionTrace()
+                with self.assertRaisesRegex(TimeoutError, f"{length}/8 cycle-count bytes"):
+                    self.run_transaction(uart, trace)
+                self.assertEqual(trace.rx, b"\x80\xff" + metadata)
+                self.assertFalse(any(e["event"] == "response_complete" for e in trace.events))
+
+    def test_unsigned_metadata_extremes_and_consecutive_transactions(self):
+        uart = FakeSerial(self.data)
+        for cycles in (0, 1 << 63, (1 << 64) - 1):
+            uart.written.clear()
+            uart.response = b"\x80\xff" + cycles.to_bytes(8, "little")
+            result = self.run_transaction(uart, host.TransactionTrace())
+            self.assertEqual(result.output, b"\x80\xff")
+            self.assertEqual(result.cycles, cycles)
+
+    def test_model_metadata_keeps_tensor_size_independent_of_cycle_field(self):
+        for elements in (1, 10, 784):
+            with self.subTest(elements=elements), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "model.json"
+                path.write_text(json.dumps({"inputs": [{"shape": [1, 8]}], "outputs": [{"shape": [1, elements]}]}))
+                inputs, outputs = host.load_tensor_sizes(path)
+                self.assertEqual((inputs, outputs), (8, elements))
+                tensor = bytes(i % 256 for i in range(elements))
+                uart = FakeSerial(self.data, response=tensor + (42).to_bytes(8, "little"))
+                trace = host.TransactionTrace()
+                with patch.object(host.time, "monotonic", side_effect=lambda: uart.now):
+                    response = host.transact(uart, self.data, outputs, 1, .03, trace, input_elements=inputs)
+                self.assertEqual(response, (tensor, 42))
+                self.assertEqual(sum(e["count"] for e in trace.events
+                                     if e["event"] == "rx" and e["phase"] == "model_output"), elements)
+
+    def test_complete_response_preserves_and_labels_unexpected_extra_bytes(self):
+        uart = FakeSerial(self.data, response=b"\x80\xff" + (173891).to_bytes(8, "little") + b"extra")
+        trace = host.TransactionTrace()
+        with self.assertRaisesRegex(host.ProtocolError, "5 trailing bytes beyond the 10-byte response"):
+            self.run_transaction(uart, trace)
+        extra = b"".join(bytes.fromhex(e["hex"]) for e in trace.events
+                         if e["event"] == "rx" and e["phase"] == "after_response")
+        self.assertEqual(extra, b"extra")
+
+    def test_metadata_shares_the_tensor_response_deadline(self):
+        # Ten fragmented nonempty reads cannot each obtain a new deadline.
+        uart = FakeSerial(self.data, response=b"\x80\xff" + bytes(8), fragments=True)
+        with patch.object(host.time, "monotonic", side_effect=lambda: uart.now):
+            with self.assertRaisesRegex(TimeoutError, "cycle-count"):
+                host.transact(uart, self.data, 2, .06, .03, host.TransactionTrace())
+
+    def test_main_reports_cycles_separately_even_for_numerical_mismatch(self):
+        class Port(FakeSerial):
+            dtr = rts = True
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                pass
+
+            def get_settings(self):
+                return {}
+
+            def fileno(self):
+                raise OSError("Fake serial port")
+
+        for expected, status in (("80 ff", "match"), ("00 ff", "mismatch")):
+            with self.subTest(status=status), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "model.json").write_text(json.dumps({"inputs": [{"shape": [1, 8]}], "outputs": [{"shape": [1, 2]}]}))
+                (root / "input.hex").write_text(self.data.hex(" "))
+                (root / "expected.hex").write_text(expected)
+                command = ["fpga_uart.py", "--port", "fake", "--model", str(root / "model.json"),
+                           "--input", str(root / "input.hex"), "--expected", str(root / "expected.hex"),
+                           "--trace", str(root / "capture"), "--guard-seconds", ".03"]
+                uart = Port(self.data, response=b"\x80\xff" + (173891).to_bytes(8, "little"))
+                output = io.StringIO()
+                with patch.object(sys, "argv", command), patch.object(host.serial, "Serial", return_value=uart), \
+                        patch.object(host.time, "monotonic", side_effect=lambda: uart.now), contextlib.redirect_stdout(output):
+                    if status == "match":
+                        host.main()
+                    else:
+                        with self.assertRaises(SystemExit) as error:
+                            host.main()
+                        self.assertEqual(error.exception.code, 1)
+                self.assertIn("FPGA output (2 elements)", output.getvalue())
+                self.assertIn("int8: [-128, -1]", output.getvalue())
+                self.assertIn("FPGA execution:\n  cycles: 173891", output.getvalue())
+                if status == "mismatch":
+                    self.assertIn("[0] FPGA=-128, expected=0", output.getvalue())
+                summary = json.loads((root / "capture/summary.json").read_text())
+                self.assertEqual(summary["status"], status)
+                self.assertEqual(summary["actual_model_execution_cycles"], 173891)
 
     def test_stale_bytes_rejected_and_preserved_before_writes(self):
         uart = FakeSerial(self.data, stale=b"old")
@@ -147,7 +262,7 @@ class TransactionTest(unittest.TestCase):
         self.assertEqual(uart.written, b"")
 
     def test_trailing_echo_not_accepted_as_a_short_response(self):
-        uart = FakeSerial(self.data, response=self.data)
+        uart = FakeSerial(self.data, response=b"\x80\xff" + (7).to_bytes(8, "little") + self.data)
         with self.assertRaisesRegex(host.ProtocolError, "trailing"):
             self.run_transaction(uart, host.TransactionTrace())
 

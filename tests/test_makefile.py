@@ -163,6 +163,13 @@ class MakefileTest(unittest.TestCase):
             result = self.run_make('-n', 'compile-model', override)
             self.assertNotEqual(result.returncode, 0, override)
 
+    def test_raw_input_generation_selects_contract_and_identity(self):
+        result = self.run_make('-n', 'compile-model', 'MODEL=mnist',
+                               'FPGA_INPUT_MODE=raw-uint8', 'FPGA_INPUT_CONTRACT=mnist-totensor-f32-v1')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('raw-uint8 mnist-totensor-f32-v1', result.stdout)
+        self.assertIn('--input-mode raw-uint8 --input-contract mnist-totensor-f32-v1', result.stdout)
+
     def test_p8_elaboration_and_board_outputs_use_the_same_parallelism(self):
         result = self.run_make('-n', 'fpga-project', 'QUANT_MODEL=simple_mnist_int8',
                                'PARALLELISM=8', 'FPGA_RUNTIME=wsl')
@@ -326,6 +333,18 @@ raise SystemExit(7)
                 self.assertIn(expected, result.stdout)
                 self.assertIn('mnist_int8/p4/xc7a200tfbv484-2/ShengtengMiniTop/board/project/nn_mnist_int8.xpr', result.stdout)
                 self.assertNotIn('find ', result.stdout)
+
+    def test_vivado_stage_thread_limits_inherit_global_limit_and_allow_overrides(self):
+        shutil.copy2(ROOT / 'vivado/Makefile', self.directory / 'vivado/Makefile')
+        for settings, synth, impl in (((), '2', '2'),
+                                     (('FPGA_SYNTH_THREADS=1', 'FPGA_IMPL_THREADS=4'), '1', '4')):
+            with self.subTest(settings=settings):
+                result = self.run_make('-n', '-f', 'vivado/Makefile', 'build',
+                                       'FPGA_THREADS=2', *settings)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn('THREADS="2"', result.stdout)
+                self.assertIn(f'SYNTH_THREADS="{synth}"', result.stdout)
+                self.assertIn(f'IMPL_THREADS="{impl}"', result.stdout)
 
     def test_dependency_installation_is_explicit(self):
         result = self.run_make('ensure-dependencies')

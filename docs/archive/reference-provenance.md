@@ -61,7 +61,7 @@ foreign files, failed generation and nonpositive counts.
 All saved MNIST files were retained, including its seed-42, one-vector manifest.
 That historical manifest binds model/ONNX/parameters/precision but lacks vector
 hashes and explicit indices. It is therefore **not fully provenance-validated**.
-Each comparison explicitly enabled `nn2hl.allowLegacyReferences=true`; logs
+Each comparison explicitly enabled `nn2hl.legacyReferences=true`; logs
 identify `UNVERIFIED legacy compatibility` and the missing guarantees.
 All available identities and the complete canonical file layout still pass.
 

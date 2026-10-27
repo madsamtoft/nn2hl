@@ -49,7 +49,7 @@ The following checks passed:
   and `operators.ReLUTest`.
 - Both P=1 `top.ModelTopTest` cases, including saved-vector equality and stalls/
   reset cancellation. Existing references require the explicit
-  `-Dnn2hl.allowLegacyReferences=true` opt-in; their legacy provenance is labeled
+  `-Dnn2hl.legacyReferences=true` opt-in; their legacy provenance is labeled
   UNVERIFIED, and no references were regenerated.
 - New Make profile/frequency/local-override coverage and native-heartbeat
   isolation with the clocked profile selected. Tcl rejects stale 100 MHz UART

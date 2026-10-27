@@ -76,7 +76,8 @@ class TensorToBytes(parallelism: Int) extends Module {
   * ModelExecutor owns the full input and output tensors. The host sends one input
   * tensor and waits for the entire UART response before beginning another.
   */
-class TensorUartBridge(inputElements: Int, outputElements: Int, parallelism: Int, clockFrequencyHz: Int, baudRate: Int) extends Module {
+class TensorUartBridge(inputElements: Int, outputElements: Int, parallelism: Int, clockFrequencyHz: Int, baudRate: Int,
+                       inputTable: Option[Seq[Int]] = None) extends Module {
   require(inputElements > 0 && inputElements < Int.MaxValue)
   require(outputElements > 0 && outputElements < Int.MaxValue)
   require(parallelism > 0 && parallelism < Int.MaxValue)
@@ -86,6 +87,7 @@ class TensorUartBridge(inputElements: Int, outputElements: Int, parallelism: Int
     val tx = Output(Bool())
     val modelIn = new TensorStreamPort(parallelism, 8)
     val modelOut = Flipped(new TensorStreamPort(parallelism, 8))
+    val inferenceCycles = Flipped(Valid(UInt(64.W)))
     val fault = Output(Bool())
   })
 
@@ -93,7 +95,7 @@ class TensorUartBridge(inputElements: Int, outputElements: Int, parallelism: Int
   private val transmitter = Module(new UartTx(clockFrequencyHz, baudRate))
   private val packer = Module(new BytesToTensor(inputElements, parallelism))
   private val serializer = Module(new TensorToBytes(parallelism))
-  private val receive :: compute :: transmit :: Nil = Enum(3)
+  private val receive :: compute :: transmit :: metadata :: Nil = Enum(4)
   private val state = RegInit(receive)
   private val fault = RegInit(false.B)
   private val received = RegInit(0.U(math.max(1, log2Ceil(inputElements + 1)).W))
@@ -101,15 +103,27 @@ class TensorUartBridge(inputElements: Int, outputElements: Int, parallelism: Int
   private val sent = RegInit(0.U(math.max(1, log2Ceil(outputElements + 1)).W))
   private val outputDone = RegInit(false.B)
   private val waitingForStop = RegInit(false.B)
+  private val cycleBytes = RegInit(0.U(64.W))
+  private val cycleByte = RegInit(0.U(3.W))
   private val acceptingInput = state === receive && received < inputElements.U && !fault
-  private val acceptingOutput = state =/= receive && !outputDone && !fault
+  private val acceptingOutput = (state === compute || state === transmit) && !outputDone && !fault
 
   receiver.io.rx := io.rx
   io.tx := transmitter.io.tx
   io.fault := fault
-  packer.io.in.bits := receiver.io.out.bits
-  packer.io.in.valid := receiver.io.out.valid && acceptingInput
-  receiver.io.out.ready := packer.io.in.ready && acceptingInput
+  // Quantize each accepted byte once, before tensor packing/storage/commit.
+  inputTable match {
+    case Some(table) =>
+      val quantizer = Module(new InputQuantizer(table))
+      quantizer.io.in.bits := receiver.io.out.bits
+      quantizer.io.in.valid := receiver.io.out.valid && acceptingInput
+      receiver.io.out.ready := quantizer.io.in.ready && acceptingInput
+      packer.io.in <> quantizer.io.out
+    case None =>
+      packer.io.in.bits := receiver.io.out.bits
+      packer.io.in.valid := receiver.io.out.valid && acceptingInput
+      receiver.io.out.ready := packer.io.in.ready && acceptingInput
+  }
   io.modelIn.bits := packer.io.out.bits
   io.modelIn.valid := packer.io.out.valid && state === receive && !fault
   packer.io.out.ready := io.modelIn.ready && state === receive && !fault
@@ -117,9 +131,11 @@ class TensorUartBridge(inputElements: Int, outputElements: Int, parallelism: Int
   serializer.io.in.bits := io.modelOut.bits
   serializer.io.in.valid := io.modelOut.valid && acceptingOutput
   io.modelOut.ready := serializer.io.in.ready && acceptingOutput
-  transmitter.io.in.bits := serializer.io.out.bits.data
-  transmitter.io.in.valid := serializer.io.out.valid && state =/= receive && !waitingForStop && !fault
-  serializer.io.out.ready := transmitter.io.in.ready && state =/= receive && !waitingForStop && !fault
+  private val sendingTensor = (state === compute || state === transmit) && !waitingForStop && !fault
+  transmitter.io.in.bits := Mux(state === metadata, cycleBytes(7, 0), serializer.io.out.bits.data)
+  transmitter.io.in.valid := (Mux(state === metadata, true.B, serializer.io.out.valid && sendingTensor)) &&
+    !waitingForStop && !fault
+  serializer.io.out.ready := transmitter.io.in.ready && sendingTensor
 
   // UART cannot backpressure the host wire. Unexpected bytes or errors require reset.
   when(receiver.io.framingError || receiver.io.overrun || (receiver.io.out.valid && !acceptingInput)) { fault := true.B }
@@ -139,13 +155,25 @@ class TensorUartBridge(inputElements: Int, outputElements: Int, parallelism: Int
     when(io.modelOut.bits.last) { outputDone := true.B }
     state := transmit
   }
-  when(transmitter.io.in.fire) {
+  when(transmitter.io.in.fire && state =/= metadata) {
     val expectedLast = sent === (outputElements - 1).U
     when(serializer.io.out.bits.last =/= expectedLast) { fault := true.B }
     sent := sent + 1.U
-    when(expectedLast) { waitingForStop := true.B }
+    when(expectedLast) {
+      // The entire tensor was computed before draining. Keep its measurement
+      // locally while the model releases its final output beat.
+      when(!io.inferenceCycles.valid) { fault := true.B }
+      cycleBytes := io.inferenceCycles.bits
+      cycleByte := 0.U
+      state := metadata
+    }
   }
-  when(state === transmit && waitingForStop && transmitter.io.done && !fault) {
+  when(transmitter.io.in.fire && state === metadata) {
+    cycleBytes := cycleBytes >> 8
+    cycleByte := cycleByte + 1.U
+    when(cycleByte === 7.U) { waitingForStop := true.B }
+  }
+  when(state === metadata && waitingForStop && transmitter.io.done && !fault) {
     state := receive
     received := 0.U
     produced := 0.U

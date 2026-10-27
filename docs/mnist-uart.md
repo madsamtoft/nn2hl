@@ -5,7 +5,7 @@ Select artifacts matching the already programmed FPGA. Generation never trains,
 exports production models, programs the board or changes permanent references.
 
 ```bash
-# One original MNIST test image, quantized input and both expected outputs.
+# One original MNIST test image, raw/quantized inputs and both expected outputs.
 python3 -B -m scripts.generate_digits --model mnist_int8 --digit 5 \
   --output build/uart-mnist-digit5 --pytorch
 
@@ -15,7 +15,8 @@ python3 -B -m scripts.generate_digits --model mnist_int8 \
 
 # Exact UART comparison against the integer reference; autodetect one CH340.
 python3 -B scripts/fpga_uart.py --model artifacts/mnist_int8/model.json \
-  --input build/uart-mnist-digit5/5.hex --input-format hex \
+  --port /dev/cu.usbserial-140 \
+  --input build/uart-mnist-digit5/5.quantized-i8.hex --input-format hex \
   --expected build/uart-mnist-digit5/5.expected.hex
 ```
 
@@ -40,7 +41,9 @@ For each digit `D`, generation writes:
 | --- | --- |
 | `D.png` | Original lossless 28×28 grayscale MNIST image |
 | `D.input-float.npy` | Training/ONNX float32 input, `[1,1,28,28]` |
-| `D.hex`, `D.bin` | 784 quantized INT8 input bytes, respectively text HEX and binary |
+| `D.raw-u8.hex`, `D.raw-u8.bin` | 784 original unsigned grayscale pixels, HEX and binary |
+| `D.quantized-i8.hex`, `D.quantized-i8.bin` | 784 trusted ONNX-quantized INT8 input bytes |
+| `D.hex`, `D.bin` | Compatibility aliases for the quantized input |
 | `D.expected.hex` | Exact integer-reference output for UART comparison |
 | `D.onnx.hex`, `D.onnx.npy` | Quantized and original float ONNX final outputs |
 | `D.pytorch.npy`, `D.pytorch-input.hex` | Optional original QAT output and observed input fake-quantizer codes |
@@ -57,6 +60,113 @@ A differing FPGA output is a hardware/reference mismatch, even when its argmax
 matches the label. ONNX/integer differences and PyTorch/export differences are
 recorded independently, without tolerance. UART `--expected` remains exact.
 The script's manual reports are not schema-v2 trusted reference cohorts.
+
+The UART host receives the ten model output bytes followed by eight unsigned
+little-endian execution-cycle bytes. It prints the cycles separately, including
+on numerical mismatch; expected HEX files still contain only the ten outputs.
+See [execution-cycle boundaries and response format](fpga.md#uart-response-and-execution-cycles).
+
+## FPGA input modes
+
+`FPGA_INPUT_MODE=quantized` is the generation default for every model, including
+GAN latent vectors and the denoising CNN. It forwards INT8 bytes unchanged.
+Only `simple_mnist`, `mnist` and `mlp` support `raw-uint8`. Select their external
+preprocessing explicitly; ONNX alone cannot establish the preceding transform:
+
+```bash
+make compile-model MODEL=mnist PARALLELISM=1 FPGA_INPUT_MODE=raw-uint8 \
+  FPGA_INPUT_CONTRACT=mnist-totensor-f32-v1
+# Optional synthesis only, without programming:
+make fpga-synth MODEL=mnist PARALLELISM=1 FPGA_INPUT_MODE=raw-uint8 \
+  FPGA_INPUT_CONTRACT=mnist-totensor-f32-v1
+```
+
+The contract asserts that the selected artifact was trained for original grayscale
+MNIST with the repository's `ToTensor()` preprocessing. Do not select it for an
+external export whose preprocessing is unknown. Generation checks the supported
+model name, float32 NCHW shape, current training transform over all 256 intensities,
+one direct ONNX input QuantizeLinear consumer, and matching ONNX/extracted
+scale, zero point and INT8 format. Other contracts/models fail explicitly;
+shape alone never selects a transform. Denoising training adds random clamped
+noise; its external contract is deliberately unsupported.
+
+`scripts/input_quantization.py` applies the actual training transform and existing
+ONNX Runtime `quantize_reference` to every pixel. Thus float32 division by 255,
+float32 scale, nearest/ties-even rounding, signed zero point and saturation follow
+the trusted ONNX path, including known differences from PyTorch fake quantization.
+No floating-point arithmetic is generated in hardware. The 256 byte entries are
+embedded as eight constant Boolean truth tables in one combinational
+`InputQuantizer` before `BytesToTensor` in `TensorUartBridge`. This shares one
+lookup across P=1/2/4, adds zero registers/cycles and can accept a byte each clock
+when the packer is ready. Existing packer backpressure and UART rate limits apply.
+There is no full raw-input buffer or conversion pass.
+
+Elaboration writes `input-config.json`; `identity.json` includes the complete
+configuration, table hash, ONNX/model hashes and relevant preprocessing/oracle
+source hashes. Changes invalidate RTL and project/bitstream reuse. The programming receipt also
+binds the selected mode and current input configuration to the accepted RTL
+identity hash, including when reusing a bitstream without rebuilding. Generation
+recomputes the configuration before accepting reuse. `ModelTop`, its internal
+quantization, and its execution counter are unchanged: reception and lookup
+finish before input commit starts execution timing. The response stays ten INT8
+outputs followed by eight little-endian cycle-count bytes.
+
+After programming the matching raw build within your authorized board workflow:
+
+```bash
+python3 -B -m scripts.fpga_uart --port /dev/cu.usbserial-140 \
+  --model artifacts/mnist_int8/model.json --input-mode raw-uint8 \
+  --identity generated/fpga/mnist_int8/p1/identity.json \
+  --input build/uart-mnist-digit5/5.raw-u8.bin --input-format binary \
+  --expected build/uart-mnist-digit5/5.expected.hex
+
+# Verify every paired sample using existing guards, traces and cycle decoding:
+make verify-uart MODEL=mnist FPGA_INPUT_MODE=raw-uint8 \
+  FPGA_INPUT_CONTRACT=mnist-totensor-f32-v1 \
+  FPGA_UART_IDENTITY=generated/fpga/mnist_int8/p1/identity.json \
+  FPGA_UART_SAMPLES=build/uart-mnist-digit5 UART_PORT=/dev/cu.usbserial-140
+```
+
+Raw transfers require an identity and `.raw-u8.hex`/`.raw-u8.bin` filename with a
+matching format. Quantized transfers reject these raw filenames. A supplied
+identity must match both selected model and input mode. The identity describes
+the bitstream you selected; UART has no bitstream-readback protocol, so it cannot
+prove what is physically programmed. Preserve the identity from the programmed
+build. For quantized builds use `--input-mode quantized` with
+`D.quantized-i8.hex` and the quantized build's identity.
+
+`verify-uart` without `FPGA_UART_SAMPLES` retains strict saved INT8 reference
+cohorts. Raw verification requires paired samples: arbitrary signed regression
+inputs need not be reachable from unsigned pixels. The paired-sample path checks
+artifact/file hashes, precision, contract, tensor sizes, and raw-to-quantized LUT
+equality before sending. It checks the same integer expected outputs in either
+mode and reports cycles separately. Manual sample reports remain distinct from
+schema-v2 regression cohorts. Full `fpga-verify` can also use these samples; it
+reuses their artifacts and does not generate a separate reference cohort.
+
+### Synthesis evidence
+
+A matched wrapper-only check with the saved `mnist_int8` table used Vivado
+2026.1, `xc7a200tfbv484-2`, P=1, 784 input bytes, 10 output bytes and a 10 ns
+clock applied during synthesis. It measured:
+
+| Resource / estimate | Quantized | Raw UInt8 | Change |
+| --- | ---: | ---: | ---: |
+| Logic LUTs | 149 | 158 | +9 |
+| FFs | 184 | 183 | −1 |
+| BRAM / DSP | 0 / 0 | 0 / 0 | 0 |
+| Estimated setup WNS (ns) | 6.475 | 6.428 | −0.047 |
+| Estimated RX-data→packer delay (ns) | 0.635 | 1.886 | +1.251 |
+
+The raw table's constant sign bit permits one packer register to disappear.
+The compact constant-logic implementation therefore needs no arithmetic
+alternative or extra pipeline stage for this table. These results apply to the
+isolated UART wrapper, not full-model placement/routing or every retrained table.
+The out-of-context check has no physical clock-buffer location, so its skew and
+routing estimates do not establish routed 100 MHz timing. No board was programmed.
+Reproduce the RTL with `fpga.InputQuantizerSynthesis` as described in
+[testing](testing.md). Local evidence from this check is under
+`build/input-quantization-evidence/mnist/synth-final/`.
 
 ## Numerical contract and source trace
 

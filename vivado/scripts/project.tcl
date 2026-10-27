@@ -143,7 +143,8 @@ proc project::create {} {
     }
     set_property STEPS.SYNTH_DESIGN.TCL.PRE [file join $hooks synth-pre.tcl] [get_runs synth_1]
     set_property STEPS.PHYS_OPT_DESIGN.IS_ENABLED [cfg::bool PHYS_OPT 1] [get_runs impl_1]
-    set_property STEPS.OPT_DESIGN.TCL.PRE [file join $hooks impl-pre.tcl] [get_runs impl_1]
+    # Apply the worker's cap before netlist linking/constraint loading as well.
+    set_property STEPS.INIT_DESIGN.TCL.PRE [file join $hooks impl-pre.tcl] [get_runs impl_1]
     set_property STEPS.ROUTE_DESIGN.TCL.POST [file join $hooks route-post.tcl] [get_runs impl_1]
     add_files -fileset utils_1 -norecurse [concat [list $state [cfg::require ASYNC_IO_TCL]] [glob [file join $hooks *.tcl]]]
     update_compile_order -fileset sources_1

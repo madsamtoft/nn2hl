@@ -7,7 +7,7 @@ root with the Python environment containing `pyserial` and the project's referen
 generation dependencies. No dependency installation occurs implicitly.
 
 For labeled MNIST images, use the [PNG-to-INT8 UART workflow](mnist-uart.md).
-It generates correctly quantized input and separate ONNX/integer expected outputs
+It generates paired raw UInt8 and quantized INT8 inputs and separate ONNX/integer expected outputs
 without replacing permanent reference fixtures.
 
 ```bash
@@ -111,11 +111,75 @@ requested and programming identity as `EXTERNAL_UNKNOWN`, with no asserted
 bitstream hash. They establish sampled UART numerical agreement only.
 
 Every transaction sends exactly one model input tensor, checks for stale and
-premature bytes, receives exactly the output element count and checks for trailing
-bytes. Every output is compared as signed INT8 with exact equality. Numerical
+premature bytes, receives exactly the output element count followed by eight
+cycle-count bytes, and checks for trailing bytes. Every model output is compared
+as signed INT8 with exact equality; cycle metadata is informational. Numerical
 mismatches record every differing element and allow the next transaction on the
 same open port. Timeouts, partial responses and protocol/serial faults preserve
 raw TX/RX plus host timestamps and invalidate synchronization.
+
+### UART response and execution cycles
+
+The fixed response is `[N model output bytes][8 cycle-count bytes]`. `N` is the
+unchanged output element count from `model.json`; output bytes retain their
+signed INT8 order and values. The trailing field is an unsigned 64-bit integer,
+least-significant byte first. Thus ten outputs occupy bytes 0–9 and cycles occupy
+10–17; 784 outputs occupy 0–783 and cycles occupy 784–791. Metadata is separate
+from ONNX outputs and reference vectors. Firmware and host must both use this
+protocol; older images without metadata fail with an incomplete response.
+
+`ModelTop` counts in the model execution clock domain, also used by the UART
+cores. The Mini board PLL supplies 100 MHz from its 50 MHz input. Counting starts
+on the executor's full-input memory completion edge: P=1 accepts and stores the
+final input beat on this edge; P=2/4 observe `fabric.completed` in `waitLoad`,
+after queued input writes have physically committed and ownership is available.
+Receiving input UART bytes, raw-input lookup, partial input tensors and host pauses
+are excluded. Raw conversion occurs before packing and full-input commit.
+
+Counting stops on the final stage's memory completion edge, before output drain:
+P=1 uses `handler.write.completed` (the accepted final destination write);
+P=2/4 use the final stage's `fabric.completed`, which also waits for queued
+writes, outstanding reads and lane pipelines to drain. This includes the banked
+fabric's completion bookkeeping, rather than stopping at queue acceptance.
+The start edge initializes zero. Every subsequent rising execution-clock edge
+through and including the completion edge increments once, so the count is the
+number of clock periods between these two edges. A view-only model has both
+events on one edge and reports zero. Internal execution stalls are included.
+
+The counter freezes before any output beat is accepted. Output reads, buffering,
+host delays and UART TX backpressure cannot increase it. A dedicated UART shift
+register sends the frozen count after all tensor bytes. The bridge admits a new
+request after the eighth metadata byte's full stop bit. Reset cancels partial
+input, execution and in-flight output/metadata and clears the measurement; after
+an interrupted transaction, reset/re-synchronize before retrying. Protocol faults
+latch until reset. The counter saturates at `2^64-1` instead of wrapping; this
+value means at least that many cycles.
+
+`scripts/fpga_uart.py` prints the tensor as before and reports cycles separately,
+including when reference comparison fails. For example (illustrative count):
+
+```text
+FPGA output (10 elements)
+  int8: [0, 0, 0, 0, 0, 127, 0, 0, 0, 0]
+  hex:  00 00 00 00 00 7f 00 00 00 00
+
+FPGA execution:
+  cycles: 173891
+```
+
+The tensor and metadata share one response timeout. Missing/truncated metadata
+fails explicitly; extra bytes after `N+8` still fail. Raw captures are preserved;
+`events.jsonl` labels `model_output`, `cycle_count` and `after_response` separately.
+For time conversion use cycles divided by the actual execution clock in Hz;
+do not assume the Mini's clock for other wrappers/configurations.
+
+Instrumentation adds 133 source register bits (64-bit counter, two status bits,
+64-bit UART snapshot/shift register and three-bit byte index), a saturating
+incrementer and byte selection/control logic. It adds no inference pipeline
+stage. Responses take eight extra 8N1 characters (nominally 80/baud seconds,
+about 0.694 ms at 115200 baud, plus existing inter-character clock gaps).
+These are RTL-level costs; routed timing and physical resource usage require a
+separate build.
 
 Standalone verification then skips remaining vectors without resetting or
 programming. Full verification may close the UART and reload the same validated
@@ -133,8 +197,10 @@ selection is needed for a normal command. `vivado/config.mk` loads optional
 `vivado/local.mk`; remove obsolete profile settings there.
 
 `fpga-build` includes `compile-model` exactly once. `compile-model` writes an
-RTL identity containing model/parameter hashes, parallelism, precision, baud and
-RTL hashes. Tcl selects Mini constraints, generates the existing PLL, verifies
+RTL identity containing model/parameter hashes, parallelism, precision, baud,
+input mode/preprocessing/LUT configuration and RTL hashes. Quantized input remains
+the default. Raw MNIST builds explicitly select `FPGA_INPUT_MODE=raw-uint8` and
+`FPGA_INPUT_CONTRACT=mnist-totensor-f32-v1`; see [raw input commands](mnist-uart.md#fpga-input-modes). Tcl selects Mini constraints, generates the existing PLL, verifies
 clock domains and applies **production** `vivado/clocking/async_io.tcl` after
 synthesis. That script retains UART synchronizer properties, first-stage RX
 exceptions, reset assertion exceptions, jitter and TX asynchronous treatment.
@@ -185,7 +251,8 @@ Vivado output is captured in logs; compact progress appears on the terminal.
 - `summary.md`: human-readable configuration table and links to details.
 - `summary.json`: canonical atomic checkpoint, identities, stages and vector results.
 - `results.csv`: one configuration per row for evaluation.
-- `vectors.csv`: one vector per row, expected/received signed outputs and mismatch details.
+- `vectors.csv`: one vector per row, expected/received signed outputs, mismatch
+  details and `actual_model_execution_cycles`, with model/P/vector index.
 
 PASS requires every required stage and every discovered vector to pass, with at
 least one vector. Unsupported configurations, skipped vectors and failures make
@@ -195,8 +262,10 @@ separate build/timing/programming failures from numerical and protocol failures.
 Timing fields describe host observations. `host_tx_drain_seconds` includes the
 incomplete-input guard and host flush, `host_end_to_end_seconds` includes serial
 opening/guards, and `nominal_uart_transfer_seconds` is observed byte count × 10 /
-baud. None is pure inference latency. Actual model execution cycles are `null`;
-the production protocol does not expose them.
+baud. These are separate from `actual_model_execution_cycles`, reported per
+complete inference in the terminal, JSON and vector CSV even on numerical
+mismatch. Failed/incomplete UART transactions have no invented count (`null` in
+JSON, empty in CSV). The count never affects numerical PASS/FAIL.
 
 ## Persistent project and inspection
 
@@ -286,7 +355,40 @@ version/part/settings/source signature and reuses matching products. Direct
 Vivado Make requires already generated RTL with matching identity.
 
 `FPGA_THREADS=6`, `FPGA_PHYS_OPT=1` and `FPGA_FAIL_TIMING=1` retain the implementation
-settings. Each invocation retains a separate `board/logs/<flow>-<time>-<pid>.log`;
+settings. `FPGA_THREADS` caps the supervising process before project/IP preparation
+and reporting. `FPGA_SYNTH_THREADS` and `FPGA_IMPL_THREADS` each inherit it unless
+overridden; run hooks apply them in the synthesis and implementation workers,
+including implementation initialization. Valid thread limits are 1–8. For example,
+`make fpga-build MODEL=mnist PARALLELISM=4 FPGA_THREADS=2 FPGA_SYNTH_THREADS=1 FPGA_IMPL_THREADS=6`
+reduces synthesis concurrency while retaining six implementation threads. Thread
+settings are part of the project content identity, so changing them invalidates
+run reuse. Lower limits can reduce worker memory at a runtime cost; memory savings
+and utilization/timing equivalence require measurement for the selected design.
+
+Synthesis and implementation already run sequentially in separate Vivado worker
+processes (`launch_runs -jobs 1`). During `fpga-build`, the supervisor exports the
+synthesis checkpoint/reports after the implementation worker exits, also on an
+implementation failure. This avoids retaining the supervisor's synthesis-netlist
+and timing/report heap alongside the implementation worker. Standalone `fpga-synth`
+still exports its results immediately. Checkpoints, reports, timing gates and
+implementation directives are preserved. `fpga-project-check` explicitly reopens
+and reports both completed designs and can itself need substantial memory.
+
+Diagnose VM memory separately from the worker's logged `Memory (MB): peak`:
+that value does not establish aggregate RAM across the supervisor, synthesis
+helpers, runtime/translation and guest OS. The preserved 2026-10-22 MNIST P=8
+failure ran six synthesis processes in an 8,306 MB guest with no swap; it reached
+83 MB free physical memory and was killed during synthesis, before reporting or
+implementation. The failure is consistent with guest memory exhaustion; a kernel
+OOM record would confirm the killer. P=8 also has a larger RTL workload and lacks
+accepted physical support. Lower thread limits cannot guarantee that a small VM
+can hold the design. For a future comparison, keep RTL/model/P/tool/constraints
+and VM resources identical, capture guest/container aggregate peak memory plus
+each run log, and compare utilization and routed timing. A host-side timing of the
+Docker client does not measure Vivado's guest RSS. No full before/after build or
+quantified memory saving is established by these script changes.
+
+Each invocation retains a separate `board/logs/<flow>-<time>-<pid>.log`;
 run logs remain under the project's `.runs/` directory. Failed preparation/builds
 invalidate acceptance, preserve diagnostic logs and return nonzero through Make.
 `fpga-clean` removes only the selected, marked generated Vivado build tree,

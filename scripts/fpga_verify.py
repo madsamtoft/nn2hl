@@ -20,6 +20,7 @@ from contextlib import contextmanager
 
 from scripts import fpga_uart as host
 from scripts.fpga_identity import model_identity, rtl_hashes
+from scripts.input_quantization import input_configuration, MNIST_CONTRACT, MODELS
 from verification.reference.provenance import ProvenanceError, read_json, sha256, validate_references
 
 TOP = 'ShengtengMiniTop'
@@ -28,6 +29,8 @@ PART = 'xc7a200tfbv484-2'
 XDC = Path('vivado/constraints/artix7_200t_mini.xdc')
 ASYNC_IO = Path('vivado/clocking/async_io.tcl')
 
+
+PARALLELISMS = {1, 2, 4, 8, 16}
 
 class Failure(RuntimeError):
     def __init__(self, category, message):
@@ -138,9 +141,73 @@ def discover(model, precision, artifacts=Path('artifacts'), vectors=Path('verifi
             'input_elements': input_count, 'output_elements': output_count, 'pairs': pairs}
 
 
+def discover_samples(model, precision, directory, mode):
+    """Validate paired manual MNIST samples without rewriting trusted references."""
+    from scripts.input_quantization import MNIST_CONTRACT
+    directory = directory.resolve()
+    report_path = directory / 'report.json'
+    report = read_json(report_path)
+    config = input_configuration(model, 'raw-uint8', MNIST_CONTRACT)
+    if (report['model'] != model or report['precision'] != precision or
+            report.get('input_contract') != MNIST_CONTRACT or report['uart_expected_source'] != 'integer' or
+            report['input_quantization'] != config['input_quantization']):
+        raise ProvenanceError('Manual sample model, preprocessing or precision differs')
+    snapshot = {str(report_path): sha256(report_path)}
+    for name, digest in report['artifact_sha256'].items():
+        path = Path(name)
+        if sha256(path) != digest:
+            raise ProvenanceError(f'Manual sample artifact changed: {path}')
+        snapshot[str(path)] = digest
+    identity = model_identity(model)
+    required = {str((Path('artifacts') / model / 'model.json').resolve()): identity['model_sha256']}
+    required.update({str((Path('artifacts') / model / name).resolve()): digest
+                     for name, digest in identity['parameter_sha256'].items()})
+    required[str((Path('artifacts') / f'{model}.onnx').resolve())] = config['artifact_sha256'][f'{model}.onnx']
+    supplied = {str(Path(name).resolve()): digest for name, digest in report['artifact_sha256'].items()}
+    if any(supplied.get(name) != digest for name, digest in required.items()):
+        raise ProvenanceError('Manual sample report is missing selected model artifact identities')
+    generated = report['generated_sha256']
+    for name, digest in generated.items():
+        if Path(name).name != name or sha256(directory / name) != digest:
+            raise ProvenanceError(f'Manual sample file changed or invalid: {name}')
+        snapshot[str(directory / name)] = digest
+    pairs = []
+    input_count, output_count = host.load_tensor_sizes(Path('artifacts') / model / 'model.json')
+    for sample in report['samples']:
+        digit = sample['label']
+        if type(digit) is not int or digit not in range(10):
+            raise ProvenanceError('Invalid MNIST label')
+        raw, quantized, out = (directory / f'{digit}{suffix}' for suffix in
+                              ('.raw-u8.bin', '.quantized-i8.bin', '.expected.hex'))
+        if any(p.name not in generated for p in (raw, quantized, out)):
+            raise ProvenanceError('Manual sample pair is missing from hashes')
+        raw_bytes, quantized_bytes = raw.read_bytes(), quantized.read_bytes()
+        if bytes(config['lut'][v] for v in raw_bytes) != quantized_bytes:
+            raise ProvenanceError('Manual raw pixels do not reproduce quantized input')
+        inp = raw if mode == 'raw-uint8' else quantized
+        tx, expected = inp.read_bytes(), host.load_tensor(out, 'hex')
+        if len(tx) != input_count or len(expected) != output_count:
+            raise ProvenanceError('Manual sample tensor length differs from model')
+        pairs.append(dict(index=digit, input=str(inp), expected_reference=str(out), tx=tx,
+                          expected_bytes=expected, input_sha256=sha256(inp), expected_sha256=sha256(out)))
+    if not pairs or len({p['index'] for p in pairs}) != len(pairs):
+        raise ProvenanceError('Manual sample report must contain unique nonempty samples')
+    return dict(manual=True, manifest=str(report_path), manifest_sha256=sha256(report_path),
+                provenance=report, identity=identity, snapshot=snapshot, pairs=pairs,
+                input_elements=input_count, output_elements=output_count,
+                sample_files=sorted(p.name for p in directory.iterdir()))
+
+
 def unchanged_references(refs):
     """Guard the validated snapshot without rediscovering or selecting a new cohort."""
     directory = Path(refs['manifest']).parent
+    if refs.get('manual'):
+        if sorted(p.name for p in directory.iterdir()) != refs['sample_files']:
+            raise ProvenanceError('Manual sample file set changed during verification')
+        for path, digest in refs['snapshot'].items():
+            if sha256(path) != digest:
+                raise ProvenanceError(f'Manual sample or model changed: {path}')
+        return
     if (directory / '.reference-in-progress').exists():
         raise ProvenanceError(f'Reference generation started during campaign: {directory}')
     expected_paths = {Path(p) for p in refs['snapshot'] if Path(p).is_relative_to(directory) and p.endswith('.hex')}
@@ -206,7 +273,7 @@ def save_report(directory, report):
         dest.mkdir(parents=True, exist_ok=True)
         atomic_text(dest / 'result.json', json.dumps(config, indent=2) + '\n')
     lines += ['', 'Latency fields describe host observations and nominal 8N1 wire time. '
-              'Actual model execution cycles are not measured by this protocol.', '']
+              'Actual model execution cycles are hardware measurements, independent of numerical PASS/FAIL.', '']
     for config in report['configurations']:
         lines += [f"- [{config['model']} P={config['parallelism']} details]({config['directory']}/result.json): "
                   f"{config.get('error', config['result'])}"]
@@ -217,7 +284,8 @@ def save_report(directory, report):
     vector_output = io.StringIO()
     vector_fields = ['model', 'parallelism', 'index', 'status', 'category', 'input_sha256', 'expected_sha256',
                      'expected_output', 'received_output', 'mismatch_count', 'first_mismatch', 'mismatches',
-                     'host_end_to_end_seconds', 'host_tx_drain_seconds', 'nominal_uart_transfer_seconds', 'trace', 'error']
+                     'actual_model_execution_cycles', 'host_end_to_end_seconds', 'host_tx_drain_seconds',
+                     'nominal_uart_transfer_seconds', 'trace', 'error']
     vector_writer = csv.DictWriter(vector_output, vector_fields)
     vector_writer.writeheader()
     for config in report['configurations']:
@@ -295,12 +363,13 @@ class Campaign:
                         FPGA_PROFILE=PROFILE, FPGA_TOP=TOP, FPGA_PART=PART, FPGA_CLOCKING=1,
                         CLOCK_INPUT_MHZ=50, CLOCK_OUTPUT_MHZ=100, CLOCK_PRIMITIVE='PLL',
                         FPGA_BAUD_RATE=self.args.baud, FPGA_FAIL_TIMING=1,
+                        FPGA_INPUT_MODE=self.args.input_mode, FPGA_INPUT_CONTRACT=self.args.input_contract or '',
                         FPGA_RTL_DIR=str((self.directory / c['directory'] / 'rtl').relative_to(self.root)),
                         FPGA_BUILD_ROOT=str((self.directory / c['directory'] / 'vivado').relative_to(self.root)),
                         FPGA_MESSAGE_DIR=str((self.directory / c['directory'] / 'messages').relative_to(self.root)),
                         FPGA_XDC_DIR=str(XDC.parent), FPGA_ASYNC_IO_TCL=str(ASYNC_IO),
                         FPGA_PROJECT='nn_' + c['quantized_model'], FPGA_VERIFICATION_ID=c['verification_id'],
-                        REFERENCE_SOURCE='integer', ALLOW_LEGACY_REFERENCES='false',
+                        REFERENCE_SOURCE='integer', LEGACY_REFERENCES='false',
                         REQUANTIZE_FRACTIONAL_BITS=self.args.requantize, SOFTMAX_FRACTIONAL_BITS=self.args.softmax,
                         FPGA_OPENFPGALOADER_ARGS='-c digilent')
         settings.update(overrides)
@@ -341,7 +410,7 @@ class Campaign:
         self.report['preparations'].append(prep)
         self.checkpoint()
         settings = dict(MODEL=model.removesuffix('_int8'), QUANT_MODEL=quantized,
-                        REFERENCE_SOURCE='integer', ALLOW_LEGACY_REFERENCES='false',
+                        REFERENCE_SOURCE='integer', LEGACY_REFERENCES='false',
                         REQUANTIZE_FRACTIONAL_BITS=self.args.requantize,
                         SOFTMAX_FRACTIONAL_BITS=self.args.softmax)
         current = 'training'
@@ -465,6 +534,7 @@ class Campaign:
         expected = dict(refs['identity'], model=c['quantized_model'], parallelism=c['parallelism'],
                         top=TOP, profile=PROFILE, clock_input_mhz=50, clock_output_mhz=100,
                         primitive='PLL', baud=self.args.baud, precision=self.precision, rtl_sha256=rtl_hashes(rtl))
+        expected['input_configuration'] = input_configuration(c['quantized_model'], self.args.input_mode, self.args.input_contract)
         if identity != expected:
             raise Failure('build_identity_failure', 'Emitted RTL identity differs from selected model/configuration')
         receipt = dict(line.split('=', 1) for line in (board / 'build-receipt.txt').read_text().splitlines())
@@ -559,8 +629,10 @@ class Campaign:
                             bytesize=host.serial.EIGHTBITS, parity=host.serial.PARITY_NONE,
                             stopbits=host.serial.STOPBITS_ONE, timeout=0.05, write_timeout=self.args.timeout,
                             xonxoff=False, rtscts=False, dsrdtr=False, exclusive=True)
-                    output = host.transact(uart, pair['tx'], refs['output_elements'], self.args.timeout,
-                                           self.args.guard, trace, input_elements=refs['input_elements'])
+                    output, cycles = host.transact(uart, pair['tx'], refs['output_elements'], self.args.timeout,
+                                                  self.args.guard, trace, input_elements=refs['input_elements'])
+                    row['actual_model_execution_cycles'] = cycles
+                    print(f"[{c['model']} P={c['parallelism']}] vector {row['index']}: cycles={cycles}", flush=True)
                     row['received_output'] = signed(output)
                     mismatches = [{'index': i, 'expected': host.byte_to_int8(e), 'actual': host.byte_to_int8(a)}
                                   for i, (e, a) in enumerate(zip(pair['expected_bytes'], output)) if e != a]
@@ -569,12 +641,14 @@ class Campaign:
                                first_mismatch=mismatches[0] if mismatches else None)
                 except (TimeoutError, host.ProtocolError, OSError, Failure) as error:
                     response = b''.join(bytes.fromhex(e['hex']) for e in trace.events
-                                        if e['event'] == 'rx' and e['phase'] == 'response')
+                                        if e['event'] == 'rx' and e['phase'] == 'model_output')
+                    cycle_bytes = b''.join(bytes.fromhex(e['hex']) for e in trace.events
+                                          if e['event'] == 'rx' and e['phase'] == 'cycle_count')
                     category = ('incomplete_response' if response else 'uart_timeout') if isinstance(error, TimeoutError) else (
                         'unexpected_extra_data' if isinstance(error, host.ProtocolError) and 'trailing' in str(error) else
                         'uart_protocol_error' if isinstance(error, host.ProtocolError) else 'serial_port_failure')
                     row.update(status='FAIL', category=category, uart_response_status=category,
-                               received_output=signed(response), error=str(error))
+                               received_output=signed(response), received_cycle_count_hex=cycle_bytes.hex(' '), error=str(error))
                     synchronized = False
                 finally:
                     row['host_end_to_end_seconds'] = time.monotonic() - started
@@ -582,7 +656,7 @@ class Campaign:
                     drains = [e['elapsed_ns'] for e in trace.events if e['event'] == 'host_tx_drained']
                     row['host_tx_drain_seconds'] = (drains[-1] - starts[0]) / 1e9 if starts and drains else None
                     row['nominal_uart_transfer_seconds'] = (len(trace.tx) + len(trace.rx)) * 10 / self.args.baud
-                    row['actual_model_execution_cycles'] = None
+                    row.setdefault('actual_model_execution_cycles', None)
                     trace.finish(row['status'], category=row.get('category'), error=row.get('error'))
                     self.checkpoint()
                 if not synchronized and uart is not None:
@@ -621,9 +695,21 @@ class Campaign:
             c['preparation'] = prep['directory'] + '/result.json'
         self.checkpoint()
         try:
-            if parallelism not in (1, 2, 4):
-                raise Failure('unsupported', 'Physical campaign supports PARALLELISM=1, 2, 4')
-            refs = self.references(c['quantized_model'])
+            if parallelism not in (PARALLELISMS):
+                raise Failure('unsupported', f'Physical campaign supports PARALLELISM={", ".join(map(str, sorted(PARALLELISMS)))}')
+            if self.args.input_mode == 'raw-uint8' and not self.args.samples:
+                raise Failure('unsupported', 'Raw input requires --samples with paired original MNIST pixels')
+            input_configuration(c['quantized_model'], self.args.input_mode, self.args.input_contract)
+            refs = (discover_samples(c['quantized_model'], self.precision, self.args.samples, self.args.input_mode)
+                    if self.args.samples else self.references(c['quantized_model']))
+            self.reference_cache[c['quantized_model']] = refs
+            if self.args.mode == 'uart':
+                host.validate_input_identity(Path('artifacts') / c['quantized_model'] / 'model.json',
+                                             self.args.input_mode, self.args.identity)
+            c['input_mode'] = self.args.input_mode
+            if self.args.identity:
+                c['selected_identity'] = str(self.args.identity)
+                c['selected_identity_sha256'] = sha256(self.args.identity)
             c.update(discovered=len(refs['pairs']), reference_manifest=refs['manifest'],
                      reference_manifest_sha256=refs['manifest_sha256'], quantized_model_identity=refs['identity'],
                      input_elements=refs['input_elements'], output_elements=refs['output_elements'])
@@ -675,7 +761,7 @@ class Campaign:
         try:
             with hardware_lock(self.root):
                 for model in self.args.models:
-                    if self.args.mode != 'uart' and any(p in (1, 2, 4) for p in self.args.parallelisms):
+                    if self.args.mode != 'uart' and not self.args.samples and any(p in PARALLELISMS for p in self.args.parallelisms):
                         self.prepare_model(model, self.args.quant_model or resolve_model(model))
                     for parallelism in self.args.parallelisms:
                         self.configuration(model, parallelism)
@@ -687,9 +773,18 @@ class Campaign:
         finally:
             self.report['finished_utc'] = datetime.now(timezone.utc).isoformat()
             self.checkpoint()
-        print('\nModel | P | Vectors | Passed | Failed | Skipped | Result')
-        for c in self.report['configurations']:
-            print(f"{c['model']} | {c['parallelism']} | {c['discovered']} | {c['passed']} | {c['failed']} | {c['skipped']} | {c['result']}")
+        columns = ('Model', 'P', 'Vectors', 'Passed', 'Failed', 'Skipped', 'Result')
+        rows = [(str(c['model']), str(c['parallelism']), str(c['discovered']),
+                str(c['passed']), str(c['failed']), str(c['skipped']), str(c['result']))
+                for c in self.report['configurations']]
+        widths = [max(len(columns[i]), max((len(row[i]) for row in rows), default=0)) for i in range(len(columns))]
+        def format_row(row):
+            return ' | '.join(f'{value:<{width}}' for value, width in zip(row, widths))
+        print()
+        print(format_row(columns))
+        print('-+-'.join('-' * width for width in widths))
+        for row in rows:
+            print(format_row(row))
         print(f"{self.report['status']}; report: {self.directory / 'summary.md'}", flush=True)
         return 0 if self.report['status'] == 'PASS' else 1
 
@@ -703,6 +798,10 @@ def arguments(argv=None):
     parser.add_argument('mode', choices=('uart', 'verify', 'sweep'))
     parser.add_argument('--models', nargs='+', required=True)
     parser.add_argument('--quant-model')
+    parser.add_argument('--input-mode', choices=('quantized', 'raw-uint8'), default='quantized')
+    parser.add_argument('--input-contract')
+    parser.add_argument('--identity', type=Path)
+    parser.add_argument('--samples', type=Path, help='Paired MNIST directory from generate_digits')
     parser.add_argument('--parallelisms', nargs='+', type=int, default=[1])
     parser.add_argument('--port')
     parser.add_argument('--baud', type=int, default=115200)
@@ -730,6 +829,16 @@ def arguments(argv=None):
             resolve_model(name)
         except Failure as error:
             parser.error(str(error))
+    if args.input_mode == 'raw-uint8':
+        selected = [args.quant_model or resolve_model(name) for name in args.models]
+        if args.input_contract != MNIST_CONTRACT or any(name not in MODELS for name in selected):
+            parser.error('Raw UInt8 requires supported MNIST classifiers and --input-contract mnist-totensor-f32-v1')
+        if not args.samples:
+            parser.error('Raw UInt8 verification requires --samples with original/quantized MNIST pairs')
+        if args.mode == 'uart' and not args.identity:
+            parser.error('Raw UInt8 UART verification requires --identity for the programmed build')
+    elif args.input_contract:
+        parser.error('Quantized input does not use --input-contract')
     if len(set(args.models)) != len(args.models) or len(set(args.parallelisms)) != len(args.parallelisms):
         parser.error('Duplicate model/parallelism entries would reuse report paths')
     return args

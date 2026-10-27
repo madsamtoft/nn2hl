@@ -16,7 +16,10 @@ from PIL import Image
 import torch
 
 from scripts import generate_digits as generator
-from scripts.fpga_uart import load_tensor
+from scripts.fpga_uart import load_tensor, load_input, validate_input_identity
+from scripts.input_quantization import input_configuration, MNIST_CONTRACT
+from scripts import fpga_verify
+from unittest.mock import patch
 from training.datasets import get_mnist
 from training.export import save_artifacts
 from training.models import get_model
@@ -76,7 +79,14 @@ class GenerateDigitsTest(unittest.TestCase):
                 actual_float = np.load(output / '5.input-float.npy')
                 np.testing.assert_array_equal(actual_float, training_input.unsqueeze(0).numpy())
                 self.assertEqual(actual_float.dtype, np.float32)
+                config = input_configuration(model, 'raw-uint8', MNIST_CONTRACT, self.artifacts)
+                self.assertEqual(len(config['lut']), 256)
+                self.assertEqual(config, input_configuration(model, 'raw-uint8', MNIST_CONTRACT, self.artifacts))
+                raw = load_input(output / '5.raw-u8.bin', 'binary', 'raw-uint8')
+                self.assertEqual(raw, self.pixels.tobytes(order='C'))
+                self.assertEqual(raw, load_input(output / '5.raw-u8.hex', 'hex', 'raw-uint8'))
                 expected = quantize_reference(actual_float, report['input_quantization'])
+                self.assertEqual(bytes(config['lut'][v] for v in raw), expected.tobytes())
                 encoded = load_tensor(output / '5.hex', 'hex')
                 self.assertEqual(len(encoded), 784)
                 self.assertEqual(encoded, expected.tobytes(order='C'))
@@ -116,6 +126,118 @@ class GenerateDigitsTest(unittest.TestCase):
                 self.assertEqual(sample['pytorch_vs_onnx_int8'], comparison)
                 self.assertIn('pytorch_input_vs_onnx_int8', sample)
         self.assertEqual(len(scales), 3)  # No model-specific input scale is hardcoded.
+
+    def test_raw_contract_identity_modes_and_stale_tables(self):
+        model = 'mnist_int8'
+        for unsupported in ('gan_generator_int8', 'denoising_cnn_int8', 'unknown_int8'):
+            with self.assertRaisesRegex(ValueError, 'unsupported'):
+                input_configuration(unsupported, 'raw-uint8', MNIST_CONTRACT, self.artifacts)
+        for contract in (None, 'normalize'):
+            with self.assertRaises(ValueError):
+                input_configuration(model, 'raw-uint8', contract, self.artifacts)
+        with self.assertRaisesRegex(ValueError, 'preprocessing differs'):
+            with patch.object(generator, 'preprocess_image', return_value=np.zeros((1, 1, 28, 28), np.float32)):
+                input_configuration(model, 'raw-uint8', MNIST_CONTRACT, self.artifacts)
+        config = input_configuration(model, 'raw-uint8', MNIST_CONTRACT, self.artifacts)
+        path = self.root / 'identity.json'
+        metadata = self.artifacts / model / 'model.json'
+        identity = dict(model=model, model_sha256=generator.sha256(metadata), input_configuration=config)
+        path.write_text(json.dumps(identity))
+        validate_input_identity(metadata, 'raw-uint8', path)
+        with self.assertRaisesRegex(ValueError, 'requires --identity'):
+            validate_input_identity(metadata, 'raw-uint8')
+        with self.assertRaisesRegex(ValueError, 'mode differs'):
+            validate_input_identity(metadata, 'quantized', path)
+        identity['input_configuration']['lut'][17] ^= 1
+        path.write_text(json.dumps(identity))
+        with self.assertRaisesRegex(ValueError, 'stale'):
+            validate_input_identity(metadata, 'raw-uint8', path)
+        with self.assertRaisesRegex(ValueError, 'Raw inputs require'):
+            load_input(self.root / '5.bin', 'binary', 'raw-uint8')
+        with self.assertRaisesRegex(ValueError, 'cannot be sent'):
+            load_input(self.root / '5.raw-u8.bin', 'binary', 'quantized')
+        with self.assertRaisesRegex(ValueError, 'format disagree'):
+            load_input(self.root / '5.raw-u8.bin', 'hex', 'raw-uint8')
+
+    def test_manual_sample_discovery_checks_raw_quantized_pairs_and_hashes(self):
+        output, report = self.generate('manual-pairs')
+        # The production runner resolves selected model artifacts relative to root.
+        original = Path.cwd()
+        import os
+        os.chdir(self.root)
+        try:
+            for mode, suffix in (('raw-uint8', '.raw-u8.bin'), ('quantized', '.quantized-i8.bin')):
+                refs = fpga_verify.discover_samples('mnist_int8', generator.PRECISION, output, mode)
+                self.assertEqual(len(refs['pairs']), 1)
+                self.assertEqual(refs['pairs'][0]['tx'], (output / ('5' + suffix)).read_bytes())
+                fpga_verify.unchanged_references(refs)
+            path = output / '5.raw-u8.bin'
+            data = bytearray(path.read_bytes()); data[0] ^= 127; path.write_bytes(data)
+            with self.assertRaisesRegex(fpga_verify.ProvenanceError, 'changed'):
+                fpga_verify.discover_samples('mnist_int8', generator.PRECISION, output, 'raw-uint8')
+            with self.assertRaisesRegex(fpga_verify.ProvenanceError, 'changed'):
+                fpga_verify.unchanged_references(refs)
+        finally:
+            os.chdir(original)
+
+    def test_paired_samples_use_uart_campaign_in_both_modes_and_check_identity_before_serial(self):
+        output, _ = self.generate('campaign-samples')
+        expected = load_tensor(output / '5.expected.hex', 'hex')
+        cycles = 0xfedcba9876543210
+
+        class Port:
+            def __init__(self):
+                self.written, self.pending, self.now = bytearray(), bytearray(), 0
+            @property
+            def in_waiting(self):
+                return len(self.pending)
+            def write(self, data):
+                self.written.extend(data)
+                return len(data)
+            def flush(self):
+                if len(self.written) == 784:
+                    self.pending.extend(expected + cycles.to_bytes(8, 'little'))
+            def read(self, count):
+                self.now += .01
+                data = bytes(self.pending[:count]); del self.pending[:count]
+                return data
+            def close(self):
+                pass
+
+        original = Path.cwd()
+        import os
+        os.chdir(self.root)
+        try:
+            for mode in ('raw-uint8', 'quantized'):
+                config = input_configuration('mnist_int8', mode,
+                    MNIST_CONTRACT if mode == 'raw-uint8' else None, self.artifacts)
+                identity = self.root / (mode + '-identity.json')
+                identity.write_text(json.dumps(dict(model='mnist_int8', input_configuration=config,
+                    model_sha256=generator.sha256(self.artifacts / 'mnist_int8/model.json'))))
+                args = fpga_verify.arguments(['uart', '--models', 'mnist', '--port', 'fake',
+                    '--samples', str(output), '--identity', str(identity), '--input-mode', mode,
+                    '--timeout', '1', '--guard', '.03'] +
+                    (['--input-contract', MNIST_CONTRACT] if mode == 'raw-uint8' else []))
+                dest = self.root / 'build' / ('mock-' + mode); dest.mkdir(parents=True)
+                campaign = fpga_verify.Campaign(args, dest)
+                uart = Port()
+                with contextlib.redirect_stdout(io.StringIO()), \
+                        patch.object(fpga_verify.host.serial, 'Serial', return_value=uart), \
+                        patch.object(fpga_verify.time, 'monotonic', side_effect=lambda: uart.now):
+                    self.assertEqual(campaign.run(), 0)
+                suffix = '.raw-u8.bin' if mode == 'raw-uint8' else '.quantized-i8.bin'
+                self.assertEqual(bytes(uart.written), (output / ('5' + suffix)).read_bytes())
+                self.assertEqual(campaign.report['configurations'][0]['vectors'][0]['actual_model_execution_cycles'], cycles)
+                # Selecting a raw transfer with a quantized identity must fail before opening serial.
+                if mode == 'quantized':
+                    args.input_mode, args.input_contract = 'raw-uint8', MNIST_CONTRACT
+                    dest = self.root / 'build/mock-wrong-mode'; dest.mkdir()
+                    with contextlib.redirect_stdout(io.StringIO()), \
+                            patch.object(fpga_verify.host.serial, 'Serial') as serial:
+                        self.assertEqual(fpga_verify.Campaign(args, dest).run(), 1)
+                        serial.assert_not_called()
+        finally:
+            os.chdir(original)
 
     def test_round_even_saturation_and_signed_hex(self):
         q = {'type': 'int8', 'scale': .125, 'zero_point': -7}
