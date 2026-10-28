@@ -78,8 +78,14 @@ jobs:
           path: build
       - name: Provision fixtures and run every non-model suite
         run: |
+          df -h .
+          df -i .
           tar -xzf build/ci-fixtures.tar.gz
-          python -m ci.run_scala unit
+          mkdir -p build/ci-results
+          python -m ci.run_scala unit 2>&1 | tee build/ci-results/unit.log
+      - name: Final simulator disk diagnostics
+        if: always()
+        run: python -B -m ci.simulation_artifacts report build/ci-results/final-disk
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -88,6 +94,18 @@ jobs:
             build/ci-results/
             target/test-reports/
             target/ci-suites.txt
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: scala-failed-simulations
+          path: |
+            test_run_dir/
+            build/simulator-regression/
+            build/**/*.hex
+            !**/*.gch
+            !**/*.pch
+            !**/*.o
+            !**/*.a
 
   models:
     name: Generated model and node verification
@@ -104,13 +122,19 @@ jobs:
           path: build
       - name: Verify exact integer hardware and intentional ONNX comparisons
         run: |
+          df -h .
+          df -i .
           tar -xzf build/ci-fixtures.tar.gz
           python -m ci.check_references
-          python -m ci.run_scala model --model ci_chain_int8 --source integer
-          python -m ci.run_scala model --model ci_chain_int8 --source integer --parallelism 2
-          python -m ci.run_scala model --model ci_chain_int8 --source integer --parallelism 4
-          python -m ci.run_scala model --model ci_chain_int8 --source onnx
-          python -m ci.run_scala model --model ci_softmax_int8 --source integer
+          mkdir -p build/ci-results
+          python -m ci.run_scala model --model ci_chain_int8 --source integer 2>&1 | tee build/ci-results/chain-integer-p1.log
+          python -m ci.run_scala model --model ci_chain_int8 --source integer --parallelism 2 2>&1 | tee build/ci-results/chain-integer-p2.log
+          python -m ci.run_scala model --model ci_chain_int8 --source integer --parallelism 4 2>&1 | tee build/ci-results/chain-integer-p4.log
+          python -m ci.run_scala model --model ci_chain_int8 --source onnx 2>&1 | tee build/ci-results/chain-onnx-p1.log
+          python -m ci.run_scala model --model ci_softmax_int8 --source integer 2>&1 | tee build/ci-results/softmax-integer-p1.log
+      - name: Final simulator disk diagnostics
+        if: always()
+        run: python -B -m ci.simulation_artifacts report build/ci-results/final-disk
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -120,3 +144,15 @@ jobs:
             target/test-reports/
             verification/vectors/ci_*/reference.json
             verification/vectors/onnx/ci_*/reference.json
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: model-failed-simulations
+          path: |
+            test_run_dir/
+            build/simulator-regression/
+            build/**/*.hex
+            !**/*.gch
+            !**/*.pch
+            !**/*.o
+            !**/*.a

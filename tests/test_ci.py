@@ -29,14 +29,20 @@ class CiTest(unittest.TestCase):
                     Path('target').mkdir(exist_ok=True)
                     Path('target/ci-suites.txt').write_text('\n'.join(suites))
                 else:
-                    self.assertEqual(command[-1], 'testOnly ' + ' '.join(suites))
-                    reports = Path('target/test-reports')
-                    reports.mkdir()
+                    from ci.simulation_artifacts import complete_suite
+                    destination = Path(next(flag.split('=', 1)[1] for flag in command
+                                            if flag.startswith('-Dnn2hl.ciResults=')))
+                    actual_commands = [item for item in command if item.startswith(('testOnly ', 'ciCompleteSuite '))]
+                    self.assertEqual(actual_commands, [item for suite in suites for item in
+                                     (f'testOnly {suite}', f'ciCompleteSuite {suite}')])
                     for suite in suites:
+                        reports = Path('target/test-reports')
+                        reports.mkdir(exist_ok=True)
                         count = 1
                         cases = f'<testcase name="P={parallelism}"/>' * count
                         (reports / f'TEST-{suite}.xml').write_text(
                             f'<testsuite name="{suite}" tests="{count}">{cases}</testsuite>')
+                        complete_suite(suite, destination)
 
             for parallelism in (2, 4):
                 with patch('sys.argv', ['run_scala', 'model', '--parallelism', str(parallelism)]), \

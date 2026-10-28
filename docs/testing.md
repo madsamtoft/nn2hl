@@ -244,6 +244,12 @@ builds. The [simple MNIST compilation measurements](verilator-compilation.md)
 record the time/memory tradeoff behind these defaults. They establish behavior
 for this saved P=1 model, not performance or memory limits for larger models.
 
+The [CI runner](ci.md#simulator-artifact-lifecycle-and-disk-diagnostics) archives
+successful suite reports and then removes its simulator outputs after the forked
+test JVM exits. Failed builds remain intact. Direct sbt/Make runs retain their
+usual outputs. CI requires initially empty `test_run_dir/` and
+`build/simulator-regression/`; move earlier failure evidence aside before retrying.
+
 ## Broader checks and command side effects
 
 `test-single` validates a configured training name, then runs `reference`,
