@@ -41,7 +41,7 @@ LEGACY_REFERENCES ?= false
 PARALLELISM    ?= 1
 VERIFY         ?= false
 SIMULATOR      ?= verilator
-VERILATOR_JOBS ?= 2
+VERILATOR_JOBS ?= 1
 VERILATOR_OUTPUT_SPLIT ?= 5000
 
 # ============================================================================

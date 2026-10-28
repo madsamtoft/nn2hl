@@ -1,4 +1,17 @@
-Date 26/10
+## ModelTopTest Statistics
+Compared the clock cycle count reported i the ModelTopTest simulation
+
+#### SIMPLE_MNIST - Date 27/10
+Git Hash: b508d0735c0f2f6e99a7cb3b538643ab9d5f8574
+P=1,  MODEL=simple_mnist: CCs=156862
+P=2,  MODEL=simple_mnist: CCs=78454
+P=4,  MODEL=simple_mnist: CCs=44963
+P=8,  MODEL=simple_mnist: CCs=28061
+P=16, MODEL=simple_mnist: CCs=14221
+P=32, MODEL=simple_mnist: CCs=12645
+
+
+#### MNIST - Date 26/10
 Git Hash: bcbd3c8cccfd0b45aff57870a0cbed5060ff6f09
 
 P=1,  MODEL=mnist: CCs=4701000
