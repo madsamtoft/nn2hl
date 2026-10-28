@@ -186,8 +186,8 @@ class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, paralle
 class BankedExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
                            capacity: Int, width: Int, precision: NumericalPrecision) extends Module {
   val io = IO(new BankedExecutionStageIO(parallelism, capacity, width))
-  val waitTraffic = if (Verification.enabled) Some(IO(Output(new LaneWaitTraffic(parallelism)))) else None
-  val parameterTraffic = if (Verification.enabled) Some(IO(Output(new ConvParameterTraffic(parallelism)))) else None
+  val waitTraffic = if (Profiling.enabled) Some(IO(Output(new LaneWaitTraffic(parallelism)))) else None
+  val parameterTraffic = if (Profiling.enabled) Some(IO(Output(new ConvParameterTraffic(parallelism)))) else None
   if (parallelism > 1 && plan.head.node.isInstanceOf[ConvNode]) {
     val stage = Module(new BufferedConvStage(model, plan, parallelism, capacity, width, precision))
     io <> stage.io
