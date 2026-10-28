@@ -19,7 +19,7 @@
 - [ ] How does P scale memory/clock cycles/delay/hardware
 
 ### Hardware
-- [ ] Guard the memory at I/O with registers 
+- [ ] Guard the memory at I/O with registers
 - [ ] Verify functionality of clock cycle register
 - [ ] Investigate activation memory padding and BRAM utilization.
 - [ ] Check whether small parameter ROMs should use distributed memory.

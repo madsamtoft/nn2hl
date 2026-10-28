@@ -36,7 +36,7 @@ define RUN_FLOW
 	if [ "$(1)" = check ] || [ "$(1)" = gui ]; then if test -f "$(FPGA_BUILD_ROOT)/$(2)/build-receipt.txt"; then $(PYTHON) -m scripts.fpga_identity --receipt "$(FPGA_BUILD_ROOT)/$(2)" --verify-receipt; fi; fi; \
 	if $(VIVADO_COMMAND) -mode $(if $(filter gui,$(1)),gui,batch) -log "$$log" -nojournal -source "$(VIVADO_DIR)/scripts/flow.tcl" -tclargs FLOW="$(1)" INPUTS="$$inputs"; then status=0; else status=$$?; fi; \
 	if [ "$$status" -eq 0 ] && [ "$(1)" = build ]; then $(PYTHON) -m scripts.fpga_identity --receipt "$(FPGA_BUILD_ROOT)/$(2)"; fi; \
-	if test -f "$$log"; then "$(VIVADO_DIR)/scripts/collect_messages.sh" "$$log" "$(FPGA_MESSAGE_DIR)" || status=1; fi; \
+	if test -f "$$log"; then bash "$(VIVADO_DIR)/scripts/collect_messages.sh" "$$log" "$(FPGA_MESSAGE_DIR)" || status=1; fi; \
 	echo "Vivado log: $$log"; exit $$status
 endef
 

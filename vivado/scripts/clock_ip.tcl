@@ -61,6 +61,27 @@ proc clock_ip::prepare {} {
     set fd [open $stamp w]; puts -nonewline $fd $signature; close $fd
 }
 
+# IS_SEQUENTIAL classifies DSP48E1 by primitive type, even when its used
+# datapath has no registers. A tied-off CLK is valid only in that configuration.
+# DSP48E1's DREG/ADREG are bypassed when USE_DPORT is false (UG479 and the
+# installed Vivado 2026.1 DSP48E1 simulation model's ad_mult selection).
+proc clock_ip::unused_clock_pin {cell pin} {
+    set ref [get_property REF_NAME $cell]
+    if {$ref ni {RAMB18E1 RAMB36E1 DSP48E1}} { return 0 }
+    set nets [get_nets -quiet -of_objects $pin]
+    set tied_off [expr {[llength $nets] == 1 && [get_property TYPE $nets] in {GROUND POWER}}]
+    if {$ref in {RAMB18E1 RAMB36E1}} { return $tied_off }
+    if {!$tied_off && [llength $nets] != 0} { return 0 }
+    if {[catch {get_property USE_DPORT $cell} dport] || ![string is boolean -strict $dport]} { return 0 }
+    set registers {AREG BREG CREG MREG PREG ACASCREG BCASCREG ALUMODEREG INMODEREG OPMODEREG CARRYINREG CARRYINSELREG}
+    if {$dport} { lappend registers DREG ADREG }
+    foreach property $registers {
+        if {[catch {get_property $property $cell} value] ||
+            ![string is integer -strict $value] || $value != 0} { return 0 }
+    }
+    return 1
+}
+
 proc clock_ip::verify {} {
     set input_period [expr {1000.0 / [clock_ip::frequency CLOCK_INPUT_MHZ]}]
     set output_period [expr {1000.0 / [clock_ip::frequency CLOCK_OUTPUT_MHZ]}]
@@ -86,11 +107,9 @@ proc clock_ip::verify {} {
         # Clock modifying primitives have their own input/feedback clocks.
         set cell [get_cells -of_objects $pin]
         if {[get_property REF_NAME $cell] in {PLLE2_ADV MMCME2_ADV}} { continue }
-        # Unused BRAM ports have clocks tied off by synthesis. They are not
-        # operating domains; all remaining clock pins must use the output clock.
-        set nets [get_nets -quiet -of_objects $pin]
-        if {[get_property REF_NAME $cell] in {RAMB18E1 RAMB36E1} &&
-            [llength $nets] == 1 && [get_property TYPE $nets] in {GROUND POWER}} { continue }
+        # Ignore only unused BRAM ports and proven combinational DSP clocks.
+        # Every active register clock must still match the generated domain.
+        if {[clock_ip::unused_clock_pin $cell $pin]} { continue }
         set clocks [get_clocks -quiet -of_objects $pin]
         if {[llength $clocks] != 1 || $clocks ne $output_clock} { error "Unexpected sequential clock at $pin: $clocks" }
         incr checked

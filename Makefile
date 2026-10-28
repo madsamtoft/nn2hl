@@ -42,7 +42,15 @@ endif
 # Training & Model Preparation
 # ============================================================================
 
-.PHONY: train extract inspect reference-only compile-model
+.PHONY: train extract inspect reference-only compile-model check-dualport
+
+# Preparation does not elaborate hardware. Validate the selected layout only
+# for compilation/model simulation, including configurations in physical sweeps.
+compile-model test-model test-nodes: check-dualport
+check-dualport:
+	@if [ "$(DUALPORT):$(PARALLELISM)" = "true:1" ]; then \
+		echo "DUALPORT=true requires power-of-two PARALLELISM>=2" >&2; exit 1; \
+	fi
 
 train:
 	$(MAKE) -C training train
@@ -71,7 +79,7 @@ compile-model:
 		else rm -f "$(FPGA_BUILD_ROOT)/board/build-receipt.txt"; exit 1; fi; \
 	fi
 
-RTL_IDENTITY_ARGS = --model "$(QUANT_MODEL)" --parallelism $(PARALLELISM) --rtl-dir "$(FPGA_RTL_DIR)" --baud $(FPGA_BAUD_RATE) --requantize $(REQUANTIZE_FRACTIONAL_BITS) --softmax $(SOFTMAX_FRACTIONAL_BITS) --input-mode $(FPGA_INPUT_MODE) $(if $(FPGA_INPUT_CONTRACT),--input-contract $(FPGA_INPUT_CONTRACT))
+RTL_IDENTITY_ARGS = --model "$(QUANT_MODEL)" --parallelism $(PARALLELISM) --dualport $(DUALPORT) --rtl-dir "$(FPGA_RTL_DIR)" --baud $(FPGA_BAUD_RATE) --requantize $(REQUANTIZE_FRACTIONAL_BITS) --softmax $(SOFTMAX_FRACTIONAL_BITS) --input-mode $(FPGA_INPUT_MODE) $(if $(FPGA_INPUT_CONTRACT),--input-contract $(FPGA_INPUT_CONTRACT))
 
 # ============================================================================
 # Individual Tests
@@ -172,6 +180,7 @@ help:
 	@echo "  reference                  Train/extract, then generate reference vectors"
 	@echo "  reference-only             Generate references from existing artifacts"
 	@echo "  compile-model              Generate FPGA RTL from existing artifacts"
+	@echo "  DUALPORT=true PARALLELISM=2  Optional true dual-port activation memory (default false)"
 	@echo "  test-model / test-nodes     Verify existing artifacts and reference vectors"
 	@echo "  test-operators             Run operator suites without training"
 	@echo "  test / test-single / verify  Train/extract/reference and verify a model"

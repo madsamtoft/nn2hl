@@ -10,8 +10,9 @@ object SimulationBackend {
   private val outputSplit = sys.props.get("verilatorOutputSplit").map(_.toInt).getOrElse(5000)
   require(outputSplit >= 0, "verilatorOutputSplit must be nonnegative (0 disables source/function splitting)")
 
-  def select(annotations: Seq[Annotation]): Seq[Annotation] = {
-    sys.props.getOrElse("simulator", "treadle") match {
+  def select(annotations: Seq[Annotation],
+             simulator: String = sys.props.getOrElse("simulator", "treadle")): Seq[Annotation] = {
+    simulator match {
       case "verilator" =>
         val existingFlags = annotations.collectFirst { case VerilatorFlags(flags) => flags }.getOrElse(Seq.empty)
         val existingCFlags = annotations.collect { case VerilatorCFlags(flags) => flags }.flatten

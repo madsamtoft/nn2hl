@@ -54,6 +54,7 @@ endif
 # The runner clears Make's jobserver/override flags. Preserve selected training
 # options and the Python environment for the existing preparation recipes.
 fpga-verify fpga-sweep: export PYTHON := $(PYTHON)
+fpga-verify fpga-sweep: export DUALPORT := $(DUALPORT)
 fpga-verify fpga-sweep: export DATASET := $(DATASET)
 fpga-verify fpga-sweep: export BATCH_SIZE := $(BATCH_SIZE)
 fpga-verify fpga-sweep: export EPOCHS := $(EPOCHS)

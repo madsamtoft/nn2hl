@@ -29,7 +29,7 @@ class ConvFeederHarness(p: Window, lanes: Int, weights: Vector[BigInt], biases: 
 }
 
 class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
-  behavior of "output-window partitioned scalar Conv execution"
+  behavior of "buffered output-channel scalar Conv execution"
   private val q = QuantizedTensorSpec("input", "int8", 8, true, 1.0, 0)
   private def values(n: Int): Vector[BigInt] = Vector.tabulate(n)(i => BigInt((i * 29 + 7) % 256 - 128))
   private val shapes = Seq(
@@ -37,7 +37,9 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
     Window(3,3,5,7,2,2,0), // stride and channel-spaced destinations
     Window(2,5,3,3,3,1,0), // output strides cross several channels
     Window(1,2,1,1,1,1,0), // empty assignments, singleton ROMs/reductions
-    Window(2,3,1,2,1,2,3)) // entirely padded windows; no physical activation reads
+    Window(2,3,1,2,1,2,3), // entirely padded windows; no physical activation reads
+    Window(2,6,7,9,2,3,1), // skipped rows and a partial channel group
+    Window(2,3,2,3,5,2,3)) // kernel larger than input; multiple padded cache rows
   private def fixture(p: Window, tail: Boolean): QuantizedModel = {
     val dir = Paths.get(s"build/parallel-conv/fixtures/${p.inChannels}-${p.outChannels}-${p.height}-${p.width}-${p.kernelSize}-${p.stride}-${p.padding}")
     Files.createDirectories(dir)
@@ -172,7 +174,20 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
           assert(broadcasts>0 && waits>0 && reads+broadcasts==p.outputs*p.taps)
           val fingerprint=trace.digest().map(b=>f"${b & 0xff}%02x").mkString
           info(s"CONV-PARAMETER-STRESS P=$lanes run=$run weights=$reads broadcasts=$broadcasts lane_waits=$waits cycles=$tick sha256=$fingerprint")
-          dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+          // Live requests during reset must neither consume activations nor
+          // issue parameter reads. The next run must still start cleanly.
+          dut.reset.poke(true.B)
+          for(l <- 0 until lanes) {
+            dut.io(l).in.valid.poke(true.B)
+            dut.io(l).out.ready.poke(true.B)
+          }
+          for(_ <- 0 until 2) {
+            for(l <- 0 until lanes) dut.io(l).in.ready.expect(false.B)
+            dut.traffic.weights.expect(0.U); dut.traffic.biases.expect(0.U)
+            dut.traffic.broadcasts.expect(0.U); dut.traffic.waits.expect(0.U)
+            dut.clock.step()
+          }
+          dut.reset.poke(false.B)
         }
       }
     }
@@ -192,11 +207,13 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
         dut.io.response.valid.poke(false.B); dut.io.response.bits.tag.poke(0.U)
         for(l <- 0 until lanes) { dut.io.response.bits.data(l).poke(0.S); dut.io.response.bits.laneValid(l).poke(false.B) }
         dut.clock.step()
-        for(run <- 0 until 3) {
+        for(run <- 0 until 4) {
           dut.io.start.poke(true.B); dut.clock.step(); dut.io.start.poke(false.B)
           val replies=mutable.Queue.empty[Reply]; val seen=mutable.Set.empty[Int]
-          var tick=0; var padding=0; var held=Option.empty[(Vector[BigInt],Vector[BigInt],Vector[Boolean],Boolean)]
-          while(!dut.io.drained.peek().litToBoolean && tick<30000 && (run!=0 || tick<40)) {
+          var tick=0; var padding=0; val reads=mutable.Set.empty[Int]; var held=Option.empty[(Vector[BigInt],Vector[BigInt],Vector[Boolean],Boolean)]
+          // Cancel once during refill and once with replay/results backpressured.
+          val abortAt=if(run==0) 40 else 200
+          while(!dut.io.drained.peek().litToBoolean && tick<30000 && (run>=2 || tick<abortAt)) {
             dut.io.read.ready.poke((tick%7!=1).B)
             val reply=replies.headOption.filter(_.due<=tick)
             dut.io.response.valid.poke(reply.nonEmpty.B)
@@ -210,7 +227,9 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
               val data=Vector.tabulate(lanes){ l =>
                 if(mask(l) && dut.io.read.bits.enable(l).peek().litToBoolean) {
                   val a=dut.io.read.bits.address(l).peek().litValue.toInt
-                  assert(a%21<15 && a<57); input(a/21*15+a%21)
+                  assert(a%21<15 && a<57)
+                  assert(!reads(a), s"Cached input address $a was fetched twice"); reads+=a
+                  input(a/21*15+a%21)
                 } else { if(mask(l)) padding+=1; dut.io.read.bits.padding(l).peek().litValue }
               }
               replies.enqueue(Reply(data,mask,tick+2+tick%9))
@@ -239,9 +258,10 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
             } else assert(held.isEmpty)
             dut.clock.step(); tick+=1
           }
-          if(run!=0) {
+          if(run>=2) {
             assert(seen.toSet==expected.indices.toSet); assert(replies.isEmpty)
-            assert(if(pad==0) padding==0 else padding>0)
+            assert(padding==0, "Padding is generated locally without activation reads")
+            assert(reads.size==p.elements, "Every input pixel is loaded once across channel-group replay")
             dut.io.drained.expect(true.B)
           }
           dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
@@ -287,17 +307,20 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  it should "elaborate P scalar cores and unique partitioned capacity with exactly 2P activation banks" in {
-    for(p <- Seq(2,4,8); channels <- Seq(1,3,9)) {
+  it should "elaborate P scalar cores and unique parameter capacity with scalar and dual-port activation banks" in {
+    for(p <- Seq(2,4,8); channels <- Seq(1,3,9); dual <- Seq(false,true)) {
       val w=Window(2,channels,3,5,2,1,0); val m=fixture(w,false)
-      val rtl=(new ChiselStage).emitChirrtl(Verification.withEnabled(false){new ModelExecutor(m,p)},
-        Array("--target-dir",s"build/parallel-conv/structure/p${p}c$channels"))
+      val rtl=(new ChiselStage).emitChirrtl(Verification.withEnabled(false){new BankedModelExecutor(m,p,NumericalPrecision.fromSystemProperties,dualPortActivation=dual)},
+        Array("--target-dir",s"build/parallel-conv/structure/p${p}c${channels}dual$dual"))
       def count(name:String)=rtl.linesIterator.map(_.trim.split("\\s+")).count(f =>
         f.length>=4 && f(0)=="inst" && f(2)=="of" && f(3).matches(name+"(?:_[0-9]+)?"))
-      assert(count("Conv")==p && count("StoredConv")==0 && count("ActivationBank")==2*p)
+      assert(count("Conv")==p && count("StoredConv")==0)
+      assert(count("ActivationBank")== (if(dual) 0 else 2*p))
+      assert(count("DualPortRAM")== (if(dual) p else 0))
       assert(count("ParameterMemory")==2*(p min channels))
       assert(count("ParameterMemoryBank")==2*(p min channels))
-      val depths="parameter DEPTH = ([0-9]+)".r.findAllMatchIn(rtl).map(_.group(1).toInt).sum
+      val depths=rtl.split("\n\n").filter(_.contains("defname = ParameterMemoryBank"))
+        .flatMap(block => "parameter DEPTH = ([0-9]+)".r.findAllMatchIn(block).map(_.group(1).toInt)).sum
       assert(depths==channels*(w.taps+1)); assert(!rtl.contains("div(") && !rtl.contains("rem("))
     }
   }

@@ -69,8 +69,10 @@ class ConvParameterDelivery(pattern: Window, p: Int, weights: Vector[BigInt], bi
     addresses(l).bias := channel >> bankBits
     addresses(l).first := io.in(l).bits.first
     channels(l) := channel
-    requests(l) := io.in(l).valid && io.out(l).ready && !reset.asBool
-    grants(l) := matches.map(_(l)).reduce(_ || _)
+    // Reset qualifies acceptance after arbitration, so stage-reset decoding
+    // does not traverse the winner selection and broadcast network.
+    requests(l) := io.in(l).valid && io.out(l).ready
+    grants(l) := matches.map(_(l)).reduce(_ || _) && !reset.asBool
     io.out(l).bits := io.in(l).bits
     io.out(l).valid := grants(l)
     io.in(l).ready := grants(l)
@@ -101,23 +103,28 @@ class ConvParameterDelivery(pattern: Window, p: Int, weights: Vector[BigInt], bi
   for (b <- 0 until banks) {
     if (weightPartitions(b).nonEmpty) {
       val arbiter = Module(new RRArbiter(new Address, p))
+      val selected = VecInit((0 until p).map { k =>
+        arbiter.io.in(k).valid && arbiter.io.chosen === k.U
+      })
       for (l <- 0 until p) {
         val bank = if (banks == 1) 0.U else channels(l)(bankBits - 1, 0)
         arbiter.io.in(l).valid := requests(l) && bank === b.U
         arbiter.io.in(l).bits := addresses(l)
         matches(b)(l) := arbiter.io.in(l).valid && (0 until p).map { k =>
-          arbiter.io.in(k).fire && sameAddress(l)(k)
+          selected(k) && sameAddress(l)(k)
         }.reduce(_ || _)
       }
-      arbiter.io.out.ready := true.B
+      // Freeze round-robin history during reset, as with reset-masked requests.
+      // Candidate selection above must not depend on this acceptance gate.
+      arbiter.io.out.ready := !reset.asBool
       val weightMem = Module(new ParameterMemory(weightBitWidth, weightPartitions(b).size,
         LinearParameterBanks.file(weightPartitions(b), weightBitWidth, ConvParameterBanks.directory)))
       val biasMem = Module(new ParameterMemory(biasBitWidth, biasPartitions(b).size,
         LinearParameterBanks.file(biasPartitions(b), biasBitWidth, ConvParameterBanks.directory)))
       weightMem.io.clock := clock; biasMem.io.clock := clock
-      weightMem.io.enable := arbiter.io.out.valid
+      weightMem.io.enable := arbiter.io.out.fire
       weightMem.io.address := arbiter.io.out.bits.weight
-      biasMem.io.enable := arbiter.io.out.valid && arbiter.io.out.bits.first
+      biasMem.io.enable := arbiter.io.out.fire && arbiter.io.out.bits.first
       biasMem.io.address := arbiter.io.out.bits.bias
       bankData(b).weight := weightMem.io.data.asSInt
       bankData(b).bias := biasMem.io.data.asSInt
@@ -135,6 +142,6 @@ class ConvParameterDelivery(pattern: Window, p: Int, weights: Vector[BigInt], bi
     t.weights := PopCount(weightReads.get)
     t.biases := PopCount(biasReads.get)
     t.broadcasts := PopCount(grants) - PopCount(weightReads.get)
-    t.waits := PopCount(requests.zip(grants).map { case (r, g) => r && !g })
+    t.waits := Mux(reset.asBool, 0.U, PopCount(requests.zip(grants).map { case (r, g) => r && !g }))
   }
 }

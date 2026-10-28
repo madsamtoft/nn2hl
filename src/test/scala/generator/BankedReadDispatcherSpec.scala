@@ -125,6 +125,65 @@ class BankedReadDispatcherSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   for (p <- Seq(2, 4, 8)) {
+    it should s"isolate request reservation from fabric ready and cancel queued work on reset at P=$p" in {
+      test(new BankedReadDispatcher(17, p, 8, 8))
+        .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+          def request(address: Int, valid: Boolean): Unit = {
+            for (l <- 0 until p) {
+              val r = dut.io.requests(l)
+              r.address(0).poke(address.U); r.enable(0).poke(true.B)
+              r.laneValid(0).poke(valid.B); r.paddingValue.poke(0.S)
+              r.first.poke(true.B); r.endGroup.poke(true.B); r.last.poke(true.B)
+              dut.io.operands(l).ready.poke(false.B)
+            }
+          }
+          dut.io.response.valid.poke(false.B); dut.io.response.bits.tag.poke(0.U)
+          for (l <- 0 until p) {
+            dut.io.response.bits.laneValid(l).poke(true.B)
+            dut.io.response.bits.data(l).poke((l - 10).S)
+          }
+          dut.io.read.ready.poke(false.B)
+          for (address <- 0 until 2) {
+            request(address, true)
+            dut.io.advance.foreach(_.expect(true.B))
+            dut.clock.step()
+          }
+          request(2, true)
+          dut.io.advance.foreach(_.expect(false.B))
+          dut.io.read.bits.address.foreach(_.expect(0.U))
+          // A full queue stays unavailable combinationally even when its head
+          // can retire. This is the timing boundary, not a fall-through slot.
+          dut.io.read.ready.poke(true.B)
+          dut.io.advance.foreach(_.expect(false.B))
+          dut.clock.step()
+          dut.io.read.bits.address.foreach(_.expect(1.U))
+          dut.io.advance.foreach(_.expect(true.B))
+          dut.clock.step() // simultaneous dequeue and enqueue, without a bubble
+          request(0, false)
+          dut.io.read.bits.address.foreach(_.expect(2.U))
+          dut.io.read.ready.poke(false.B)
+          dut.io.busy.expect(true.B)
+          dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+          dut.io.read.valid.expect(false.B); dut.io.busy.expect(false.B)
+          dut.io.reserved.foreach(_.expect(0.U))
+          request(9, true); dut.clock.step(); request(0, false)
+          dut.io.read.bits.address.foreach(_.expect(9.U))
+          dut.io.read.ready.poke(true.B); dut.io.read.valid.expect(true.B)
+          dut.clock.step()
+          dut.io.response.valid.poke(true.B); dut.clock.step()
+          dut.io.response.valid.poke(false.B)
+          for (l <- 0 until p) {
+            val out = dut.io.operands(l)
+            out.valid.expect(true.B); out.bits.data(0).expect((l - 10).S)
+            out.bits.first.expect(true.B); out.bits.endGroup.expect(true.B)
+            out.bits.last.expect(true.B); out.ready.poke(true.B)
+          }
+          dut.clock.step(); dut.io.busy.expect(false.B)
+        }
+    }
+  }
+
+  for (p <- Seq(2, 4, 8)) {
     it should s"broadcast one physical read into independently stalled scalar operand queues at P=$p" in {
       test(Verification.withEnabled(true) { new BankedLaneDeliveryHarness(p) })
         .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
