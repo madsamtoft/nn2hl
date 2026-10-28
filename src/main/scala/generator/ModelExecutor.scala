@@ -155,6 +155,9 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int,
     when(finished) { stageIndex := 0.U; state := load }
     io.status.busy := state =/= load || handler.io.load.busy
     io.status.done := RegNext(finished, false.B)
+    io.status.inferenceStarted := io.in.fire && io.in.bits.last
+    io.status.inferenceCompleted := (if (plan.stages.isEmpty) io.status.inferenceStarted else
+      state === execute && handler.io.write.completed && stageIndex === (plan.stages.size - 1).U)
     io.status.stage := stageIndex
     io.status.sourceIsB := handler.io.status.sourceIsB
     io.status.stageStarted := state === launch

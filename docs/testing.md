@@ -43,7 +43,7 @@ are different evidence. Artifacts and references come from [training](training.m
 | Chaining/shared execution | `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly model.SequentialExecutionSpec model.MemoryHandlerOperatorsSpec generator.SharedConvSpec generator.StoredConvSpec"` | Stalls, resets, layouts and stored fallback |
 | Banked execution | `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly memory.BankedActivationMemorySpec generator.BankedReadDispatcherSpec controller.LaneTraversalSpec model.ParallelExecutionSpec model.ParallelLinearSpec model.ParallelConvSpec"` | Lane assignment, banking, arbitration and completion |
 | Views/format transitions | `sbt "testOnly model.TensorViewSpec model.QuantizationTransitionSpec operators.RequantizeTest"` | View/compaction and numerical boundaries |
-| Production UART | `sbt -Dsimulator=verilator "testOnly fpga.UartSpec fpga.TensorUartBridgeSpec"` | Framing, backpressure, faults/reset, repeated requests at P=1/2/4 |
+| Production UART/cycles | `sbt -Dsimulator=verilator "testOnly fpga.InputQuantizerSpec fpga.UartSpec fpga.TensorUartBridgeSpec top.InferenceCyclesSpec"` | Framing, tensor + 8-byte metadata ordering, counter lifecycle, backpressure, faults/reset, repeated requests at P=1/2/4 |
 | Complete model | `make test-model MODEL=mnist PARALLELISM=1` | Saved-vector `top.ModelTopTest`; tensors, not UART |
 | Expanded model nodes | `make test-nodes MODEL=mnist PARALLELISM=1` | Every expanded node via `generator.ModelReferenceTest` |
 | Python suite | `python3 -B -m ci.run_python` | All discovered test modules; no FPGA access |
@@ -145,8 +145,8 @@ python3 -B -m verification.reference.provenance --model mnist_int8 --source inte
 ```
 
 Strict is the default. Only intentional historical **simulation** comparisons
-may use Make `ALLOW_LEGACY_REFERENCES=true`, sbt
-`-Dnn2hl.allowLegacyReferences=true`, or validator `--allow-legacy`. These report
+may use Make `LEGACY_REFERENCES=true`, sbt
+`-Dnn2hl.legacyReferences=true`, or validator `--allow-legacy`. These report
 `UNVERIFIED legacy compatibility` and missing guarantees while still checking
 all available identities and exact layouts. Contradictions, incomplete v2
 manifests, unsupported versions and in-progress markers cannot be bypassed.
@@ -231,3 +231,32 @@ Normal outputs include `test_run_dir/`, `target/`, generated RTL, artifacts and
 reference directories. `make clean` deletes artifacts, vectors, test resources
 and ordinary Vivado/build outputs; preserve evidence first. It does not remove
 unique physical verification report directories under `build/`.
+
+Raw-input coverage uses `fpga.InputQuantizerSpec`: all 256 conversions for three
+disposable calibrated QAT exports, exact byte encoding, stalls/reset and complete
+integer-model comparisons at P=1/2/4. It never retrains or replaces saved models.
+To replay an original MNIST sample with the existing saved classifier instead of
+the default synthetic full-tensor fixture, first generate a new paired sample
+with `scripts.generate_digits`, then run:
+
+```bash
+NN2HL_RAW_SAMPLES=build/uart-mnist-digit5 sbt -Dsimulator=verilator \
+  "testOnly fpga.InputQuantizerSpec"
+```
+
+The exhaustive three-classifier checks still run. The integration cases use the
+first validated paired sample and compare the quantized input boundary as well
+as the integer output. This is simulation, without board programming or UART
+hardware access. Serial bridge conversion/framing/metadata is checked separately
+by `fpga.TensorUartBridgeSpec`.
+
+For a bounded wrapper-only synthesis comparison using existing model artifacts:
+
+```bash
+sbt "Test / runMain fpga.InputQuantizerSynthesis mnist_int8 build/new-wrapper-comparison"
+```
+
+This emits matching P=1, 784-input/10-output UART wrappers with and without the
+selected model's table. Synthesize each `TensorUartBridge.sv` separately for
+`xc7a200tfbv484-2`, with a 10 ns `clock`, and compare utilization and input paths.
+It does not elaborate `ModelTop`, route a board design or program a device.

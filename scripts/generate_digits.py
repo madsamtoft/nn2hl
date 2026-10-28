@@ -170,6 +170,11 @@ def generate_uart_tests(output, digits, *, model, artifacts=ROOT / "artifacts",
 
             image.save(output / f"{digit}.png")
             np.save(output / f"{digit}.input-float.npy", float_input)
+            raw = np.asarray(image, dtype=np.uint8)
+            write_hex(output / f"{digit}.raw-u8.hex", raw)
+            (output / f"{digit}.raw-u8.bin").write_bytes(raw.tobytes(order="C"))
+            write_hex(output / f"{digit}.quantized-i8.hex", hardware_input)
+            (output / f"{digit}.quantized-i8.bin").write_bytes(hardware_input.tobytes(order="C"))
             write_hex(output / f"{digit}.hex", hardware_input)
             (output / f"{digit}.bin").write_bytes(hardware_input.tobytes(order="C"))
             write_hex(output / f"{digit}.expected.hex", integer_output)
@@ -215,6 +220,7 @@ def generate_uart_tests(output, digits, *, model, artifacts=ROOT / "artifacts",
     if pytorch:
         paths.append(artifacts / f"{model.removesuffix('_int8')}_qat.pt")
     report = {"model": model, "dataset": "MNIST", "split": "test",
+        "input_contract": "mnist-totensor-f32-v1",
         "preprocessing": "training.datasets.mnist_transform: ToTensor; float32 NCHW",
         "input_shape": metadata["inputs"][0]["shape"], "input_quantization": input_quant,
         "output_quantization": output_quant, "precision": config,

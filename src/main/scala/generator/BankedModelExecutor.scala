@@ -172,6 +172,9 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
   io.status.busy := Mux(state === load, loadPosition =/= 0.U || io.in.valid,
     state =/= configureLoad || io.in.valid)
   io.status.done := RegNext(finished, false.B)
+  io.status.inferenceStarted := state === waitLoad && fabric.io.completed
+  io.status.inferenceCompleted := (if (plan.stages.isEmpty) io.status.inferenceStarted else
+    state === execute && fabric.io.completed && stageIndex === (plan.stages.size - 1).U)
   io.status.stage := stageIndex
   io.status.sourceIsB := fabric.io.sourceIsB
   io.status.stageStarted := state === launch && fabric.io.configure.fire

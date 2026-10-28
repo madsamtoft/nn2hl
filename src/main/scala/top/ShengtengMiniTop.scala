@@ -8,9 +8,8 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Paths}
 
 /** Physical board boundary: 50 MHz input, active-low reset, one internal domain. */
-class ShengtengMiniTop(modelName: String, parallelism: Int, clockFrequencyHz: Int = 100000000,
-                     baudRate: Int = 115200,
-                     precision: NumericalPrecision = NumericalPrecision.fromSystemProperties) extends RawModule {
+class ShengtengMiniTop(modelName: String, parallelism: Int, clockFrequencyHz: Int = 100000000, baudRate: Int = 115200,
+                     precision: NumericalPrecision = NumericalPrecision.fromSystemProperties, inputTable: Option[Seq[Int]] = None) extends RawModule {
   val FPGA_CLK = IO(Input(Clock()))
   val RESET = IO(Input(Bool()))
   val UART1_RX = IO(Input(Bool()))
@@ -20,7 +19,7 @@ class ShengtengMiniTop(modelName: String, parallelism: Int, clockFrequencyHz: In
   clockGenerator.io.clk_in := FPGA_CLK
   clockGenerator.io.reset := !RESET
 
-  val design = Module(new FPGATop(modelName, parallelism, clockFrequencyHz, baudRate, precision))
+  val design = Module(new FPGATop(modelName, parallelism, clockFrequencyHz, baudRate, precision, inputTable))
   design.FPGA_CLK := clockGenerator.io.clk_out
   // FPGATop owns asynchronous assertion and two-flop synchronous release.
   design.RESET := !RESET || !clockGenerator.io.locked
@@ -29,8 +28,8 @@ class ShengtengMiniTop(modelName: String, parallelism: Int, clockFrequencyHz: In
 }
 
 object ShengtengMiniTop extends App {
-  require(args.length >= 2 && args.length <= 5,
-    "Usage: runMain top.ShengtengMiniTop model parallelism [outputMHz] [baudRate] [targetDir]")
+  require(args.length >= 2 && args.length <= 7,
+    "Usage: runMain top.ShengtengMiniTop model parallelism [outputMHz] [baudRate] [targetDir] [inputMode] [inputContract]")
   val modelName = args(0)
   val parallelism = args(1).toInt
   val frequency = BigDecimal(args.lift(2).getOrElse("100")) * 1000000
@@ -38,8 +37,11 @@ object ShengtengMiniTop extends App {
     "Output frequency must be a positive integral number of Hz fitting Int")
   val baudRate = args.lift(3).map(_.toInt).getOrElse(115200)
   val targetDir = args.lift(4).getOrElse(s"generated/fpga/$modelName/p$parallelism")
-  (new ChiselStage).emitSystemVerilog(new ShengtengMiniTop(modelName, parallelism, frequency.toInt, baudRate),
+  val inputConfiguration = fpga.InputConfiguration.generate(modelName, args.lift(5).getOrElse("quantized"), args.lift(6))
+  (new ChiselStage).emitSystemVerilog(new ShengtengMiniTop(modelName, parallelism, frequency.toInt, baudRate,
+    inputTable = fpga.InputConfiguration.table(inputConfiguration)),
     Array("--target-dir", targetDir))
+  Files.write(Paths.get(targetDir, "input-config.json"), inputConfiguration.getBytes(StandardCharsets.UTF_8))
   // Direct Vivado builds must reject RTL with a stale UART clock divisor.
   Files.write(Paths.get(targetDir, "clock-output-hz.txt"),
     s"${frequency.toInt}\n".getBytes(StandardCharsets.US_ASCII))

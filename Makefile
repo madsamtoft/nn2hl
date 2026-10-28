@@ -74,12 +74,12 @@ compile-model:
 	@if $(PYTHON) -m scripts.fpga_identity $(RTL_IDENTITY_ARGS) --check >/dev/null 2>&1; then \
 		echo "Reusing RTL: $(FPGA_RTL_DIR)"; \
 	else \
-		if $(SBT) "runMain top.$(FPGA_TOP) $(QUANT_MODEL) $(PARALLELISM) $(CLOCK_OUTPUT_MHZ) $(FPGA_BAUD_RATE) $(FPGA_RTL_DIR)" && \
+		if PYTHON="$(PYTHON)" $(SBT) "runMain top.$(FPGA_TOP) $(QUANT_MODEL) $(PARALLELISM) $(CLOCK_OUTPUT_MHZ) $(FPGA_BAUD_RATE) $(FPGA_RTL_DIR) $(FPGA_INPUT_MODE) $(FPGA_INPUT_CONTRACT)" && \
 			$(PYTHON) -m scripts.fpga_identity $(RTL_IDENTITY_ARGS); then :; \
 		else rm -f "$(FPGA_BUILD_ROOT)/board/build-receipt.txt"; exit 1; fi; \
 	fi
 
-RTL_IDENTITY_ARGS = --model "$(QUANT_MODEL)" --parallelism $(PARALLELISM) --dualport $(DUALPORT) --rtl-dir "$(FPGA_RTL_DIR)" --baud $(FPGA_BAUD_RATE) --requantize $(REQUANTIZE_FRACTIONAL_BITS) --softmax $(SOFTMAX_FRACTIONAL_BITS)
+RTL_IDENTITY_ARGS = --model "$(QUANT_MODEL)" --parallelism $(PARALLELISM) --dualport $(DUALPORT) --rtl-dir "$(FPGA_RTL_DIR)" --baud $(FPGA_BAUD_RATE) --requantize $(REQUANTIZE_FRACTIONAL_BITS) --softmax $(SOFTMAX_FRACTIONAL_BITS) --input-mode $(FPGA_INPUT_MODE) $(if $(FPGA_INPUT_CONTRACT),--input-contract $(FPGA_INPUT_CONTRACT))
 
 # ============================================================================
 # Individual Tests

@@ -138,6 +138,9 @@ class ExecutionControl extends Bundle {
 class ExecutionStatus(stages: Int) extends Bundle {
   val busy = Bool()
   val done = Bool()
+  // Pulses at whole-tensor memory ownership boundaries, before output drain.
+  val inferenceStarted = Bool()
+  val inferenceCompleted = Bool()
   val stage = UInt(math.max(1, log2Ceil(stages max 1)).W)
   val sourceIsB = Bool()
   val stageStarted = Bool()

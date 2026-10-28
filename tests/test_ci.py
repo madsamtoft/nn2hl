@@ -65,7 +65,7 @@ class CiTest(unittest.TestCase):
         self.assertEqual(workflow['on']['push']['branches'], ['main'])
         self.assertEqual(workflow['on']['pull_request']['branches'], ['main'])
         self.assertIn('workflow_dispatch', workflow['on'])
-        self.assertEqual(set(workflow['jobs']), {'python', 'scala', 'models'})
+        self.assertEqual(set(workflow['jobs']), {"python-tests", "fixtures", "scala", "models"})
         model_commands = '\n'.join(step.get('run', '') for step in workflow['jobs']['models']['steps'])
         for p in (2, 4):
             self.assertIn(f'python -m ci.run_scala model --model ci_chain_int8 --source integer --parallelism {p}',

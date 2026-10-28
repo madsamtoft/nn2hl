@@ -40,6 +40,8 @@ UART_BAUD ?= $(FPGA_BAUD_RATE)
 UART_TIMEOUT ?= 30
 FPGA_STAGE_TIMEOUT ?= 7200
 PARALLELISMS ?= 1 2 4
+FPGA_UART_SAMPLES ?=
+FPGA_UART_IDENTITY ?=
 FPGA_REPORT_DIR ?=
 FPGA_RECOVERIES ?= 1
 
@@ -60,6 +62,8 @@ fpga-verify fpga-sweep: export LEARNING_RATE := $(LEARNING_RATE)
 fpga-verify fpga-sweep: export DEVICE := $(DEVICE)
 verify-uart fpga-verify fpga-sweep:
 	$(PYTHON) -m scripts.fpga_verify $(if $(filter verify-uart,$@),uart,$(if $(filter fpga-verify,$@),verify,sweep)) \
+		--input-mode $(FPGA_INPUT_MODE) $(if $(FPGA_INPUT_CONTRACT),--input-contract $(FPGA_INPUT_CONTRACT)) \
+		$(if $(FPGA_UART_SAMPLES),--samples "$(FPGA_UART_SAMPLES)") $(if $(FPGA_UART_IDENTITY),--identity "$(FPGA_UART_IDENTITY)") \
 		--models $(if $(filter fpga-sweep,$@),$(MODELS),$(MODEL)) \
 		$(if $(filter fpga-sweep,$@),,--quant-model "$(QUANT_MODEL)") \
 		--parallelisms $(if $(filter fpga-sweep,$@),$(PARALLELISMS),$(PARALLELISM)) \

@@ -9,8 +9,7 @@ proc ooc::run {} {
     set init_files [project::parameter_files $sources]
     set period [cfg::require CLOCK_PERIOD_NS]
     if {![string is double -strict $period] || $period <= 0} { error "CLOCK_PERIOD_NS must be positive" }
-    set threads [cfg::require THREADS]
-    if {![string is integer -strict $threads] || $threads < 1} { error "THREADS must be positive" }
+    set threads [cfg::threads SYNTH_THREADS]
     file mkdir [file join $build_dir reports]
     set clock_xdc [file join $build_dir core_clock.xdc]
     set fd [open $clock_xdc w]
