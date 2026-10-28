@@ -9,7 +9,7 @@ import interfaces._
 import memory._
 import model._
 
-/** Output-channel groups share a streamed cached activation window. Each lane owns
+/** Output-channel groups share one buffered activation window. Each lane owns
   * complete reductions and its unique channel-partitioned parameter ROMs.
   * The activation broadcast tracks acceptance separately for every lane.
   */

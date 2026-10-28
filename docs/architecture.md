@@ -29,7 +29,7 @@ Paths below are relative to `src/main/scala/` unless stated otherwise.
 
 - `ExecutionPlan` requires one input/output, batch size 1, and a single live tensor chain. Branches and skip connections require tensor-lifetime allocation beyond the current two-buffer scheme.
 - Each stage contains a memory-backed or sequential operator followed by compatible element-wise operators. `ModelExecutor` shares two activation tensor memories and switches ownership after the stage completes its final write.
-- Parallelism must be a positive power of two. P=1 retains the original scheduler; P=2/4/8 run independent scalar Conv/Linear/MaxPool/sequential chains with shared partitioned banks. `config.mk` still defaults to P=1. The earlier direct-window P=8 implementation had exact MNIST and focused protocol coverage, but failed routed 100 MHz setup timing; see [P=8 validation](archive/parallel-p8-validation.md). Buffered Conv and pipelined Linear require their own physical implementation evidence. Higher powers remain structural elaboration coverage only.
+- Parallelism must be a positive power of two. P=1 retains the original scheduler and cycles; P=2/4/8 run independent scalar Conv/Linear/MaxPool/sequential chains with shared partitioned banks. `config.mk` still defaults to P=1. The earlier direct-window P=8 implementation had exact MNIST and focused protocol coverage, but failed routed 100 MHz setup timing; see [P=8 validation](archive/parallel-p8-validation.md). Buffered Conv requires its own physical implementation evidence. Higher powers remain structural elaboration coverage only.
 - Softmax retains one complete scalar chain per stage in banked configurations, reported explicitly during elaboration. It must retain complete normalization groups. Unsupported scalar operator attributes still fail the existing validation rather than silently changing arithmetic.
 - P=1 convolution stages share a scalar `WindowControl`. Banked scalar fallbacks use their original traversal with reserved activation responses. Banked Conv uses `BufferedConvControl`; other parallel traversal uses `LaneTraversal`.
 - Default activations/weights are signed INT8; biases/accumulators are INT32. Preserve quantization, rounding, shapes, and stream handshake semantics across hardware and software references.
@@ -39,13 +39,10 @@ Operators implement computation; scheduling, storage ownership, and traversal be
 `operators.Conv(taps)` and `operators.Linear(inFeatures)` are independently usable
 scalar arithmetic cores with external `ScalarParameterResponse` inputs. A matching
 weight, and bias for a first operand, must arrive one cycle after input acceptance.
-Both cores accept one operand per clock when output capacity is available and
-retain synchronous parameter responses if an operand stalls. Linear exports its
-input-acceptance position as `LinearParameterProgress`; its weight and bias-neuron
-addresses advance on accepted input, allowing consecutive neurons without a
-mandatory drain pause. With no stalls, the last operand drains in two clocks.
-`generator.StoredConv` and `StoredLinear` own the P=1 parameter ROMs and global
-parameter traversal; Linear's acceptance-based progression also applies at P=1.
+Conv retains its response-hold registers; Linear retains its capture/commit/drain
+pipeline and exports its local feature/consume event as `LinearParameterProgress`.
+`generator.StoredConv` and `StoredLinear` own the original P=1 parameter ROMs and
+global parameter traversal without adding registers or changing enabled addresses.
 `NodeBuilder` uses those compatibility adapters. Banked scalar lanes use shared external parameter delivery rather than
 replicating these full-ROM adapters.
 
@@ -60,23 +57,19 @@ every cycle. Reset cancels queued requests, metadata and operand reservations.
 Banked Conv uses `BufferedConvStage` with unchanged scalar `operators.Conv`
 cores. Lane l owns output channels l, l+P, ...; spatial positions are processed
 in row-major order. `BufferedConvControl` refills only missing input rows into
-`memory.ConvWindowStorage`, streams synchronous cached tap reads through a reserved
-operand queue, and broadcasts each tap across a group of output channels. Each
-lane acknowledges a tap independently; the queued operand and metadata remain
-stable until every active recipient accepts it. Uneven groups mask absent
-channels, including C_out<P.
+`memory.ConvWindowStorage`, snapshots one complete input-channel/kernel reduction,
+and broadcasts each tap across a group of output channels. Each lane acknowledges
+a tap independently; the snapshot and metadata remain stable until every active
+recipient accepts it. Uneven groups mask absent channels, including C_out<P.
 
-The cache has kernel-height row slots plus one spare, each retaining all input
-channels and partitioned by column for P-wide refill writes. Tagged rows support
-padding, stride and channel-spaced input storage without duplicating the input tensor.
-Padding is generated locally. Cached tap reads can issue every clock, including
-across output-channel groups and spatial positions, without preparing a complete
-window snapshot first. A separate refill engine prefetches the next output row's
-missing input rows into slots outside the current kernel-height range. Slot tags
-become valid only after the row's final response commits. This hides row refill
-when it finishes in time; startup, insufficient refill bandwidth, and output
-backpressure can still introduce waits. Low output-channel counts can leave MAC
-lanes idle. Simulation throughput does not establish FPGA timing.
+The cache has kernel-height row slots, each retaining all input channels and
+partitioned by column for P-wide refill writes. Tagged rows support padding,
+stride and channel-spaced input storage without duplicating the input tensor.
+Padding is generated locally. A synchronous cache read copies each tap into a
+register window snapshot, which is replayed for all output-channel groups before
+moving spatially. Refilling and snapshotting are serialized with replay in this
+initial implementation; it does not promise a cycle or FPGA timing improvement.
+Low output-channel counts can leave MAC lanes idle.
 
 Weights/biases remain uniquely partitioned by output channel modulo P. Each active
 lane reads its own ROM on scalar acceptance, preserving the one-cycle parameter

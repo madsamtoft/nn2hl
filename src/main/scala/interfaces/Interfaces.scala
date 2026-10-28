@@ -178,7 +178,7 @@ class ScalarParameterResponse(weightWidth: Int, biasWidth: Int) extends Bundle {
   val bias = SInt(biasWidth.W)
 }
 
-/** Linear's local input-acceptance event. Address generation stays outside the
+/** Linear's existing local consume event. Address generation stays outside the
   * arithmetic operator; feature is a reduction position, not an output identity.
   * last is meaningful on valid and denotes the lane-local final reduction.
   */

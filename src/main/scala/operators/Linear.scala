@@ -7,71 +7,90 @@ import stream.TensorStream.counterWidth
 import operators.common.MAC
 import config.HardwareConfig._
 
-/** One scalar dot-product MAC accepts a feature every clock when output space
-  * is available. Registered operands align with synchronous parameter responses;
-  * a completed neuron may leave while the next neuron starts accumulating.
+/** Scalar dot-product arithmetic. Traversal and parameter addressing are external.
+  * last marks the final assigned neuron, independent of its global identity.
   */
 class Linear(inFeatures: Int) extends Module {
   require(inFeatures > 0)
   require(activationBitWidth == weightBitWidth, "MAC currently requires equal activation and weight widths")
+
   val io = IO(new TraversalOperatorIO(1, activationBitWidth, accumulatorBitWidth))
+
+  val readOperands :: accumulate :: drainMac :: waitMacResult :: Nil = Enum(4)
+  val state = RegInit(readOperands)
+
+  val inFeature = RegInit(0.U(counterWidth(inFeatures).W))
+  private val operands = Reg(chiselTypeOf(io.in.bits))
+  io.in.ready := state === readOperands
+  private val readFire = io.in.fire
+  when(readFire) { operands := io.in.bits }
+  private val firstAcc = operands.first
+  private val lastAcc = operands.endGroup
+  private val finalOutputBeat = operands.last
+
   val parameters = IO(Input(new ScalarParameterResponse(weightBitWidth, biasBitWidth)))
   val parameterProgress = IO(Output(new LinearParameterProgress(inFeatures)))
-  private val feature = RegInit(0.U(counterWidth(inFeatures).W))
-  private val operands = Reg(chiselTypeOf(io.in.bits))
-  private val operandsValid = RegInit(false.B)
-  private val resultValid = RegInit(false.B)
-  private val resultLast = RegInit(false.B)
-  private val resultLaneValid = RegInit(false.B)
-  private val groupBias = RegInit(0.S(biasBitWidth.W))
-  private val resultBias = RegInit(0.S(biasBitWidth.W))
-  private val step = !resultValid || io.out.ready
-  io.in.ready := step && !reset.asBool
-  // Parameter addresses advance on acceptance, so the next enabled read already
-  // has its own feature/neuron address even during consecutive input transfers.
-  parameterProgress.valid := io.in.fire
-  parameterProgress.feature := feature
-  parameterProgress.last := io.in.bits.last
+  parameterProgress.valid := state === accumulate
+  parameterProgress.feature := inFeature
+  parameterProgress.last := finalOutputBeat
+  val weightRead = parameters.weight
+  val biasRead = parameters.bias
+  val biasReg = RegInit(0.S(biasBitWidth.W))
 
-  private val parametersHeld = RegInit(false.B)
-  private val savedWeight = Reg(SInt(weightBitWidth.W))
-  private val savedBias = Reg(SInt(biasBitWidth.W))
-  when(operandsValid && !step && !parametersHeld) {
-    savedWeight := parameters.weight
-    savedBias := parameters.bias
-    parametersHeld := true.B
+  // Bias arrives one cycle after the first read request.
+  when(state === accumulate && firstAcc) {
+    biasReg := biasRead
   }
-  private val weight = Mux(parametersHeld, savedWeight, parameters.weight)
-  private val bias = Mux(parametersHeld, savedBias, parameters.bias)
+
+  // Accepted stream values are registered alongside the synchronous parameter reads.
+  // Capture the ROM response on the alternate feature clock. The held operands
+  // remain available until the next acceptance, which may coincide with the MAC
+  // commit. Only the final feature needs a drain clock before exposing its sum.
+  private val weightReg = RegEnable(weightRead, state === accumulate)
+  private val macPending = RegNext(state === accumulate && operands.laneValid(0), false.B)
   val mac = Module(new MAC(activationBitWidth, accumulatorBitWidth))
   mac.io.xInput := operands.data(0)
-  mac.io.yInput := weight
-  mac.io.first := operands.first
-  mac.io.enable := step && operandsValid && operands.laneValid(0)
-  io.out.valid := resultValid
-  io.out.bits.data(0) := mac.io.result + resultBias.pad(accumulatorBitWidth)
-  io.out.bits.laneValid(0) := resultLaneValid
-  io.out.bits.last := resultLast
+  mac.io.yInput := weightReg
+  mac.io.enable := macPending
+  mac.io.first := firstAcc
 
-  when(step) {
-    parametersHeld := false.B
-    operandsValid := io.in.fire
-    when(io.in.fire) { operands := io.in.bits }
-    resultValid := operandsValid && operands.endGroup
-    when(operandsValid) {
-      when(operands.first) { groupBias := bias }
-      when(operands.endGroup) {
-        resultBias := Mux(operands.first, bias, groupBias)
-        resultLaneValid := operands.laneValid(0)
-        resultLast := operands.last
+  io.out.valid := state === waitMacResult
+  io.out.bits.data(0) := mac.io.result + biasReg.pad(accumulatorBitWidth)
+  io.out.bits.laneValid(0) := operands.laneValid(0)
+  io.out.bits.last := finalOutputBeat
+
+  // Controller
+  switch(state) {
+    // Accept the next traversal beat and launch its parameter reads.
+    is(readOperands) {
+      when(readFire) {
+        state := accumulate
       }
     }
-  }
-  when(io.in.fire) {
-    assert(io.in.bits.first === (feature === 0.U), "Parameter sequence must start with its input group")
-    assert(io.in.bits.endGroup === (feature === (inFeatures - 1).U), "Parameter sequence must end with its input group")
-    assert(!io.in.bits.last || io.in.bits.endGroup, "Lane final must end a reduction")
-    feature := Mux(io.in.bits.endGroup, 0.U, feature + 1.U)
+
+    // Consume the input feature and corresponding weights
+    is(accumulate) {
+      assert(firstAcc === (inFeature === 0.U), "Parameter sequence must start with its input group")
+      assert(lastAcc === (inFeature === (inFeatures - 1).U), "Parameter sequence must end with its input group")
+      when(lastAcc) {
+        inFeature := 0.U
+        state := drainMac
+      }.otherwise {
+        inFeature := inFeature + 1.U
+        state := readOperands
+      }
+    }
+
+    is(drainMac) {
+      state := waitMacResult
+    }
+
+    // Hold completed outputs until downstream accepts them.
+    is(waitMacResult) {
+      when(io.out.fire) {
+        state := readOperands
+      }
+    }
   }
   StreamChecks.assertStable(io.out)
 }

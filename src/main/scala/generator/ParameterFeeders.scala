@@ -56,8 +56,9 @@ class StoredConv(inChannels: Int, outChannels: Int, height: Int, width: Int, ker
   }
 }
 
-/** Enabled one-cycle ROMs follow accepted Linear features. Address and neuron
-  * counters prepare the next read while the core consumes the current response.
+/** Original enabled one-cycle ROMs and address updates, with no added buffering.
+  * Linear's consume notification preserves the non-power-of-two address cone:
+  * it advances on the original accumulate clock, independently of ROM enable.
   */
 class StoredLinear(inFeatures: Int, outFeatures: Int, weightFile: String, biasFile: String) extends Module {
   require(inFeatures > 0 && outFeatures > 0)
@@ -84,7 +85,5 @@ class StoredLinear(inFeatures: Int, outFeatures: Int, weightFile: String, biasFi
   biasMem.io.address := outputIndex
   core.parameters.weight := weightMem.io.data.asSInt
   core.parameters.bias := biasMem.io.data.asSInt
-  when(io.in.fire && io.in.bits.endGroup) {
-    outputIndex := Mux(io.in.bits.last, 0.U, outputIndex + 1.U)
-  }
+  when(io.out.fire) { outputIndex := Mux(io.out.bits.last, 0.U, outputIndex + 1.U) }
 }
