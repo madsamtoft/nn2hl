@@ -79,6 +79,77 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
       if(tail) clampSigned(divideRoundEven(raw max BigInt(0),65536)-3,8) else raw
     }
 
+  it should "pipeline snapshot reads and cancel partial or just completed snapshots on reset" in {
+    val p = Window(1, 5, 3, 3, 3, 1, 0)
+    val lanes = 4
+    test(new control.BufferedConvControl(p, lanes, 64, 8, StorageLayout.Packed, 8)) {
+      dut =>
+        case class Reply(data: Vector[BigInt], mask: Vector[Boolean], due: Int)
+        dut.clock.setTimeout(0)
+        dut.io.start.poke(false.B); dut.io.advance.poke(false.B)
+        dut.io.read.ready.poke(false.B); dut.io.response.valid.poke(false.B)
+        dut.io.response.bits.tag.poke(0.U)
+        for (l <- 0 until lanes) {
+          dut.io.response.bits.data(l).poke(0.S)
+          dut.io.response.bits.laneValid(l).poke(false.B)
+        }
+        dut.clock.step()
+        // Reset with a response pending, at final response capture, and on the
+        // first replay clock. Every restart uses different signed input data.
+        for ((cancel, run) <- Seq(5, 10, 11, -1, -1).zipWithIndex) {
+          val input = values(p.elements).map(x => if (run % 2 == 0) x else -x - 1)
+          val replies = mutable.Queue.empty[Reply]
+          dut.io.start.poke(true.B); dut.clock.step(); dut.io.start.poke(false.B)
+          var tick = 0; var finalRefill = -1; var received = 0
+          var firstReplay = -1
+          while (tick < 300 && !dut.io.drained.peek().litToBoolean &&
+            !(cancel >= 0 && finalRefill >= 0 && tick - finalRefill == cancel)) {
+            dut.io.read.ready.poke((tick % 5 != 1).B)
+            val reply = replies.headOption.filter(_.due <= tick)
+            dut.io.response.valid.poke(reply.nonEmpty.B)
+            for (l <- 0 until lanes) {
+              dut.io.response.bits.data(l).poke(reply.map(_.data(l)).getOrElse(BigInt(0)).S)
+              dut.io.response.bits.laneValid(l).poke(reply.exists(_.mask(l)).B)
+            }
+            val advance = tick % 4 == 0
+            dut.io.advance.poke(advance.B)
+            if (dut.io.read.valid.peek().litToBoolean && dut.io.read.ready.peek().litToBoolean) {
+              val mask = dut.io.read.bits.laneValid.map(_.peek().litToBoolean).toVector
+              val data = Vector.tabulate(lanes)(l => if (mask(l))
+                input(dut.io.read.bits.address(l).peek().litValue.toInt) else BigInt(0))
+              replies.enqueue(Reply(data, mask, tick + 3))
+            }
+            if (reply.nonEmpty && dut.io.response.ready.peek().litToBoolean) {
+              replies.dequeue()
+              if (reply.get.data.head == input(6)) finalRefill = tick
+            }
+            if (dut.io.valid.peek().litToBoolean) {
+              if (firstReplay < 0) {
+                firstReplay = tick
+                assert(firstReplay - finalRefill == p.taps + 2,
+                  "nine requests plus final capture must take ten snapshot clocks")
+              }
+              dut.io.position.expect(0.U)
+              dut.io.tap.expect((received % p.taps).U)
+              dut.io.group.expect((received / p.taps).U)
+              dut.io.operand.expect(input(received % p.taps).S)
+              if (advance) received += 1
+            }
+            dut.clock.step(); tick += 1
+          }
+          if (cancel < 0) {
+            assert(received == 2 * p.taps && replies.isEmpty)
+            dut.io.drained.expect(true.B)
+          } else assert(finalRefill >= 0 && tick - finalRefill == cancel)
+          dut.reset.poke(true.B)
+          dut.io.response.valid.poke(false.B)
+          dut.io.valid.expect(false.B)
+          dut.clock.step(2); dut.reset.poke(false.B)
+          dut.io.valid.expect(false.B)
+        }
+    }
+  }
+
   it should "gate buffered Conv telemetry independently of verification" in {
     val m = fixture(Window(2, 3, 5, 7, 3, 1, 1), true)
     for (verification <- Seq(false, true); profiling <- Seq(false, true)) {

@@ -29,7 +29,7 @@ class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
     val position = Output(UInt(bits(p.outputHeight * p.outputWidth).W))
     val drained = Output(Bool())
   })
-  val idle :: checkRows :: loadRow :: waitRow :: snapshotRequest :: snapshotResponse :: replay :: done :: Nil = Enum(8)
+  val idle :: checkRows :: loadRow :: waitRow :: snapshotRequest :: snapshotDrain :: replay :: done :: Nil = Enum(8)
   val state = RegInit(idle)
   val ox = RegInit(0.U(bits(p.outputWidth).W))
   val oy = RegInit(0.U(bits(p.outputHeight).W))
@@ -108,17 +108,26 @@ class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
   val sx = (ox * p.stride.U).zext - p.padding.S + kx.zext
   val inside = sy >= 0.S && sy < p.height.S && sx >= 0.S && sx < p.width.S
   val matches = VecInit((0 until p.kernelSize).map(s => populated(s) && tags(s).zext === sy))
-  cache.io.read := state === snapshotRequest && inside
+  // The local SyncReadMem accepts every enabled read and returns it one
+  // clock later. Padding follows the same metadata pipeline without a RAM read.
+  // This protocol is independent of the variable-latency row-refill interface.
+  val issueSnapshot = state === snapshotRequest && !reset.asBool
+  val snapshotPending = RegNext(issueSnapshot, false.B)
+  val responseIndex = RegEnable(index, issueSnapshot)
+  val responseInside = RegEnable(inside, issueSnapshot)
+  cache.io.read := issueSnapshot && inside
   cache.io.readSlot := PriorityEncoder(matches.asUInt)
   cache.io.readWord := ic * words.U + (sx.asUInt >> log2Ceil(lanes))
   cache.io.readBank := sx.asUInt.pad(bits(lanes))(bits(lanes) - 1, 0)
-  cache.io.snapshotWrite := (state === snapshotRequest && !inside) || state === snapshotResponse
-  cache.io.snapshotIndex := index
-  cache.io.snapshotData := Mux(state === snapshotResponse, cache.io.readData, 0.S)
+  cache.io.snapshotWrite := snapshotPending && !reset.asBool
+  cache.io.snapshotIndex := responseIndex
+  cache.io.snapshotData := Mux(responseInside, cache.io.readData, 0.S)
   cache.io.tap := tap
-  def nextSnapshot(): Unit = {
+  when(issueSnapshot) {
+    when(inside) { assert(matches.asUInt.orR, "Window row must be loaded before snapshot") }
     when(index === (p.taps - 1).U) {
-      index := 0.U; ic := 0.U; ky := 0.U; kx := 0.U; state := replay
+      index := 0.U; ic := 0.U; ky := 0.U; kx := 0.U
+      state := snapshotDrain
     }.otherwise {
       index := index + 1.U
       when(kx === (p.kernelSize - 1).U) {
@@ -126,16 +135,14 @@ class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
         when(ky === (p.kernelSize - 1).U) { ky := 0.U; ic := ic + 1.U }
           .otherwise { ky := ky + 1.U }
       }.otherwise { kx := kx + 1.U }
-      state := snapshotRequest
     }
   }
-  when(state === snapshotRequest) {
-    when(inside) {
-      assert(matches.asUInt.orR, "Window row must be loaded before snapshot")
-      state := snapshotResponse
-    }.otherwise { nextSnapshot() }
+  // The final response writes the snapshot on this edge; replay is visible
+  // only in the following cycle, after every tap has been captured.
+  when(snapshotPending && !reset.asBool && responseIndex === (p.taps - 1).U) {
+    assert(state === snapshotDrain)
+    state := replay
   }
-  when(state === snapshotResponse) { nextSnapshot() }
   io.valid := state === replay && !reset.asBool
   io.operand := cache.io.operand
   io.tap := tap; io.group := group; io.position := position
