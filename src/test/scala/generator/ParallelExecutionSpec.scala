@@ -127,15 +127,31 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  for (p <- Seq(1, 2, 4, 8); pool <- Seq(false, true); stalls <- Seq(false, true)) {
-    it should s"preserve scalar chains and assigned windows with stalls=$stalls and repeated models at P=$p pool=$pool" in {
+  for (p <- Seq(1, 2, 4, 8); pool <- Seq(false, true)) {
+    it should s"preserve scalar chains and assigned windows with both stall schedules and repeated models at P=$p pool=$pool" in {
       val model = fixture(pool)
       if (p == 1) test(new ModelExecutor(model, p)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
-        exercise(dut.clock, dut.io, model, p, None, pool, stalls)
+        for (stalls <- Seq(false, true)) {
+          withClue(s"P=$p pool=$pool stalls=$stalls: ") {
+            info(s"SCENARIO preserve scalar chains and assigned windows with stalls=$stalls and repeated models at P=$p pool=$pool")
+            // Independent schedules begin from reset; exercise retains two consecutive inferences.
+            dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B)
+            dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+            exercise(dut.clock, dut.io, model, p, None, pool, stalls)
+          }
+        }
       } else test(Verification.withEnabled(true) {
         Profiling.withEnabled(true) { new BankedModelExecutor(model, p, NumericalPrecision.fromSystemProperties) }
       }).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
-        exercise(dut.clock, dut.io, model, p, dut.metrics, pool, stalls)
+        for (stalls <- Seq(false, true)) {
+          withClue(s"P=$p pool=$pool stalls=$stalls: ") {
+            info(s"SCENARIO preserve scalar chains and assigned windows with stalls=$stalls and repeated models at P=$p pool=$pool")
+            // Independent schedules begin from reset; exercise retains two consecutive inferences.
+            dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B)
+            dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+            exercise(dut.clock, dut.io, model, p, dut.metrics, pool, stalls)
+          }
+        }
       }
     }
   }
