@@ -372,10 +372,13 @@ and `Vector 0: execution=` are the extraction points. Native commands initially
 failed on the sandboxed sbt boot lock; the benchmarks were rerun with approved
 cache/tool access. No dependencies were installed.
 
-Instrumentation requires `nn2hl.verify=true` here: the new buffered child gates
-its traffic ports on Verification while its wrapper gates them on Profiling.
+At the investigated revision, instrumentation required `nn2hl.verify=true`:
+the buffered child gated its traffic ports on Verification while its wrapper
+gated them on Profiling.
 Profiling without verification would dereference absent child ports. That
-diagnostic inconsistency is distinct from the measured cycle regression.
+diagnostic inconsistency is distinct from the measured cycle regression. It has
+subsequently been corrected by gating both buffered child telemetry ports on
+Profiling; the historical measurements above remain unchanged.
 
 Passing one saved vector establishes equality for that tensor, not exhaustive
 functional equivalence. Historical artifacts were not committed, so their exact

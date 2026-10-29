@@ -2,7 +2,7 @@ package generator
 
 import chisel3._
 import chisel3.util._
-import config.{NumericalPrecision, Verification}
+import config.{NumericalPrecision, Profiling}
 import config.HardwareConfig._
 import control._
 import interfaces._
@@ -22,8 +22,8 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
   private val plane = p.outputHeight * p.outputWidth
   private val groups = (p.outChannels + lanes - 1) / lanes
   val io = IO(new BankedExecutionStageIO(lanes, capacity, width))
-  val waitTraffic = if (Verification.enabled) Some(IO(Output(new LaneWaitTraffic(lanes)))) else None
-  val parameterTraffic = if (Verification.enabled) Some(IO(Output(new ConvParameterTraffic(lanes)))) else None
+  val waitTraffic = if (Profiling.enabled) Some(IO(Output(new LaneWaitTraffic(lanes)))) else None
+  val parameterTraffic = if (Profiling.enabled) Some(IO(Output(new ConvParameterTraffic(lanes)))) else None
   val windows = Module(new BufferedConvControl(p, lanes, capacity, width, plan.inputStorage, plan.input.bitWidth))
   windows.io.start := io.start
   io.read <> windows.io.read

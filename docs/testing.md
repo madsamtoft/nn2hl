@@ -199,6 +199,12 @@ counters, telemetry ports and printfs, including stage configuration messages:
 sbt -Dsimulator=verilator -Dmodel=simple_mnist_int8 -Dtests=1 -Dparallelism=4 -Dnn2hl.verify=true -Dnn2hl.profile=true "testOnly top.ModelTopTest"
 ```
 
+Buffered Conv's `waitTraffic` and `parameterTraffic` ports use the same
+`Profiling.enabled` gate as their wrapper, independently of `nn2hl.verify`.
+The focused `model.ParallelConvSpec` case named "gate buffered Conv telemetry
+independently of verification" checks all four combinations, including absence
+of profiling ports and measurement logic before FIRRTL optimization.
+
 Both test and production run JVMs receive this property. Keep it fixed for the
 whole elaboration; diagnostic test harnesses can scope it with
 `config.Profiling.withEnabled(true)`. With profiling disabled, those counters,

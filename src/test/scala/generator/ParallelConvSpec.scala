@@ -79,6 +79,24 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
       if(tail) clampSigned(divideRoundEven(raw max BigInt(0),65536)-3,8) else raw
     }
 
+  it should "gate buffered Conv telemetry independently of verification" in {
+    val m = fixture(Window(2, 3, 5, 7, 3, 1, 1), true)
+    for (verification <- Seq(false, true); profiling <- Seq(false, true)) {
+      val circuit = (new ChiselStage).emitChirrtl(Verification.withEnabled(verification) {
+        Profiling.withEnabled(profiling) {
+          new BankedModelExecutor(m, 4, NumericalPrecision.fromSystemProperties)
+        }
+      }, Array("--target-dir", s"build/parallel-conv/gating/verify$verification-profile$profiling"))
+      assert(circuit.contains("module BufferedConvStage"))
+      for (marker <- Seq("StageMeasurements.scala", "STAGE-MEASURE", "PARAMETER-MEASURE",
+        "DELIVERY-MEASURE", "output metrics", "output traffic", "output waitTraffic",
+        "output parameterTraffic")) {
+        assert(circuit.contains(marker) == profiling, s"$marker: verify=$verification profile=$profiling")
+      }
+      assert(circuit.contains("Destination written twice in tensor fill") == verification)
+    }
+  }
+
   it should "reconstruct uneven channel banks with invariant logical capacity" in {
     for(p <- Seq(1,2,4,8); c <- Seq(1,3,5,9); taps <- Seq(1,3,18)) {
       val w=values(c*taps); val b=values(c)
