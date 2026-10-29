@@ -196,3 +196,111 @@ Raw events, exact command arrays, per-run XML/logs and summaries are under
 `build/verilator-compilation/measurement/`; `results.json` contains every run
 and aggregate, and `commands.json` contains the full Verilator/Make arguments.
 The initial missing-artifact logs remain alongside the final functional log.
+
+## Phase 1 test consolidation measurements (2026-10-29)
+
+Implemented only C1, C2 and C5 from [the coverage audit](test-coverage-audit.md).
+Production modules, model-reference suites, backend configuration and CI cleanup
+are unchanged. Each operator now compiles once; the executor main matrix compiles
+once per P/pooling pair, resetting before each independent schedule while keeping
+two consecutive, changed-input inferences inside each schedule.
+
+One local before/after run used ARM64 macOS, Java 17.0.18, sbt 1.12.15,
+Verilator 5.044 and Apple Clang 21. The four suites ran serially in separate forked
+JVMs, with cold native outputs and `CCACHE_DISABLE=1` in both runs. Exact flags:
+
+```bash
+sbt -Dsimulator=verilator -DverilatorJobs=1 -DverilatorOutputSplit=5000 \
+  -Dnn2hl.verify=true -DrequantizeFractionalBits=32 -DsoftmaxFractionalBits=24 \
+  -Dnn2hl.ciResults=<absolute-results-directory> 'testOnly <suite>'
+```
+
+Each successful process was followed by the existing
+`ci.simulation_artifacts.complete_suite` report validation/archive/cleanup.
+Existing simulator evidence was moved aside first. Separate C++ compilation,
+split 5000, single compiler job, context header, threads=1 and existing waveform
+annotations remained enabled. No dependency installation, training, reference
+regeneration, full CI regression or FPGA work was performed.
+
+| Target | Simulation elaborations / native builds before → after | Original scenarios before → after | ScalaTest cases before → after |
+| --- | ---: | ---: | ---: |
+| ReLUTest | 10 → 1 | 10 → 10 | 10 → 1 |
+| FlattenTest | 10 → 1 | 10 → 10 | 10 → 1 |
+| ReshapeTest | 11 → 1 | 11 → 11 | 11 → 1 |
+| ParallelExecutionSpec main matrix | 16 → 8 | 16 → 16 | 16 → 8 |
+| Targeted total | **47 → 11 (36 fewer)** | **47 → 47** | **47 → 11** |
+
+Counts above were observed from lowered FIRRTL and completed native executable
+creation events (path plus modification time), rather than inferred solely from
+ScalaTest counts. The full executor suite also ran its unchanged cases: 32 → 24
+registered cases, with internal multiple-build loops and structural checks retained.
+Across all four suites, 63 → 27 cases passed, without skips or failures.
+CI discovery still lists the same 47 suites (44 non-model); its nonempty/report
+checks contain no fixed operator case counts to change. The audit's historical
+421 non-model registered cases become 385; model case expectations remain unchanged.
+
+| Complete suite | JUnit elapsed seconds before → after | Sampled simulator disk peak MiB before → after | Sampled process-tree RSS peak MiB before → after |
+| --- | ---: | ---: | ---: |
+| ReLUTest | 145.414 → 16.266 | 353.6 → 35.1 | 971.7 → 666.4 |
+| FlattenTest | 107.512 → 12.489 | 343.1 → 34.3 | 768.9 → 650.1 |
+| ReshapeTest | 118.768 → 12.509 | 377.4 → 34.3 | 896.0 → 891.4 |
+| ParallelExecutionSpec | 576.894 → 453.694 | 1203.7 → 878.2 | 629.2 → 891.8 |
+| Elapsed total | **948.588 → 494.958 (47.8% lower)** | | |
+
+Whole sbt-process wall time summed over the four suites was 1021.9 → 528.0 seconds,
+including startup and Scala compilation. The first before run compiled 57 test
+sources and the first after run compiled five changed/new sources; JUnit time
+excludes that difference. Resource samples were taken every two seconds, using
+allocated simulator file blocks and summed RSS of the sbt process tree. These
+are sampled peaks, not instantaneous maxima or isolated compiler RSS. In
+particular, the executor RSS increased; no consistent memory reduction is claimed.
+Cleanup returned measured simulator storage to zero after every successful suite.
+Single-run local elapsed improvements are not hosted CI predictions.
+
+Coverage retained and deliberate differences:
+
+- All original shapes, lengths and scenario labels remain, including random
+  shapes. Suite-local seed-42 generators reproduce the isolated baseline inputs
+  independently of discovery/filter order. Failure clues include the original
+  scenario and repetition; scenario completion is logged inside each shared case.
+- ReLU keeps all 10 shape scenarios. Only the 5408-element workload changes from
+  24 random tensors to two. Other shapes retain 24 tensors each: 240 → 218 random
+  tensors, plus a new seven-value held-transfer tensor containing INT32_MIN,
+  INT32_MIN+1, -1, 0, 1, INT32_MAX-1 and INT32_MAX. Omitted repetitions still consume
+  their original random draws so later retained inputs remain identical. Random
+  element comparisons fall from 134304 to 15328, plus seven explicit boundaries;
+  this deliberately reduces repeated random volume, not a unique assertion type.
+- Flatten retains 100 original tensors / 810 element comparisons; Reshape retains
+  110 / 1710. Each adds a five-value signed tensor. The new scalar helper checks
+  valid, backpressure, exact values, lane masks and last on three held cycles and
+  on acceptance of every beat, including the final beat. Existing always-ready
+  ordering/mask/final-transfer checks remain unchanged.
+- The executor keeps all P={1,2,4,8}, pooling=false/true and stalled/unstalled
+  schedules: 16 schedules, 32 full inferences, 5792 input elements and 5120 exact
+  output comparisons. All **32 main-matrix BENCH records match byte for byte**
+  before/after, including cycles, stage cycles, lane counts, conflicts, stalls and
+  physical traffic. The `exercise` driver and its exact output, metadata, held
+  payload, stage completion, drained/commit and traffic assertions are unchanged.
+  Reset separates schedules, not the two consecutive inferences within a schedule.
+- ScalaTest reports one failure boundary per consolidated case; scenario-level
+  registered results are replaced with logged labels and failure clues. Assertions
+  are not individually counted by ScalaTest; passing case/scenario/transfer counts
+  above do not pretend to be an instrumented assertion-invocation total.
+
+Local raw logs, JUnit reports, two-second resource measurements, one-second native
+creation events and measurement scripts are retained under
+`build/phase1-benchmark/`. The native event sampler missed one short-lived
+executable event in an unchanged view loop in each run (66/67 and 30/31 full-suite
+simulation constructions observed). Every targeted event in the 47 → 11 table was
+captured. FIRRTL replacement events captured all 67 → 31 simulation constructions;
+12 successful structural elaborations and three rejected invalid-P constructions
+in the executor's unchanged structural cases are separate from native builds.
+
+Focused follow-up regressions passed under the same Verilator/verification flags:
+`generator.ExecutionPlanSpec` (10 cases), `model.TensorViewSpec` (6 cases, including
+its internal P/view variants), `testutil.SimulationBackendSpec` (2 cases) and
+`testutil.TensorTransferSpec` (4 cases). Report validation confirmed all 27 affected
+and 22 related current cases passed without skips/failures. `sbt ciDiscover` and
+`ci.run_scala.check_discovery` matched all 47 reviewed suite names. No CI inventory
+or runner changes were needed. `git diff --check` passed. The original pre-existing
+simulator outputs were restored after all runs; their contents were not cleaned.

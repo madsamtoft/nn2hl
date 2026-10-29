@@ -5,12 +5,16 @@ import chiseltest._
 import chiseltest.simulator.VerilatorBackendAnnotation
 import org.scalatest.flatspec.AnyFlatSpec
 
-import testutil.RandomTestUtils._
+import scala.util.Random
 import testutil.TestUtils._
 import config.HardwareConfig._
 
 class ReLUTest extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "ReLU"
+
+  private val random = new Random(42)
+  private def randomInt(min: Int, max: Int): Int = random.nextInt(max - min + 1) + min
+  private def randomSigned(bits: Int): BigInt = BigInt(bits, random) - (BigInt(1) << (bits - 1))
 
   val repetitions = 24
   val randomConfigurations = 5
@@ -29,23 +33,33 @@ class ReLUTest extends AnyFlatSpec with ChiselScalatestTester {
     Seq.fill(dimensions)(randomInt(1, 5))
   }
 
-  for ((shape, testIndex) <- configurations.zipWithIndex) {
-    it should s"apply ReLU to shape ${shape.mkString("[", ", ", "]")} - test $testIndex" in {
-      test(new ReLU(accumulatorBitWidth)).withAnnotations(testutil.SimulationBackend.select(Seq(
-        WriteVcdAnnotation,
-        VerilatorBackendAnnotation
-      ))) { dut =>
-        dut.io.in.valid.poke(false.B)
-        dut.io.out.ready.poke(false.B)
-        dut.clock.step()
+  it should "apply ReLU to every stream shape with signed boundaries and held metadata" in {
+    test(new ReLU(accumulatorBitWidth)).withAnnotations(testutil.SimulationBackend.select(Seq(
+      WriteVcdAnnotation,
+      VerilatorBackendAnnotation
+    ))) { dut =>
+      dut.io.in.valid.poke(false.B)
+      dut.io.out.ready.poke(false.B)
+      dut.clock.step()
 
-        for (_ <- 0 until repetitions) {
+      for ((shape, testIndex) <- configurations.zipWithIndex) {
+        val scenario = s"apply ReLU to shape ${shape.mkString("[", ", ", "]")} - test $testIndex"
+        // Keep the long stream, but replace repeated random volume with exact signed edges.
+        val runs = if (shape.product == 5408) 2 else repetitions
+        info(s"SCENARIO $scenario tensors=$runs length=${shape.product}")
+        for (run <- 0 until repetitions) {
+          // Consume the original draws even for omitted large repeats, retaining later samples.
           val values = Seq.fill(shape.product)(randomSigned(accumulatorBitWidth))
-          val expected = values.map(_.max(BigInt(0)))
-          transferTensor(dut.clock, dut.io.in, dut.io.out, values, expected,
-            s"ReLU shape ${shape.mkString("[", ", ", "]")}")
+          if (run < runs) withClue(s"$scenario repetition=$run: ") {
+            transferTensor(dut.clock, dut.io.in, dut.io.out, values, values.map(_.max(BigInt(0))), scenario)
+          }
         }
       }
+      val edges = Seq(-(BigInt(1) << 31), -(BigInt(1) << 31) + 1, BigInt(-1),
+        BigInt(0), BigInt(1), (BigInt(1) << 31) - 2, (BigInt(1) << 31) - 1)
+      info("SCENARIO signed int32 boundaries with stalled nonfinal and final transfers")
+      testutil.ScalarStreamChecks.heldTransfers(dut.clock, dut.io.in, dut.io.out,
+        edges, edges.map(_.max(BigInt(0))), "ReLU signed boundaries")
     }
   }
 }
