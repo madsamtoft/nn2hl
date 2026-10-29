@@ -1,10 +1,15 @@
 """Run reviewed suite groups and reject missing discovery or empty/partial reports."""
 import argparse
+import fcntl
 import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
+import threading
 import xml.etree.ElementTree as ET
+
+from ci.simulation_artifacts import report, require_empty_outputs
 
 
 def check_discovery(discovered, inventory):
@@ -31,21 +36,17 @@ def check_reports(directory, expected, model_nodes=None):
         found[name] = count
     if set(found) != set(expected):
         raise RuntimeError(f"Selected suites did not all run: expected={sorted(expected)}, actual={sorted(found)}")
-    if model_nodes is not None and found["generator.ModelReferenceTest"] != model_nodes:
-        raise RuntimeError("Node suite did not verify every expanded model node")
-    if model_nodes is not None and found["top.ModelTopTest"] != 2:
-        raise RuntimeError("Complete-model suite must run both ordinary reference and protocol stress tests")
+    if model_nodes is not None:
+        if "generator.ModelReferenceTest" in found and found["generator.ModelReferenceTest"] != model_nodes:
+            raise RuntimeError("Node suite did not verify every expanded model node")
+        if "top.ModelTopTest" in found and found["top.ModelTopTest"] != 1:
+            raise RuntimeError("Complete-model suite must run the reference and inference-cycle test")
     print(f"Verified {len(found)} suites and {sum(found.values())} tests: {found}", flush=True)
     return found
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("group", choices=("unit", "model"))
-    parser.add_argument("--model", default="ci_chain_int8")
-    parser.add_argument("--source", choices=("integer", "onnx"), default="integer")
-    parser.add_argument("--parallelism", type=int, choices=(1, 2, 4), default=1)
-    args = parser.parse_args()
+def run(args):
+    require_empty_outputs()
     inventory = json.loads(Path("ci/scala-suites.json").read_text())
     selected = inventory[args.group]
     flags = ["-Dsimulator=verilator", f"-Dparallelism={args.parallelism}", "-Dtests=2", "-Dnn2hl.verify=true",
@@ -58,6 +59,7 @@ def main():
         # Verify existence and provenance before sbt can instantiate any suite.
         from ci.check_references import check_model
         model_nodes = check_model(args.model, args.source)
+        flags.append(f"-Dnn2hl.ciModelNodes={model_nodes}")
     else:
         for fixture in ("simple_mnist_int8", "tiny_conv_int8", "shared_conv_int8", "channel_address_int8"):
             path = Path("src/test/resources/models") / fixture / "model.json"
@@ -66,13 +68,49 @@ def main():
     reports = Path("target/test-reports")
     if reports.exists():
         shutil.rmtree(reports)
-    # build.sbt owns the serial-suite policy for CI, Make and direct sbt runs.
-    subprocess.run(["sbt", *flags, "testOnly " + " ".join(selected)], check=True)
-    counts = check_reports(reports, selected, model_nodes)
     destination = Path("build/ci-results") / f"{args.group}-{args.model}-{args.source}-p{args.parallelism}"
     destination.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(reports, destination / "reports", dirs_exist_ok=True)
+    if (destination / "reports").exists():
+        shutil.rmtree(destination / "reports")
+    (destination / "counts.json").unlink(missing_ok=True)
+    (destination / "disk-usage.jsonl").unlink(missing_ok=True)
+    report(destination, "start")
+    # One sbt session, with a fresh forked test JVM per suite. Completion only
+    # runs after success; sbt aborts its remaining commands on any failure.
+    commands = [command for suite in selected
+                for command in (f"testOnly {suite}", f"ciCompleteSuite {suite}")]
+    stop = threading.Event()
+
+    def sample():
+        while not stop.wait(30):
+            report(destination, "sample", quiet=True)
+
+    monitor = threading.Thread(target=sample, daemon=True)
+    monitor.start()
+    try:
+        subprocess.run(["sbt", *flags, f"-Dnn2hl.ciPython={sys.executable}",
+                        f"-Dnn2hl.ciResults={destination.resolve()}", *commands], check=True)
+        counts = check_reports(destination / "reports", selected, model_nodes)
+    finally:
+        stop.set()
+        monitor.join()
+        report(destination, "end (failed builds retained)")
     (destination / "counts.json").write_text(json.dumps(counts, indent=2) + "\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("group", choices=("unit", "model"))
+    parser.add_argument("--model", default="ci_chain_int8")
+    parser.add_argument("--source", choices=("integer", "onnx"), default="integer")
+    parser.add_argument("--parallelism", type=int, choices=(1, 2, 4), default=1)
+    args = parser.parse_args()
+    Path("build").mkdir(exist_ok=True)
+    # Prevent overlapping CI invocations from retiring another invocation's files.
+    # Direct sbt users must still honor the repository's exclusive-checkout rule.
+    with Path("build/ci-simulation.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        run(args)
 
 
 if __name__ == "__main__":

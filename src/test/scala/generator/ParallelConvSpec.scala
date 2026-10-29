@@ -3,7 +3,7 @@ package model
 import chisel3._
 import chisel3.stage.ChiselStage
 import chiseltest._
-import config.{NumericalPrecision, Verification}
+import config.{NumericalPrecision, Profiling, Verification}
 import control.{StorageLayout, Window}
 import generator._
 import interfaces._
@@ -16,7 +16,7 @@ import testutil.TestUtils.{clampSigned, divideRoundEven, sendTensor, receiveTens
 
 class ConvFeederHarness(p: Window, lanes: Int, weights: Vector[BigInt], biases: Vector[BigInt]) extends Module {
   val io = IO(Vec(lanes, new TraversalOperatorIO(1, 8, 32)))
-  val delivery = Module(new ConvParameterDelivery(p, lanes, weights, biases))
+  val delivery = Module(Profiling.withEnabled(true) { new ConvParameterDelivery(p, lanes, weights, biases) })
   val traffic = IO(Output(new ConvParameterTraffic(lanes)))
   traffic := delivery.traffic.get
   for(l <- 0 until lanes) {

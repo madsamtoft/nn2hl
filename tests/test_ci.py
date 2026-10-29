@@ -29,14 +29,20 @@ class CiTest(unittest.TestCase):
                     Path('target').mkdir(exist_ok=True)
                     Path('target/ci-suites.txt').write_text('\n'.join(suites))
                 else:
-                    self.assertEqual(command[-1], 'testOnly ' + ' '.join(suites))
-                    reports = Path('target/test-reports')
-                    reports.mkdir()
+                    from ci.simulation_artifacts import complete_suite
+                    destination = Path(next(flag.split('=', 1)[1] for flag in command
+                                            if flag.startswith('-Dnn2hl.ciResults=')))
+                    actual_commands = [item for item in command if item.startswith(('testOnly ', 'ciCompleteSuite '))]
+                    self.assertEqual(actual_commands, [item for suite in suites for item in
+                                     (f'testOnly {suite}', f'ciCompleteSuite {suite}')])
                     for suite in suites:
-                        count = 2 if suite == 'top.ModelTopTest' else 1
+                        reports = Path('target/test-reports')
+                        reports.mkdir(exist_ok=True)
+                        count = 1
                         cases = f'<testcase name="P={parallelism}"/>' * count
                         (reports / f'TEST-{suite}.xml').write_text(
                             f'<testsuite name="{suite}" tests="{count}">{cases}</testsuite>')
+                        complete_suite(suite, destination)
 
             for parallelism in (2, 4):
                 with patch('sys.argv', ['run_scala', 'model', '--parallelism', str(parallelism)]), \
@@ -47,18 +53,21 @@ class CiTest(unittest.TestCase):
                 report = Path(f'build/ci-results/model-ci_chain_int8-integer-p{parallelism}/reports/TEST-top.ModelTopTest.xml')
                 self.assertIn(f'P={parallelism}', report.read_text())
 
-    def test_model_reports_reject_missing_protocol_stress(self):
+    def test_model_reports_require_the_reference_and_cycle_test(self):
         suites = ['generator.ModelReferenceTest', 'top.ModelTopTest']
         with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
             reports = Path(tmp)
             for suite in suites:
                 (reports / f'TEST-{suite}.xml').write_text(
                     f'<testsuite name="{suite}" tests="1"><testcase/></testsuite>')
-            with self.assertRaisesRegex(RuntimeError, 'both ordinary reference and protocol stress'):
-                check_reports(reports, suites, model_nodes=1)
+            self.assertEqual(check_reports(reports, suites, model_nodes=1)['top.ModelTopTest'], 1)
             (reports / 'TEST-top.ModelTopTest.xml').write_text(
                 '<testsuite name="top.ModelTopTest" tests="2"><testcase/><testcase/></testsuite>')
-            self.assertEqual(check_reports(reports, suites, model_nodes=1)['top.ModelTopTest'], 2)
+            with self.assertRaisesRegex(RuntimeError, 'reference and inference-cycle test'):
+                check_reports(reports, suites, model_nodes=1)
+            (reports / 'TEST-top.ModelTopTest.xml').unlink()
+            with self.assertRaisesRegex(RuntimeError, 'did not all run'):
+                check_reports(reports, suites, model_nodes=1)
 
     def test_triggers_and_all_required_stages(self):
         workflow = yaml.load(Path('.github/workflows/tests.yml').read_text(), Loader=yaml.BaseLoader)

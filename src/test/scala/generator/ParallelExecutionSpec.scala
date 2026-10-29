@@ -2,7 +2,7 @@ package model
 
 import chisel3._
 import chiseltest._
-import config.{NumericalPrecision, Verification}
+import config.{NumericalPrecision, Profiling, Verification}
 import generator._
 import interfaces._
 import org.scalatest.flatspec.AnyFlatSpec
@@ -133,7 +133,7 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
       if (p == 1) test(new ModelExecutor(model, p)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         exercise(dut.clock, dut.io, model, p, None, pool, stalls)
       } else test(Verification.withEnabled(true) {
-        new BankedModelExecutor(model, p, NumericalPrecision.fromSystemProperties)
+        Profiling.withEnabled(true) { new BankedModelExecutor(model, p, NumericalPrecision.fromSystemProperties) }
       }).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         exercise(dut.clock, dut.io, model, p, dut.metrics, pool, stalls)
       }
@@ -141,7 +141,9 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
   it should "avoid injecting operands into empty lane assignments" in {
     val model = fixture(pool = false, tiny = true)
-    test(Verification.withEnabled(true) { new BankedModelExecutor(model, 4, NumericalPrecision.fromSystemProperties) })
+    test(Verification.withEnabled(true) {
+      Profiling.withEnabled(true) { new BankedModelExecutor(model, 4, NumericalPrecision.fromSystemProperties) }
+    })
       .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         exercise(dut.clock, dut.io, model, 4, dut.metrics, pool = false, stalls = true)
       }
@@ -210,7 +212,9 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
   for (p <- Seq(2, 4, 8)) {
     it should s"cancel outstanding lane responses and writes on reset then reload at P=$p" in {
       val model = fixture(pool = true)
-      test(Verification.withEnabled(true) { new BankedModelExecutor(model, p, NumericalPrecision.fromSystemProperties) })
+      test(Verification.withEnabled(true) {
+        Profiling.withEnabled(true) { new BankedModelExecutor(model, p, NumericalPrecision.fromSystemProperties) }
+      })
         .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
           dut.clock.setTimeout(0)
           dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B); dut.clock.step()
@@ -277,6 +281,27 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
           dut.clock.step(3)
         }
       }
+    }
+  }
+
+  it should "elaborate profiling state and diagnostics only with explicit profiling enabled" in {
+    for (p <- Seq(1, 4); verification <- Seq(false, true); profiling <- Seq(false, true)) {
+      val circuit = (new ChiselStage).emitChirrtl(Verification.withEnabled(verification) {
+        Profiling.withEnabled(profiling) { new ModelExecutor(fixture(pool = false), p) }
+      }, Array("--target-dir", s"build/profiling-cleanup/structure/p$p-verify$verification-profile$profiling"))
+      assert(circuit.contains("StageMeasurements.scala") == profiling,
+        "Profiling registers, arithmetic and printfs must be absent before FIRRTL optimization")
+      for (marker <- Seq("STAGE-MEASURE", "LANE-MEASURE")) {
+        assert(circuit.contains(marker) == profiling)
+      }
+      if (p > 1) {
+        assert(circuit.contains("Destination written twice in tensor fill") == verification,
+          "Verification-only duplicate-write checks must be independent of profiling")
+        for (marker <- Seq("PARAMETER-MEASURE", "DELIVERY-MEASURE", "output metrics", "output traffic", "output waitTraffic")) {
+          assert(circuit.contains(marker) == profiling, s"Unexpected $marker with profiling=$profiling")
+        }
+      }
+      assert(circuit.contains("assert("), "Disabling profiling must retain verification assertions")
     }
   }
 

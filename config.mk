@@ -42,7 +42,8 @@ PARALLELISM    ?= 1
 DUALPORT       ?= false
 VERIFY         ?= false
 SIMULATOR      ?= verilator
-VERILATOR_JOBS ?= 2
+VERILATOR_JOBS ?= 1
+VERILATOR_OUTPUT_SPLIT ?= 5000
 
 # ============================================================================
 # Directories
@@ -68,6 +69,7 @@ SBT = sbt \
 	-Dnn2hl.dualPortActivation=$(DUALPORT) \
 	-Dsimulator=$(SIMULATOR) \
 	-DverilatorJobs=$(VERILATOR_JOBS) \
+	-DverilatorOutputSplit=$(VERILATOR_OUTPUT_SPLIT) \
 	-DreferenceSource=$(REFERENCE_SOURCE) \
 	-Dnn2hl.legacyReferences=$(LEGACY_REFERENCES) \
 	-DrequantizeFractionalBits=$(REQUANTIZE_FRACTIONAL_BITS) \

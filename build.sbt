@@ -3,6 +3,28 @@ scalaVersion := "2.13.14"
 Test / fork := true
 // Shared simulator paths and seeded test helpers require serial suites.
 Test / parallelExecution := false
+// ChiselTest 0.6.2 invokes make -j Runtime.availableProcessors, ignoring
+// Verilator's --build-jobs. Limit the forked test JVM so that actual make uses
+// the requested job count. This does not change hardware PARALLELISM.
+Test / javaOptions ++= {
+  if (sys.props.get("simulator").contains("verilator")) {
+    val jobs = sys.props.get("verilatorJobs").map(_.toInt).getOrElse(1)
+    require(jobs > 0, "verilatorJobs must be positive")
+    Seq(s"-XX:ActiveProcessorCount=$jobs")
+  } else Seq.empty
+}
+// Command-line make variables supplied through MAKEFLAGS override the generated
+// classes.mk, including designs too small to trigger Verilator's split heuristic.
+Test / envVars ++= {
+  if (sys.props.get("simulator").contains("verilator")) {
+    val separate = Map("MAKEFLAGS" -> (sys.env.getOrElse("MAKEFLAGS", "") + " VM_PARALLEL_BUILDS=1").trim)
+    // Verilator opts ccache into PCH reuse with pch_defines,time_macros. Clang's
+    // cached PCH can reference a deleted suite's absolute header path. Restore
+    // strict cache checks for CI's disposable builds; non-PCH objects still cache.
+    if (sys.props.contains("nn2hl.ciResults")) separate + ("CCACHE_SLOPPINESS" -> "")
+    else separate
+  } else Map.empty[String, String]
+}
 Test / javaOptions ++= Seq(
   "-Xmx4G"
 ) ++ Seq(
@@ -11,12 +33,14 @@ Test / javaOptions ++= Seq(
   sys.props.get("parallelism").map(v => s"-Dparallelism=$v"),
   sys.props.get("simulator").map(v => s"-Dsimulator=$v"),
   sys.props.get("verilatorJobs").map(v => s"-DverilatorJobs=$v"),
+  sys.props.get("verilatorOutputSplit").map(v => s"-DverilatorOutputSplit=$v"),
   sys.props.get("referenceSource").map(v => s"-DreferenceSource=$v"),
   sys.props.get("nn2hl.legacyReferences").map(v => s"-Dnn2hl.legacyReferences=$v"),
   sys.props.get("nn2hl.referencePython").map(v => s"-Dnn2hl.referencePython=$v"),
   sys.props.get("requantizeFractionalBits").map(v => s"-DrequantizeFractionalBits=$v"),
   sys.props.get("softmaxFractionalBits").map(v => s"-DsoftmaxFractionalBits=$v"),
   sys.props.get("nn2hl.verify").map(v => s"-Dnn2hl.verify=$v"),
+  sys.props.get("nn2hl.profile").map(v => s"-Dnn2hl.profile=$v"),
   sys.props.get("nn2hl.chainOperators").map(v => s"-Dnn2hl.chainOperators=$v"),
   sys.props.get("nn2hl.eliminateViews").map(v => s"-Dnn2hl.eliminateViews=$v"),
   sys.props.get("nn2hl.dualPortActivation").map(v => s"-Dnn2hl.dualPortActivation=$v")
@@ -29,6 +53,7 @@ Compile / run / javaOptions ++= Seq(
   sys.props.get("requantizeFractionalBits").map(v => s"-DrequantizeFractionalBits=$v"),
   sys.props.get("softmaxFractionalBits").map(v => s"-DsoftmaxFractionalBits=$v"),
   sys.props.get("nn2hl.verify").map(v => s"-Dnn2hl.verify=$v"),
+  sys.props.get("nn2hl.profile").map(v => s"-Dnn2hl.profile=$v"),
   sys.props.get("nn2hl.chainOperators").map(v => s"-Dnn2hl.chainOperators=$v"),
   sys.props.get("nn2hl.eliminateViews").map(v => s"-Dnn2hl.eliminateViews=$v"),
   sys.props.get("nn2hl.dualPortActivation").map(v => s"-Dnn2hl.dualPortActivation=$v")
@@ -57,6 +82,19 @@ ciDiscover := {
   val names = (Test / definedTests).value.map(_.name).sorted
   require(names.nonEmpty, "No Scala test suites discovered")
   IO.writeLines(target.value / "ci-suites.txt", names)
+}
+
+// ci.run_scala queues testOnly / completion pairs in one sbt session. A failed
+// test aborts the command queue, retaining that suite's native build for diagnosis.
+lazy val ciCompleteSuite = inputKey[Unit]("Archive a successful CI suite and retire its simulator outputs")
+ciCompleteSuite := {
+  val suites = complete.DefaultParsers.spaceDelimited("suite").parsed
+  require(suites.size == 1, "ciCompleteSuite requires exactly one suite")
+  val command = Seq(sys.props("nn2hl.ciPython"), "-B", "-m", "ci.simulation_artifacts", "complete",
+    suites.head, sys.props("nn2hl.ciResults")) ++
+    sys.props.get("nn2hl.ciModelNodes").toSeq.flatMap(value => Seq("--model-nodes", value))
+  require(scala.sys.process.Process(command, baseDirectory.value).! == 0,
+    "CI suite report/storage completion failed")
 }
 
 addCommandAlias(

@@ -50,7 +50,8 @@ object ReferenceUtils {
         (status == org.json4s.JString("provenance-validated") ||
           (allowLegacy && status == org.json4s.JString("UNVERIFIED legacy compatibility"))),
         s"Reference preflight model=$model source=$source expected=matching validated status observed=$report")
-      println(s"Reference preflight: $report")
+      // Strict success is quiet; legacy use must still disclose missing guarantees.
+      if (status != org.json4s.JString("provenance-validated")) println(s"Reference preflight: $report")
       report
     } finally Files.deleteIfExists(capture)
   }

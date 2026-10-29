@@ -2,7 +2,7 @@ package generator
 
 import chisel3._
 import chisel3.util._
-import config.{NumericalPrecision, Verification}
+import config.{NumericalPrecision, Profiling}
 import control._
 import interfaces._
 import memory._
@@ -37,7 +37,7 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
   require(parallelism > 0 && isPow2(parallelism))
   val plan = ExecutionPlan.build(model, chainOperators, eliminateViews)
   val io = IO(new ModelExecutionIO(parallelism, plan.input.bitWidth, plan.output.bitWidth, plan.stages.size))
-  val metrics = if (Verification.enabled) Some(IO(Output(new ParallelExecutionMetrics(plan.capacity, parallelism)))) else None
+  val metrics = if (Profiling.enabled) Some(IO(Output(new ParallelExecutionMetrics(plan.capacity, parallelism)))) else None
   val configureLoad :: load :: waitLoad :: launch :: execute :: launchDrain :: drain :: restart :: Nil = Enum(8)
   val state = RegInit(configureLoad)
   val stageIndex = RegInit(0.U(math.max(1, log2Ceil(plan.stages.size max 1)).W))
@@ -102,8 +102,10 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
     val active = selected && (state === launch || state === execute)
     val running = selected && state === execute
     val n = BankedExecutionStage.lanes(entry, parallelism)
-    println(s"Stage ${entry.index} ${entry.head.node.name}: requested P=$parallelism, scalar instances=$n" +
-      (if (n == 1 && parallelism > 1) s" (scalar fallback: ${entry.head.node.nodeType})" else ""))
+    Profiling {
+      println(s"Stage ${entry.index} ${entry.head.node.name}: requested P=$parallelism, scalar instances=$n" +
+        (if (n == 1 && parallelism > 1) s" (scalar fallback: ${entry.head.node.nodeType})" else ""))
+    }
     val stage = withReset(reset.asBool || !active) {
       Module(new BankedExecutionStage(model, entry, parallelism, plan.capacity, plan.storageWidth, precision))
     }

@@ -5,13 +5,13 @@ import chiseltest._
 import org.scalatest.flatspec.AnyFlatSpec
 import scala.collection.mutable
 import chisel3.util._
-import config.Verification
+import config.{Profiling, Verification}
 import control.TraversalRequest
 import interfaces._
 import memory._
 
 class BankedLaneDeliveryHarness(p: Int) extends Module {
-  val fabric = Module(new BankedActivationMemory(17, p, 8, 4))
+  val fabric = Module(Profiling.withEnabled(true) { new BankedActivationMemory(17, p, 8, 4) })
   val dispatcher = Module(new BankedReadDispatcher(17, p, 8))
   val io = IO(new Bundle {
     val configure = Input(Bool())

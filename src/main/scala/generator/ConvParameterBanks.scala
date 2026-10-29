@@ -2,7 +2,7 @@ package generator
 
 import chisel3._
 import chisel3.util._
-import config.{Verification, HardwareConfig}
+import config.{Profiling, HardwareConfig}
 import HardwareConfig._
 import control.Window
 import interfaces._
@@ -38,7 +38,7 @@ class ConvParameterDelivery(pattern: Window, p: Int, weights: Vector[BigInt], bi
     val out = Vec(p, new TraversalStreamPort(1, activationBitWidth))
     val parameters = Output(Vec(p, new ScalarParameterResponse(weightBitWidth, biasBitWidth)))
   })
-  val traffic = if (Verification.enabled) Some(IO(Output(new ConvParameterTraffic(p)))) else None
+  val traffic = if (Profiling.enabled) Some(IO(Output(new ConvParameterTraffic(p)))) else None
   private val plane = pattern.outputHeight * pattern.outputWidth
   private val banks = p min (1 << log2Ceil(pattern.outChannels))
   private val bankBits = log2Ceil(banks)
@@ -53,8 +53,8 @@ class ConvParameterDelivery(pattern: Window, p: Int, weights: Vector[BigInt], bi
   val requests = Wire(Vec(p, Bool()))
   val grants = Wire(Vec(p, Bool()))
   val bankData = Wire(Vec(banks, new ScalarParameterResponse(weightBitWidth, biasBitWidth)))
-  val weightReads = Wire(Vec(banks, Bool()))
-  val biasReads = Wire(Vec(banks, Bool()))
+  val weightReads = if (Profiling.enabled) Some(Wire(Vec(banks, Bool()))) else None
+  val biasReads = if (Profiling.enabled) Some(Wire(Vec(banks, Bool()))) else None
   val matches = Wire(Vec(banks, Vec(p, Bool())))
   for (l <- 0 until p) {
     val initialChannel = (l min (pattern.outputs - 1)) / plane
@@ -128,20 +128,20 @@ class ConvParameterDelivery(pattern: Window, p: Int, weights: Vector[BigInt], bi
       biasMem.io.address := arbiter.io.out.bits.bias
       bankData(b).weight := weightMem.io.data.asSInt
       bankData(b).bias := biasMem.io.data.asSInt
-      weightReads(b) := weightMem.io.enable
-      biasReads(b) := biasMem.io.enable
+      weightReads.foreach(_(b) := weightMem.io.enable)
+      biasReads.foreach(_(b) := biasMem.io.enable)
       when(weightMem.io.enable) { assert(weightMem.io.address < weightPartitions(b).size.U) }
       when(biasMem.io.enable) { assert(biasMem.io.address < biasPartitions(b).size.U) }
     } else {
       matches(b).foreach(_ := false.B)
       bankData(b) := 0.U.asTypeOf(bankData(b))
-      weightReads(b) := false.B; biasReads(b) := false.B
+      weightReads.foreach(_(b) := false.B); biasReads.foreach(_(b) := false.B)
     }
   }
   traffic.foreach { t =>
-    t.weights := PopCount(weightReads)
-    t.biases := PopCount(biasReads)
-    t.broadcasts := PopCount(grants) - PopCount(weightReads)
+    t.weights := PopCount(weightReads.get)
+    t.biases := PopCount(biasReads.get)
+    t.broadcasts := PopCount(grants) - PopCount(weightReads.get)
     t.waits := Mux(reset.asBool, 0.U, PopCount(requests.zip(grants).map { case (r, g) => r && !g }))
   }
 }

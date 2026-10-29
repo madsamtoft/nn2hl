@@ -8,9 +8,9 @@
 | --- | --- | --- |
 | Python regressions and deterministic fixtures | `python -m ci.run_python` | All discovered Python modules: extraction/export, references/provenance, Make, mocked UART/FPGA orchestration, synthetic training and CI failure guards; runner reports actual counts |
 | Scala and Chisel unit/integration tests | `python -m ci.run_scala unit` | Every registered unit suite, including bounded load/drain failure regressions in `testutil.TensorTransferSpec`; actual case counts come from JUnit |
-| Generated model and node verification | Five `ci.run_scala model` invocations | Loader, every expanded node and complete model. Chain/integer runs at P=1/2/4; chain/ONNX and Softmax/integer run at P=1. Each invocation includes ordinary and deterministic-stress complete-model tests using the same two saved vectors |
+| Generated model and node verification | Five `ci.run_scala model` invocations | Loader, every expanded node and complete model with inference-cycle measurements using two saved vectors. Chain/integer runs at P=1/2/4; chain/ONNX and Softmax/integer run at P=1 |
 
-All compiled Scala suite classes are classified in `ci/scala-suites.json`. `sbt ciDiscover` supplies compiled `Test / definedTests`; added, renamed, removed or unclassified suites fail the inventory check. Each invocation removes stale JUnit reports and requires exactly the selected suite names, positive case counts, complete case records, and no failures/errors/skips. Node test counts must equal the expanded model graph; complete-model reports must contain both the ordinary and stress cases. Python discovery visits every `test_*.py` module in tests/ and verification/, requires nonzero cases in each, and rejects skips, expected failures and failures.
+All compiled Scala suite classes are classified in `ci/scala-suites.json`. `sbt ciDiscover` supplies compiled `Test / definedTests`; added, renamed, removed or unclassified suites fail the inventory check. Each invocation removes stale JUnit reports and requires exactly the selected suite names, positive case counts, complete case records, and no failures/errors/skips. Node test counts must equal the expanded model graph; complete-model reports must contain the reference and inference-cycle case. Python discovery visits every `test_*.py` module in tests/ and verification/, requires nonzero cases in each, and rejects skips, expected failures and failures.
 
 ## Artifacts without model training
 
@@ -40,9 +40,33 @@ difference policy. See [provenance and legacy compatibility](testing.md#provenan
 
 Composite actions share setup logic and cache sbt, pip downloads and the Verilator installation. CI uses Ubuntu 24.04, Java 17, project-pinned sbt/Scala/Chisel/ChiselTest, Python 3.12 and Verilator 5.044 with Clang. ci/requirements.txt pins the numerical oracle versions; ci/training-requirements.txt pins CPU PyTorch/torchvision for Python training-functionality tests. Runtime/transitive packages are checked with `pip check` and recorded by `pip freeze`.
 
-Every Chisel CI suite selects Verilator explicitly through the shared selector, including callers without a backend annotation. The split-build compatibility overrides are retained. SimulationBackendSpec supplies a conflicting splitting request, checks registered hardware behavior and verifies `VM_PARALLEL_BUILDS = 0` in the native generated classes Makefile. Scala suites execute serially to avoid shared pseudo-random state and simulator-directory races. The existing fixed-seed random helper remains unchanged.
+Every Chisel CI suite selects Verilator explicitly through the shared selector, including callers without a backend annotation. Separate C++ compilation (`VM_PARALLEL_BUILDS=1`), splitting at 5000 operations and one compiler job remain enabled. SimulationBackendSpec supplies a conflicting splitting request and checks the effective flags, separate objects, registered hardware behavior and native context/job limits. Scala suites execute serially to avoid shared pseudo-random state and simulator-directory races. The existing fixed-seed random helper remains unchanged.
 
 Python's training-functionality tests intentionally execute a tiny QAT epoch using nine synthetic samples for supported training tasks and export to temporary directories. They validate training code; they do not train hardware fixtures or download MNIST. Obsolete FP32/`--qat` switches and automatic resource-mirroring assumptions in tests were updated to the current QAT-only API and extractor boundaries. Compatibility entry points and rejection of non-QAT manifests remain tested.
+
+## Simulator artifact lifecycle and disk diagnostics
+
+`ci.run_scala` queues a `testOnly` / `ciCompleteSuite` pair for every selected suite in one sbt session. Each suite runs in its own forked test JVM. Only after that JVM exits successfully does the completion task validate and archive its JUnit report, measure storage, and delete `test_run_dir/` and the explicit `build/simulator-regression/` target. This includes nested custom test targets, generated RTL/FIRRTL, waveforms, C++, both PCH files, objects, archives and JNA simulator-library copies. No current suite enables ChiselTest's opt-in simulation cache; repeated simulations already recreate their native object directories. sbt classes, dependency/toolchain caches, model artifacts and strict references remain outside cleanup.
+
+For these disposable CI builds, the forked JVM receives `CCACHE_SLOPPINESS=` to override Verilator's `pch_defines,time_macros` opt-in. Reusing a cached Clang PCH after deleting its original directory produced an absolute-header-path failure during validation. Strict ccache checks skip PCH-related entries while preserving non-PCH object caching (including Verilator runtime objects) and existing cache contents; PCH generation/use itself remains enabled. See [ccache's PCH requirements](https://ccache.dev/manual/4.12.1.html#_precompiled_headers).
+
+A failed or incomplete suite stops the sbt command queue before cleanup. Earlier successful reports are already archived, while the failing suite's reports, generated sources, native build and waveforms remain available. The workflow uploads these diagnostics separately, excluding reproducible PCH/object/archive bulk. Logs and per-invocation reports remain under `build/ci-results/`. Before retrying locally, move existing simulator output aside; the runner refuses to delete evidence from an earlier run. A lock rejects overlapping CI runners; direct sbt commands still require exclusive use of the checkout.
+
+The workflow reports filesystem bytes and inodes before testing and always records a final simulator snapshot, including on failure. `disk-usage.jsonl` records available capacity/inodes, allocated simulation bytes by artifact category and the ten largest generated directories. Samples run every 30 seconds and at suite completion before/after cleanup; these are sampled peaks, not an exact measure of transient compiler output. Console capacity diagnostics still work when disk exhaustion prevents writing their JSON file. The limit is the largest active suite rather than all completed suites in the job. Keep unrelated long-lived investigations outside the two simulator-output roots.
+
+### Local disk measurements, 2026-10-28
+
+The reported Clang backend `No space left on device` at `VModelExecutor__pch.h.fast.gch` is a storage failure. Retained builds accumulate across distinct test directories: ChiselTest only replaces the directory for the simulation being rebuilt. One compiler job bounds concurrency, not this retained footprint.
+
+On ARM64 macOS with Apple Clang 21.0.0, Java 17.0.18 and Verilator 5.044, a matched run of `controller.ConvChannelAddressSpec`, `top.InferenceCyclesSpec` and `model.ParallelExecutionSpec` passed the same 48 cases before and after cleanup. Allocated simulator storage peaked at **1786.5 MiB before** and **1197.2 MiB after**, a 33% reduction. All 44 recorded cycle/traffic/stall benchmarks matched exactly, and the P=8 view-only case passed.
+
+The baseline's 46 retained native builds contained 92 PCH files totaling **1547.3 MiB (87%)**. C++ sources/headers used 74.8 MiB, RTL/FIRRTL 71.1 MiB, archives/JNA libraries 57.4 MiB, and objects 31.2 MiB. The largest sampled generated test directory was 51.3 MiB; individual PCHs were about 18 MiB. The cumulative number of builds, rather than one unusually large C++ file, dominates storage.
+
+The complete corrected unit run passed **399 tests in 44 suites**. Its retired suite footprints totaled **13.17 GiB**, of which **12.02 GiB (91%)** was 742 PCH files. Other categories were archives/JNA libraries 0.35 GiB, C++ 0.28 GiB, RTL/FIRRTL 0.25 GiB, objects 0.20 GiB and waveforms 0.04 GiB. This sum measures completed suite footprints, not an observed uncleaned full-job peak. The actual corrected peak was **1443.4 MiB**, in `model.ParallelConvSpec`.
+
+All five model invocations passed **55 additional tests**; the Python runner passed **201 tests in 16 modules**. Strict reference checks passed before/after hardware tests, and all 146 fixture/reference files retained their hashes. Simulator storage returned to zero at all **59 successful suite boundaries**. Failure-retention probes also confirmed that a failed test aborts the sbt queue before cleanup. No hardware, Scala tests, numerical expectations or provenance rules changed.
+
+These are sampled local simulation-output measurements, not historical hosted-runner peaks or whole-filesystem/compiler-cache totals. Raw logs, JUnit and storage measurements are retained under `build/ci-disk-validation/`; the workflow now records hosted capacity and inode evidence on every run.
 
 ## Reproduce locally
 
@@ -70,8 +94,6 @@ Each model invocation writes reports to `build/ci-results/model-<model>-<source>
 
 [Initial local measurements](archive/ci-initial-validation.md) retain their
 original fixture/revision and test counts; they are not the current inventory.
-Hosted/cold-cache success has not been established by the documentation audit.
-The setup action currently omits pyserial from its installed dependency lists,
-although the full Python suite imports UART tests. See [requirements](requirements.md)
-for the local workaround and [development](development.md) for the separate code
-follow-up. No FPGA implementation or physical test runs in CI.
+The disk-lifecycle fix has completed the local workflow-equivalent regressions
+above; a hosted Ubuntu/cold-cache rerun of this change is still pending. No FPGA
+implementation or physical test runs in CI.
