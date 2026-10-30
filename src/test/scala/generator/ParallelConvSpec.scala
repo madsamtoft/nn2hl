@@ -36,8 +36,16 @@ class ConvOverlapHarness(p: Window, lanes: Int)
     val pending = Bool()
     val ready = UInt(2.W)
     val refill = Bool()
+    val issue = Bool()
+    val index = UInt(chisel3.util.log2Ceil(p.taps max 2).W)
+    val entry = Bool()
+    val waiting = Bool()
   }))
   probe.capture := cache.io.snapshotWrite
+  probe.issue := issueSnapshot
+  probe.index := index
+  probe.entry := prepareEntry
+  probe.waiting := state === waitFree
   probe.pending := snapshotPending
   probe.ready := prepared.asUInt
   probe.refill := state === loadRow || state === waitRow
@@ -101,6 +109,85 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
       val raw=((sum+(BigInt(1)<<31)) & ((BigInt(1)<<32)-1))-(BigInt(1)<<31)
       if(tail) clampSigned(divideRoundEven(raw max BigInt(0),65536)-3,8) else raw
     }
+
+  it should "measure same-row snapshot initiation and acceptance-driven reuse" in {
+    val p = Window(1, 8, 3, 8, 3, 1, 0)
+    val lanes = 8
+    test(Verification.withEnabled(true) { new ConvOverlapHarness(p, lanes) }) { dut =>
+      dut.clock.setTimeout(0)
+      dut.io.start.poke(false.B); dut.io.advance.poke(false.B)
+      dut.io.read.ready.poke(true.B); dut.io.response.valid.poke(false.B)
+      dut.io.response.bits.tag.poke(0.U)
+      for (l <- 0 until lanes) {
+        dut.io.response.bits.data(l).poke(0.S)
+        dut.io.response.bits.laneValid(l).poke(false.B)
+      }
+      dut.clock.step()
+      // Fast, slower, and aligned consumers; every run starts after reset.
+      for (period <- Seq(1, 0, 2, 10, -1, 1)) {
+        dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+        val input = values(p.elements)
+        val replies = mutable.Queue.empty[(Vector[BigInt], Vector[Boolean])]
+        val starts = mutable.ArrayBuffer.empty[Int]
+        val completions = mutable.ArrayBuffer.empty[Int]
+        val replayStarts = mutable.ArrayBuffer.empty[Int]
+        val releases = mutable.ArrayBuffer.empty[Int]
+        val lastRelease = Array(-1, -1)
+        var tick = 0; var received = 0; var idle = 0
+        dut.io.start.poke(true.B); dut.clock.step(); dut.io.start.poke(false.B)
+        while (!dut.io.drained.peek().litToBoolean && tick < 2000 && !(period == -1 && releases.nonEmpty)) {
+          val reply = replies.headOption
+          dut.io.response.valid.poke(reply.nonEmpty.B)
+          for (l <- 0 until lanes) {
+            dut.io.response.bits.data(l).poke(reply.map(_._1(l)).getOrElse(BigInt(0)).S)
+            dut.io.response.bits.laneValid(l).poke(reply.exists(_._2(l)).B)
+          }
+          val valid = dut.io.valid.peek().litToBoolean
+          val accept = if (period <= 0) tick != 19 else period == 1 || tick % period == 0
+          dut.io.advance.poke(accept.B)
+          if (dut.probe.waiting.peek().litToBoolean) idle += 1
+          if (dut.probe.issue.peek().litToBoolean && dut.probe.index.peek().litValue == 0) {
+            val entry = if (dut.probe.entry.peek().litToBoolean) 1 else 0
+            if (starts.size >= 2) assert(lastRelease(entry) >= 0 && lastRelease(entry) < tick)
+            starts += tick
+          }
+          if (dut.probe.capture.peek().litToBoolean && !dut.probe.issue.peek().litToBoolean)
+            completions += tick
+          if (valid) {
+            val position = received / p.taps
+            dut.io.position.expect(position.U); dut.io.tap.expect((received % p.taps).U)
+            dut.io.operand.expect(taps(p, input, position)(received % p.taps).S)
+            if (received % p.taps == 0 && replayStarts.size == position) replayStarts += tick
+            if (accept) {
+              if (received % p.taps == p.taps - 1) {
+                releases += tick; lastRelease(position % 2) = tick
+              }
+              received += 1
+            }
+          }
+          if (reply.nonEmpty && dut.io.response.ready.peek().litToBoolean) replies.dequeue()
+          if (dut.io.read.valid.peek().litToBoolean) {
+            val mask = dut.io.read.bits.laneValid.map(_.peek().litToBoolean).toVector
+            val data = Vector.tabulate(lanes)(l => if(mask(l))
+              input(dut.io.read.bits.address(l).peek().litValue.toInt) else BigInt(0))
+            replies.enqueue((data, mask))
+          }
+          dut.clock.step(); tick += 1
+        }
+        if (period == -1) {
+          // Cancel immediately after a release, while the next capture/replay
+          // handover is pending. The following run must use fresh ownership.
+          dut.reset.poke(true.B); dut.io.valid.expect(false.B); dut.clock.step()
+        } else {
+          assert(received == p.outputWidth * p.taps && replies.isEmpty)
+          assert(starts.size == p.outputWidth && completions.zip(starts).forall { case(c, s) => c-s == 9 })
+          if (period == 1) assert(starts.sliding(2).forall(x => x(1)-x(0) == 10))
+          if (period == 0) assert(completions.toSet.intersect(releases.toSet).nonEmpty)
+        }
+        info(s"HANDOVER period=$period starts=${starts.mkString(",")} complete=${completions.mkString(",")} replay=${replayStarts.mkString(",")} release=${releases.mkString(",")} wait_free=$idle")
+      }
+    }
+  }
 
   it should "pipeline snapshot reads and cancel partial or just completed snapshots on reset" in {
     val p = Window(1, 5, 3, 3, 3, 1, 0)

@@ -156,7 +156,11 @@ class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
     }.otherwise {
       when(ox === (p.outputWidth - 1).U) { ox := 0.U; oy := oy + 1.U }
         .otherwise { ox := ox + 1.U }
-      state := waitFree
+      // Skip the ownership wait only when the alternate entry was already
+      // free before this edge. A release on this edge deliberately takes the
+      // registered waitFree path; MAC acceptance never feeds cache addressing.
+      state := Mux(!prepared(!prepareEntry),
+        Mux(ox === (p.outputWidth - 1).U, checkRows, snapshotRequest), waitFree)
     }
   }
   // Registered ownership introduces no MAC-ready path into cache addressing.
