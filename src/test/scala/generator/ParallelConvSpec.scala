@@ -28,6 +28,29 @@ class ConvFeederHarness(p: Window, lanes: Int, weights: Vector[BigInt], biases: 
   }
 }
 
+/** Test-only observation ports; production elaboration has no overlap counters. */
+class ConvOverlapHarness(p: Window, lanes: Int)
+  extends control.BufferedConvControl(p, lanes, p.elements max 256, 8, StorageLayout.Packed, 8) {
+  val probe = IO(Output(new Bundle {
+    val capture = Bool()
+    val pending = Bool()
+    val ready = UInt(2.W)
+    val refill = Bool()
+  }))
+  probe.capture := cache.io.snapshotWrite
+  probe.pending := snapshotPending
+  probe.ready := prepared.asUInt
+  probe.refill := state === loadRow || state === waitRow
+}
+
+/** Gate a lane before it offers its first operand; all production acceptance
+  * bookkeeping remains in BufferedConvStage. Used only by the stall test. */
+class ConvLanePauseHarness(m: QuantizedModel, plan: StagePlan, lanes: Int, capacity: Int)
+  extends BufferedConvStage(m, plan, lanes, capacity, 32, NumericalPrecision.fromSystemProperties) {
+  val pause = IO(Input(Bool()))
+  cores(0).io.in.valid := windows.io.valid && enabled(0) && !accepted(0) && !pause
+}
+
 class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "buffered output-channel scalar Conv execution"
   private val q = QuantizedTensorSpec("input", "int8", 8, true, 1.0, 0)
@@ -150,6 +173,162 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
+  for ((p, shape) <- Seq(Window(2, 5, 4, 5, 3, 1, 1), Window(1, 2, 4, 5, 2, 2, 0)).zipWithIndex) {
+    it should s"overlap snapshot capture with stalled replay and reset ownership shape=$shape" in {
+      val lanes = 4
+      test(Verification.withEnabled(true) { new ConvOverlapHarness(p, lanes) })
+        .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        case class Reply(data: Vector[BigInt], mask: Vector[Boolean], due: Int)
+        dut.clock.setTimeout(0)
+        dut.io.start.poke(false.B); dut.io.advance.poke(false.B)
+        dut.io.read.ready.poke(false.B); dut.io.response.valid.poke(false.B)
+        dut.io.response.bits.tag.poke(0.U)
+        for (l <- 0 until lanes) {
+          dut.io.response.bits.data(l).poke(0.S)
+          dut.io.response.bits.laneValid(l).poke(false.B)
+        }
+        dut.clock.step()
+        val groups = (p.outChannels + lanes - 1) / lanes
+        val positions = p.outputHeight * p.outputWidth
+        // Abandon initial preparation, an outstanding next-window response,
+        // and a completed next window waiting behind a stalled consumer.
+        for ((abort, run) <- Seq("initial", "overlap", "full", "complete", "complete").zipWithIndex) {
+          val input = values(p.elements).map(x => if (run % 2 == 0) x else -x - 1)
+          val replies = mutable.Queue.empty[Reply]
+          val reads = mutable.Set.empty[Int]
+          dut.io.start.poke(true.B); dut.clock.step(); dut.io.start.poke(false.B)
+          var tick = 0; var received = 0; var firstReplay = -1
+          var overlap = 0; var full = 0; var refillOverlap = 0; var waiting = 0
+          var canceled = false
+          while (tick < 10000 && !dut.io.drained.peek().litToBoolean && !canceled) {
+            val valid = dut.io.valid.peek().litToBoolean
+            if (valid && firstReplay < 0) firstReplay = tick
+            // Give preparation time to fill both entries while replay is held,
+            // then alternate fast replay and stalls at arbitrary tap boundaries.
+            val advance = firstReplay >= 0 && tick - firstReplay >= 60 && tick % 7 >= 2
+            dut.io.advance.poke(advance.B)
+            dut.io.read.ready.poke((tick % 9 >= 3).B)
+            val reply = replies.headOption.filter(_.due <= tick)
+            dut.io.response.valid.poke(reply.nonEmpty.B)
+            for (l <- 0 until lanes) {
+              dut.io.response.bits.data(l).poke(reply.map(_.data(l)).getOrElse(BigInt(0)).S)
+              dut.io.response.bits.laneValid(l).poke(reply.exists(_.mask(l)).B)
+            }
+            val capture = dut.probe.capture.peek().litToBoolean
+            val pending = dut.probe.pending.peek().litToBoolean
+            val bothReady = dut.probe.ready.peek().litValue == 3
+            if (valid && capture) overlap += 1
+            if (valid && bothReady) { full += 1; assert(!capture) }
+            if (valid && dut.probe.refill.peek().litToBoolean) refillOverlap += 1
+            if (!valid && received > 0) waiting += 1
+            canceled = (abort == "initial" && pending && !valid) ||
+              (abort == "overlap" && pending && valid) || (abort == "full" && bothReady)
+            if (!canceled) {
+              if (dut.io.read.valid.peek().litToBoolean && dut.io.read.ready.peek().litToBoolean) {
+                val mask = dut.io.read.bits.laneValid.map(_.peek().litToBoolean).toVector
+                val data = Vector.tabulate(lanes) { l =>
+                  if (mask(l)) {
+                    val a = dut.io.read.bits.address(l).peek().litValue.toInt
+                    assert(a < input.size && !reads(a)); reads += a; input(a)
+                  } else BigInt(0)
+                }
+                // Long refill delay allows replay to finish before preparation.
+                replies.enqueue(Reply(data, mask, tick + 43 + tick % 5))
+              }
+              if (reply.nonEmpty && dut.io.response.ready.peek().litToBoolean) replies.dequeue()
+              if (valid) {
+                val position = received / (groups * p.taps)
+                dut.io.position.expect(position.U)
+                dut.io.group.expect((received / p.taps % groups).U)
+                dut.io.tap.expect((received % p.taps).U)
+                dut.io.operand.expect(taps(p, input, position)(received % p.taps).S)
+                if (advance) received += 1
+              }
+              dut.clock.step(); tick += 1
+            }
+          }
+          if (abort == "complete") {
+            assert(received == positions * groups * p.taps && replies.isEmpty)
+            assert(overlap > 0 && full > 0 && refillOverlap > 0 && waiting > 0)
+            assert(reads.size == p.elements)
+            info(s"SNAPSHOT-OVERLAP shape=$shape run=$run cycles=$tick capture_with_replay=$overlap both_ready=$full refill_with_replay=$refillOverlap replay_wait=$waiting")
+          } else assert(canceled, s"Did not reach reset condition $abort")
+          dut.reset.poke(true.B)
+          dut.io.valid.expect(false.B)
+          // A response held during reset must not republish an abandoned entry.
+          dut.clock.step(2)
+          dut.io.response.valid.poke(false.B); dut.reset.poke(false.B)
+          dut.io.valid.expect(false.B); dut.probe.ready.expect(0.U)
+        }
+      }
+    }
+  }
+
+  it should "retain a partial lane broadcast across an independent lane stall" in {
+    val p = Window(1, 5, 3, 5, 2, 1, 0)
+    val m = fixture(p, false); val plan = ExecutionPlan.build(m).stages.head
+    val lanes = 4
+    test(Verification.withEnabled(true) { new ConvLanePauseHarness(m, plan, lanes, 256) })
+      .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+      dut.clock.setTimeout(0)
+      dut.io.start.poke(false.B); dut.pause.poke(true.B)
+      dut.io.read.ready.poke(true.B); dut.io.write.ready.poke(false.B)
+      dut.io.response.valid.poke(false.B); dut.io.response.bits.tag.poke(0.U)
+      for (l <- 0 until lanes) {
+        dut.io.response.bits.data(l).poke(0.S); dut.io.response.bits.laneValid(l).poke(false.B)
+      }
+      dut.clock.step()
+      for (run <- 0 until 2) {
+        val input = values(p.elements).map(x => if (run == 0) x else -x - 1)
+        val expected = golden(m, p, input, false)
+        val replies = mutable.Queue.empty[(Int, Vector[BigInt], Vector[Boolean])]
+        val seen = mutable.Set.empty[Int]
+        var tick = 0; var partial = 0
+        dut.pause.poke(true.B)
+        dut.io.start.poke(true.B); dut.clock.step(); dut.io.start.poke(false.B)
+        while (!dut.io.drained.peek().litToBoolean && tick < 10000) {
+          dut.pause.poke((tick < 100).B)
+          dut.io.read.ready.poke((tick % 7 != 0).B)
+          dut.io.write.ready.poke((tick >= 150 && tick % 11 >= 4).B)
+          val reply = replies.headOption.filter(_._1 <= tick)
+          dut.io.response.valid.poke(reply.nonEmpty.B)
+          for (l <- 0 until lanes) {
+            dut.io.response.bits.data(l).poke(reply.map(_._2(l)).getOrElse(BigInt(0)).S)
+            dut.io.response.bits.laneValid(l).poke(reply.exists(_._3(l)).B)
+          }
+          if (dut.io.read.valid.peek().litToBoolean && dut.io.read.ready.peek().litToBoolean) {
+            val mask = dut.io.read.bits.laneValid.map(_.peek().litToBoolean).toVector
+            val data = Vector.tabulate(lanes)(l => if (mask(l))
+              input(dut.io.read.bits.address(l).peek().litValue.toInt) else BigInt(0))
+            replies.enqueue((tick + 3, data, mask))
+          }
+          if (reply.nonEmpty && dut.io.response.ready.peek().litToBoolean) replies.dequeue()
+          if (tick < 100) {
+            dut.io.laneInput(0).expect(false.B)
+            partial += dut.io.laneInput.drop(1).count(_.peek().litToBoolean)
+          }
+          if (dut.io.write.valid.peek().litToBoolean && dut.io.write.ready.peek().litToBoolean) {
+            for (l <- 0 until lanes if dut.io.write.bits.enable(l).peek().litToBoolean) {
+              val a = dut.io.write.bits.address(l).peek().litValue.toInt
+              val o = plan.outputStorage match {
+                case StorageLayout.Packed => a
+                case StorageLayout.ChannelSpaced(block, stride) => a / stride * block + a % stride
+              }
+              assert(!seen(o)); seen += o
+              dut.io.write.bits.data(l).expect(expected(o).S)
+            }
+          }
+          dut.clock.step(); tick += 1
+        }
+        assert(seen.toSet == expected.indices.toSet && replies.isEmpty)
+        assert(partial == lanes - 1,
+          "other lanes must accept tap zero exactly once while lane zero holds the broadcast")
+        dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+        dut.io.response.valid.poke(false.B)
+      }
+    }
+  }
+
   it should "gate buffered Conv telemetry independently of verification" in {
     val m = fixture(Window(2, 3, 5, 7, 3, 1, 1), true)
     for (verification <- Seq(false, true); profiling <- Seq(false, true)) {
@@ -165,6 +344,7 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
         assert(circuit.contains(marker) == profiling, s"$marker: verify=$verification profile=$profiling")
       }
       assert(circuit.contains("Destination written twice in tensor fill") == verification)
+      assert(circuit.contains("Snapshot producer must own a free entry") == verification)
     }
   }
 

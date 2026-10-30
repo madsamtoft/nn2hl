@@ -24,6 +24,8 @@ class ConvWindowStorage(p: Window, lanes: Int, width: Int) extends Module {
     val readBank = Input(UInt(bits(lanes).W))
     val readData = Output(SInt(width.W))
     val snapshotWrite = Input(Bool())
+    val snapshotEntry = Input(Bool())
+    val replayEntry = Input(Bool())
     val snapshotIndex = Input(UInt(bits(p.taps).W))
     val snapshotData = Input(SInt(width.W))
     val tap = Input(UInt(bits(p.taps).W))
@@ -39,7 +41,11 @@ class ConvWindowStorage(p: Window, lanes: Int, width: Int) extends Module {
     RegNext(select, false.B) -> data
   }
   io.readData := Mux1H(returned)
-  val snapshot = Reg(Vec(p.taps, SInt(width.W)))
-  when(io.snapshotWrite) { snapshot(io.snapshotIndex) := io.snapshotData }
-  io.operand := snapshot(io.tap)
+  val snapshots = Seq.fill(2)(Reg(Vec(p.taps, SInt(width.W))))
+  for (entry <- 0 until 2) {
+    when(io.snapshotWrite && io.snapshotEntry === (entry == 1).B) {
+      snapshots(entry)(io.snapshotIndex) := io.snapshotData
+    }
+  }
+  io.operand := Mux(io.replayEntry, snapshots(1)(io.tap), snapshots(0)(io.tap))
 }

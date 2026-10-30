@@ -21,6 +21,8 @@ artifacts/**
 !artifacts/**/README*
 !artifacts/**/readme*
 
+notes/records/
+
 # Scala
 target/
 project/target/
