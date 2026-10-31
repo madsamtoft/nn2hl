@@ -40,6 +40,12 @@ REFERENCE_SEED ?=
 LEGACY_REFERENCES ?= false
 PARALLELISM    ?= 1
 DUALPORT       ?= false
+PIPELINING     ?= 0
+ifneq ($(PIPELINING),0)
+ifneq ($(PIPELINING),1)
+$(error PIPELINING must be 0 or 1)
+endif
+endif
 VERIFY         ?= false
 SIMULATOR      ?= verilator
 VERILATOR_JOBS ?= 1
@@ -66,6 +72,7 @@ SBT = sbt \
 	-Dmodel=$(QUANT_MODEL) \
 	-Dtests=$(TEST_VECTORS) \
 	-Dparallelism=$(PARALLELISM) \
+	-Dnn2hl.pipelining=$(PIPELINING) \
 	-Dnn2hl.dualPortActivation=$(DUALPORT) \
 	-Dsimulator=$(SIMULATOR) \
 	-DverilatorJobs=$(VERILATOR_JOBS) \

@@ -19,7 +19,7 @@ import uuid
 from contextlib import contextmanager
 
 from scripts import fpga_uart as host
-from scripts.fpga_identity import model_identity, rtl_hashes
+from scripts.fpga_identity import pipeline_identity, model_identity, rtl_hashes
 from scripts.input_quantization import input_configuration, MNIST_CONTRACT, MODELS
 from verification.reference.provenance import ProvenanceError, read_json, sha256, validate_references
 
@@ -534,6 +534,7 @@ class Campaign:
         expected = dict(refs['identity'], model=c['quantized_model'], parallelism=c['parallelism'],
                         top=TOP, profile=PROFILE, clock_input_mhz=50, clock_output_mhz=100,
                         primitive='PLL', baud=self.args.baud, precision=self.precision, rtl_sha256=rtl_hashes(rtl))
+        expected.update(pipeline_identity(rtl, os.environ.get('PIPELINING', '0') == '1'))
         expected['input_configuration'] = input_configuration(c['quantized_model'], self.args.input_mode, self.args.input_contract)
         if identity != expected:
             raise Failure('build_identity_failure', 'Emitted RTL identity differs from selected model/configuration')
@@ -682,7 +683,7 @@ class Campaign:
     def configuration(self, model, parallelism):
         started = time.monotonic()
         c = self.config = {'model': model, 'quantized_model': self.args.quant_model or resolve_model(model),
-            'parallelism': parallelism, 'directory': f'{model}/p{parallelism}', 'verification_id': uuid.uuid4().hex,
+            'parallelism': parallelism, 'pipelining': os.environ.get('PIPELINING', '0') == '1', 'directory': f'{model}/p{parallelism}', 'verification_id': uuid.uuid4().hex,
             'fpga_top': TOP, 'board_profile': PROFILE, 'vectors': [], 'discovered': 0, 'stages': [],
             'programming_records': [], 'recoveries': [], 'build_status': 'NOT_RUN', 'timing_status': 'NOT_RUN',
             'programming_status': 'EXTERNAL_UNKNOWN' if self.args.mode == 'uart' else 'NOT_RUN',

@@ -42,6 +42,11 @@ object ShengtengMiniTop extends App {
     inputTable = fpga.InputConfiguration.table(inputConfiguration)),
     Array("--target-dir", targetDir))
   Files.write(Paths.get(targetDir, "input-config.json"), inputConfiguration.getBytes(StandardCharsets.UTF_8))
+  val executionPlan = generator.ExecutionPlan.build(model.ModelLoader.load(modelName))
+  val pipelineMetadata = config.MemoryPipelining.metadata(parallelism, executionPlan.capacity,
+    sys.props.get("nn2hl.dualPortActivation").exists(_.toBoolean))
+  println(s"Model: $modelName parallelism: $parallelism memory pipeline: $pipelineMetadata")
+  Files.write(Paths.get(targetDir, "memory-pipeline.json"), pipelineMetadata.getBytes(StandardCharsets.UTF_8))
   // Direct Vivado builds must reject RTL with a stale UART clock divisor.
   Files.write(Paths.get(targetDir, "clock-output-hz.txt"),
     s"${frequency.toInt}\n".getBytes(StandardCharsets.US_ASCII))

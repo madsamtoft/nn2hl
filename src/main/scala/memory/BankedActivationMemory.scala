@@ -12,7 +12,8 @@ import interfaces.StreamChecks
   */
 class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
                              queueDepth: Int = 0, tagWidth: Int = 8,
-                             dualPortActivation: Boolean = false) extends Module {
+                             dualPortActivation: Boolean = false,
+                             pipelining: Boolean = config.MemoryPipelining.enabled) extends Module {
   require(parallelism > 0 && isPow2(parallelism))
   require(dataWidth > 0 && tagWidth > 0)
   require(!dualPortActivation || parallelism >= 2, "Dual-port activation layout requires P>=2")
@@ -25,6 +26,8 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
       (lane / bankCount == port % 2).B
     else banking.bank(address) === port.U
   val slots: Int = if (queueDepth == 0) math.max(4, 2 * parallelism) else queueDepth
+  val pipelinePlan = config.MemoryPipelining.plan(pipelining, parallelism, bankCount, slots, capacity)
+  println(s"Activation memory: P=$parallelism banks=$bankCount slots=$slots pipelining=$pipelining $pipelinePlan")
   require(slots > 0 && isPow2(slots), "Transaction slots must be a positive power of two")
   private val pointerWidth = math.max(1, log2Ceil(slots))
   private val slotCountWidth = math.max(1, log2Ceil(slots + 1))
@@ -86,6 +89,17 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
     io.read.ready := running && sourceFull && (!active || (!loading && !finalQueued)) &&
       (readCount < slots.U || io.response.fire)
 
+    // Seed candidates from registered requests, never from the traversal bus.
+    // Reservations include this preparation cycle, even before a bank can issue.
+    val prepared = if (pipelinePlan.registerEligibility)
+      Some(RegInit(VecInit(Seq.fill(slots)(false.B))).suggestName("prepared")) else None
+    val preparing = prepared.map(p => VecInit((0 until slots).map(s => readUsed(s) && !p(s))))
+    prepared.foreach { p =>
+      for (s <- 0 until slots) { when(preparing.get(s)) { p(s) := true.B } }
+      // Acceptance wins over preparation when an all-padding slot is recycled.
+      when(io.read.fire) { p(readTail) := false.B }
+    }
+
     val readGrant = Wire(Vec(parallelism, Bool()))
     val grantSlots = Wire(Vec(parallelism, Vec(slots, Bool())))
     val slotMasks = Wire(Vec(parallelism, Vec(slots, Vec(parallelism, Bool()))))
@@ -99,7 +113,7 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
     // Address equality is independent of arbitration. Share each symmetric
     // row comparison across banks instead of comparing against a selected
     // address after lane priority. Candidate lanes already match the same bank.
-    val equalRows = Vector.tabulate(slots) { slot =>
+    val equalRows = if (pipelinePlan.registerEligibility) Vector.empty[Vector[Vector[Bool]]] else Vector.tabulate(slots) { slot =>
       Vector.tabulate(parallelism) { lane =>
         Vector.tabulate(lane) { other =>
           banking.row(requests(slot).address(lane)) === banking.row(requests(slot).address(other))
@@ -110,8 +124,50 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
       // Static slot/lane selection avoids rotating dynamic Vec reads followed
       // by binary selection and another decode. Compute each slot's lowest
       // lane and duplicate mask in parallel, then select the oldest slot with
-      // circular one-hot priority. Arbitration order and registers are unchanged.
-      val local = (0 until slots).map { slot =>
+      // circular one-hot priority. The disabled branch retains the original
+      // selector; enabled candidates hold their transaction until issue.
+      val local = if (pipelinePlan.registerEligibility) {
+        (0 until slots).map { slot =>
+          val valid = RegInit(false.B)
+          val address = Reg(UInt(math.max(1, log2Ceil(capacity)).W))
+          val mask = Reg(Vec(parallelism, Bool()))
+          slotMasks(bank)(slot) := mask
+          // Refresh only this port's candidate after an issue. Other ports
+          // cannot own its lanes. Slot identity is static, not re-encoded.
+          val replacing = io.read.fire && readTail === slot.U
+          val consumed = readGrant(bank) && grantSlots(bank)(slot)
+          val addresses = requests(slot).address
+          val lanes = VecInit((0 until parallelism).map { lane =>
+            // The first candidate uses all needed lanes; successor preparation
+            // excludes the current mask without putting arbitration in its cone.
+            needed(slot)(lane) && !(prepared.get(slot) && mask(lane)) &&
+              matchesPort(addresses(lane), lane, bank)
+          })
+          val chosen = PriorityEncoderOH(lanes.asUInt)
+          val nextAddress = Mux1H((0 until parallelism).map(l => chosen(l) -> addresses(l)))
+          val nextMask = VecInit((0 until parallelism).map { lane =>
+            lanes(lane) && banking.row(addresses(lane)) === banking.row(nextAddress)
+          })
+          // Hold stalled candidates; refill on consumption without an idle cycle.
+          // New slot occupants enter only through registered preparation.
+          when(preparing.get(slot) || consumed) {
+            valid := lanes.asUInt.orR
+            address := nextAddress
+            mask := nextMask
+          }
+          when(replacing) { valid := false.B }
+          Verification {
+            when(valid && running) {
+              assert(readUsed(slot), "Pipeline candidate lost transaction ownership")
+              assert(prepared.get(slot), "Pipeline issued an unprepared request")
+              assert(mask.asUInt.orR, "Valid pipeline candidate must own lanes")
+              assert((mask.asUInt & ~needed(slot).asUInt) === 0.U,
+                "Pipeline candidate includes an already issued lane")
+            }
+          }
+          (valid, address)
+        }
+      } else (0 until slots).map { slot =>
         val lanes = VecInit((0 until parallelism).map { lane =>
           needed(slot)(lane) && matchesPort(requests(slot).address(lane), lane, bank)
         })

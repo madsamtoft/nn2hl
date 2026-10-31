@@ -17,6 +17,7 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int,
   val plan = ExecutionPlan.build(model, chainOperators, eliminateViews)
   val io = IO(new ModelExecutionIO(parallelism, plan.input.bitWidth, plan.output.bitWidth, plan.stages.size))
   if (parallelism == 1) {
+    println(s"Memory pipelining=${config.MemoryPipelining.enabled}: depth=0; scalar MemoryHandler retains existing registered RAM boundary")
     val load :: launch :: execute :: launchDrain :: drain :: Nil = Enum(5)
     val state = RegInit(load)
     val stageIndex = RegInit(0.U(math.max(1, log2Ceil(plan.stages.size max 1)).W))

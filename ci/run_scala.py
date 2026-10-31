@@ -2,6 +2,7 @@
 import argparse
 import fcntl
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -49,7 +50,7 @@ def run(args):
     require_empty_outputs()
     inventory = json.loads(Path("ci/scala-suites.json").read_text())
     selected = inventory[args.group]
-    flags = ["-Dsimulator=verilator", f"-Dparallelism={args.parallelism}", "-Dtests=2", "-Dnn2hl.verify=true",
+    flags = [f"-Dnn2hl.pipelining={args.pipelining}", "-Dsimulator=verilator", f"-Dparallelism={args.parallelism}", "-Dtests=2", "-Dnn2hl.verify=true",
              "-DrequantizeFractionalBits=32", "-DsoftmaxFractionalBits=24",
              f"-Dmodel={args.model}", f"-DreferenceSource={args.source}"]
     subprocess.run(["sbt", *flags, "ciDiscover"], check=True)
@@ -69,6 +70,8 @@ def run(args):
     if reports.exists():
         shutil.rmtree(reports)
     destination = Path("build/ci-results") / f"{args.group}-{args.model}-{args.source}-p{args.parallelism}"
+    if args.pipelining == "1":
+        destination = destination.with_name(destination.name + "-pipeline")
     destination.mkdir(parents=True, exist_ok=True)
     if (destination / "reports").exists():
         shutil.rmtree(destination / "reports")
@@ -104,6 +107,7 @@ def main():
     parser.add_argument("--model", default="ci_chain_int8")
     parser.add_argument("--source", choices=("integer", "onnx"), default="integer")
     parser.add_argument("--parallelism", type=int, choices=(1, 2, 4), default=1)
+    parser.add_argument("--pipelining", choices=("0", "1"), default=os.environ.get("PIPELINING", "0"))
     args = parser.parse_args()
     Path("build").mkdir(exist_ok=True)
     # Prevent overlapping CI invocations from retiring another invocation's files.

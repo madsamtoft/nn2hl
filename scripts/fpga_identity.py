@@ -10,6 +10,22 @@ from verification.reference.provenance import read_json, sha256
 from scripts.input_quantization import input_configuration
 
 
+def pipeline_identity(directory, enabled):
+    """Use the elaborator's selection, never a second Python selection rule."""
+    path = directory / 'memory-pipeline.json'
+    if not path.exists() and not enabled:
+        return {}  # Existing disabled artifacts remain readable.
+    plan = read_json(path)
+    if plan.get('enabled') is not enabled or plan.get('version') != 2:
+        raise ValueError('Memory pipeline selection differs from requested configuration')
+    if (plan.get('additional_read_latency') != plan.get('depth') or
+            plan.get('depth') not in (0, 1) or
+            plan.get('boundaries') != ([] if plan.get('depth') == 0 else ['bank-eligibility']) or
+            (not enabled and plan['depth'] != 0)):
+        raise ValueError('Invalid memory pipeline boundaries')
+    return {'memory_pipeline': plan}
+
+
 def model_identity(model, artifacts=Path('artifacts')):
     metadata = artifacts / model / 'model.json'
     data = read_json(metadata)
@@ -70,6 +86,7 @@ def project_inputs(destination, settings):
                     baud=int(settings['BAUD']), precision={
                         'requantize_fractional_bits': int(settings['REQUANTIZE']),
                         'softmax_fractional_bits': int(settings['SOFTMAX'])}, rtl_sha256=rtl_hashes(rtl))
+    expected.update(pipeline_identity(rtl, settings.get('PIPELINING', '0') == '1'))
     expected['input_configuration'] = input_configuration(model, settings.get('INPUT_MODE', 'quantized'),
                                                          settings.get('INPUT_CONTRACT') or None)
     if read_json(rtl / 'input-config.json') != expected['input_configuration']:
@@ -77,6 +94,8 @@ def project_inputs(destination, settings):
     if identity != expected or settings['TOP'] + '.sv' not in expected['rtl_sha256']:
         raise ValueError(f'RTL identity differs from selected model/configuration: {rtl / "identity.json"}')
     paths = {rtl / 'input-config.json', rtl / 'identity.json', rtl / 'clock-output-hz.txt', Path('artifacts') / model / 'model.json'}
+    if (rtl / 'memory-pipeline.json').exists():
+        paths.add(rtl / 'memory-pipeline.json')
     paths.update(Path('artifacts') / model / p for p in expected['parameter_sha256'])
     active_sources = set(active_rtl_files(rtl))
     for directory, suffixes in ((rtl, {'.v', '.sv', '.vhd', '.vhdl', '.vh', '.svh'}),
@@ -119,7 +138,8 @@ def receipt_hashes(directory, check=False, expected=None):
             raise ValueError(f'Duplicate receipt key {key}: {path}')
         receipt[key] = value
     for key, value in (expected or {}).items():
-        if receipt.get(key.lower()) != str(value):
+        actual = receipt.get(key.lower(), '0' if key.lower() == 'pipelining' else None)
+        if actual != str(value):
             raise ValueError(f'Build receipt selection mismatch: {key} expected={value} in {path}')
     bitstream = directory / receipt['bitstream_file']
     if bitstream.parent != directory or bitstream.suffix != '.bit':
@@ -142,6 +162,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--model')
     parser.add_argument('--parallelism', type=int)
+    parser.add_argument('--pipelining', choices=('0', '1'), default='0')
     parser.add_argument('--dualport', choices=('true', 'false'), default='false')
     parser.add_argument('--rtl-dir', type=Path)
     parser.add_argument('--baud', type=int)
@@ -180,6 +201,7 @@ def main():
                     precision={'requantize_fractional_bits': args.requantize,
                                'softmax_fractional_bits': args.softmax},
                     rtl_sha256=rtl_hashes(args.rtl_dir))
+    identity.update(pipeline_identity(args.rtl_dir, args.pipelining == '1'))
     identity['input_configuration'] = input_configuration(args.model, args.input_mode, args.input_contract)
     if read_json(args.rtl_dir / 'input-config.json') != identity['input_configuration']:
         raise ValueError('Emitted input configuration differs from selected preprocessing')

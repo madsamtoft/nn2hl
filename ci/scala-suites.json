@@ -19,6 +19,7 @@
     "memory.TensorMemoryTest",
     "memory.ParameterMemorySpec",
     "memory.BankedActivationMemorySpec",
+    "memory.MemoryPipeliningSpec",
     "controller.LaneTraversalSpec",
     "generator.BankedReadDispatcherSpec",
     "model.ParallelExecutionSpec",

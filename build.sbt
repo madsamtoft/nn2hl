@@ -43,6 +43,8 @@ Test / javaOptions ++= Seq(
   sys.props.get("nn2hl.profile").map(v => s"-Dnn2hl.profile=$v"),
   sys.props.get("nn2hl.chainOperators").map(v => s"-Dnn2hl.chainOperators=$v"),
   sys.props.get("nn2hl.eliminateViews").map(v => s"-Dnn2hl.eliminateViews=$v"),
+  sys.props.get("nn2hl.profile").map(v => s"-Dnn2hl.profile=$v"),
+  sys.props.get("nn2hl.pipelining").map(v => s"-Dnn2hl.pipelining=$v"),
   sys.props.get("nn2hl.dualPortActivation").map(v => s"-Dnn2hl.dualPortActivation=$v")
 ).flatten
 
@@ -56,6 +58,8 @@ Compile / run / javaOptions ++= Seq(
   sys.props.get("nn2hl.profile").map(v => s"-Dnn2hl.profile=$v"),
   sys.props.get("nn2hl.chainOperators").map(v => s"-Dnn2hl.chainOperators=$v"),
   sys.props.get("nn2hl.eliminateViews").map(v => s"-Dnn2hl.eliminateViews=$v"),
+  sys.props.get("nn2hl.profile").map(v => s"-Dnn2hl.profile=$v"),
+  sys.props.get("nn2hl.pipelining").map(v => s"-Dnn2hl.pipelining=$v"),
   sys.props.get("nn2hl.dualPortActivation").map(v => s"-Dnn2hl.dualPortActivation=$v")
 ).flatten
 

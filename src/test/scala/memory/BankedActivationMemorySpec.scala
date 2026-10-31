@@ -32,8 +32,9 @@ private[memory] object ExperimentalCircularReadPriority {
   }
 }
 
-class ObservedBankedMemory(capacity: Int, lanes: Int, slots: Int, val dual: Boolean = false)
-  extends BankedActivationMemory(capacity, lanes, 16, slots, dualPortActivation = dual) {
+class ObservedBankedMemory(capacity: Int, lanes: Int, slots: Int, val dual: Boolean = false,
+                           pipeline: Boolean = config.MemoryPipelining.enabled)
+  extends BankedActivationMemory(capacity, lanes, 16, slots, dualPortActivation = dual, pipelining = pipeline) {
   val probe = IO(Output(new Bundle {
     val read = Vec(2 * lanes, Bool())
     val readRow = Vec(2 * lanes, UInt(math.max(1, log2Ceil(capacity)).W))
@@ -309,7 +310,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
       .digest(trace.getBytes(java.nio.charset.StandardCharsets.UTF_8)).map(b => f"${b & 255}%02x").mkString
   }
 
-  for ((p, dual) <- Seq(1 -> false, 2 -> false, 4 -> false, 8 -> false, 16 -> false, 2 -> true, 8 -> true)) {
+  for ((p, dual) <- Seq(1 -> false, 2 -> false, 4 -> false, 8 -> false, 16 -> false, 32 -> false, 2 -> true, 8 -> true)) {
     it should s"preserve capacity, mapping, conflicts, broadcast and FIFO delivery at P=$p dual=$dual" in {
       val capacity = math.max(17, p * p + 1)
       val geometry = ActivationBanking(capacity, p)
@@ -344,6 +345,8 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
             val issueCycles = driver.readCycles.drop(start).map(_._1).distinct
             assert(issueCycles.size == (if (dual) p / 2 else p),
               "Same-bank addresses must use both dual ports or serialize on one bank")
+            assert(issueCycles.sliding(2).forall(pair => pair.size < 2 || pair(1) == pair(0) + 1),
+              "Candidate refill must sustain one physical read per port per cycle")
             val contiguousStart = driver.readCycles.size
             driver.reads(Vector(Read(Vector.tabulate(p)(identity), Vector.fill(p)(true), Vector.fill(p)(true),
               Vector.fill(p)(0), 92)), values, stall = false)
@@ -436,6 +439,69 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
           val d = new Driver(dut, 1, p); d.initialize()
           d.fill(Seq(0 -> -123), load = true)
           d.reads(Vector.tabulate(7)(i => Read(Vector.fill(p)(0), Vector.fill(p)(true), Vector.fill(p)(true), Vector.fill(p)(0), i)), Map(0 -> -123), stall = true)
+        }
+    }
+  }
+
+  it should "keep every bank busy across request boundaries with preparation enabled" in {
+    test(Verification.withEnabled(true) { new ObservedBankedMemory(17, 4, 4, pipeline = true) })
+      .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        val d = new Driver(dut, 17, 4)
+        d.initialize()
+        val values = (0 until 17).map(a => a -> (a - 8)).toMap
+        d.fill(values.toSeq.sortBy(_._1), load = true)
+        val start = d.readCycles.size
+        var sent = 0; var received = 0; var ticks = 0
+        dut.io.response.ready.poke(true.B)
+        while (received < 32 && ticks < 256) {
+          d.present(Read(Vector(0, 1, 2, 3), Vector.fill(4)(true), Vector.fill(4)(true), Vector.fill(4)(0), sent))
+          dut.io.read.valid.poke((sent < 32).B)
+          if (sent < 32 && dut.io.read.ready.peek().litToBoolean) sent += 1
+          if (dut.io.response.valid.peek().litToBoolean) {
+            dut.io.response.bits.tag.expect(received.U)
+            for (l <- 0 until 4) {
+              dut.io.response.bits.data(l).expect(values(l).S)
+              dut.io.response.bits.laneValid(l).expect(true.B)
+            }
+            received += 1
+          }
+          d.step(); ticks += 1
+        }
+        assert(sent == 32 && received == 32)
+        for (bank <- 0 until 4) {
+          val issues = d.readCycles.drop(start).filter(_._2 == bank).map(_._1)
+          assert(issues.size == 32)
+          assert(issues.sliding(2).forall(p => p(1) == p(0) + 1),
+            "Preparation must not insert arbitration bubbles between transactions")
+        }
+        dut.io.read.valid.poke(false.B)
+        dut.io.readBusy.expect(false.B)
+        info(s"PIPELINE-THROUGHPUT transactions=$received cycles=$ticks reads=${d.readCycles.size-start} consecutive_issues_per_bank=32")
+      }
+  }
+
+  for (depth <- Seq(1, 8)) {
+    it should s"preserve reservation wraparound with request-slot depth=$depth" in {
+      test(Verification.withEnabled(true) { new ObservedBankedMemory(17, 4, depth, pipeline = true) })
+        .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+          val d = new Driver(dut, 17, 4)
+          d.initialize()
+          val values = (0 until 17).map(a => a -> (a - 8)).toMap
+          d.fill(values.toSeq.sortBy(_._1), load = true)
+          val requests = Vector.tabulate(40) { i =>
+            Read(Vector.tabulate(4)(l => if (i % 2 == 0) l * 4 else i % 17),
+              Vector.fill(4)(true), Vector.fill(4)(true), Vector.fill(4)(0), i)
+          }
+          d.reads(requests, values, stall = true)
+          for (delay <- Seq(0, 1, 2)) {
+            d.present(requests.head)
+            dut.io.read.valid.poke(true.B); d.step(); dut.io.read.valid.poke(false.B)
+            for (_ <- 0 until delay) d.step()
+            dut.io.restart.poke(true.B); dut.io.response.valid.expect(false.B); d.step()
+            dut.io.restart.poke(false.B); dut.io.readBusy.expect(false.B)
+            d.fill(values.toSeq.sortBy(_._1), load = true)
+            d.reads(requests.take(9), values, stall = true)
+          }
         }
     }
   }
