@@ -8,6 +8,30 @@ import config.Verification
 import org.scalatest.flatspec.AnyFlatSpec
 import scala.util.Random
 
+// Preserve the rejected prefix experiment for exhaustive equivalence checks.
+// This helper is test-only; production retains its original two-encoder selector.
+private[memory] object ExperimentalCircularReadPriority {
+  def apply(candidates: UInt, head: UInt, slots: Int): UInt = {
+    if (slots == 4) {
+      // Share parallel prefixes of all candidates and candidates at/after the
+      // head. Before wrapping, only the latter prefix blocks a slot. After
+      // wrapping, every lower slot and every remaining at/after-head slot does.
+      val atOrAfter = (0 until slots).map(s => head <= s.U)
+      val afterHead = (0 until slots).map(s => candidates(s) && atOrAfter(s))
+      def any(xs: Seq[Bool]): Bool = xs.foldLeft(false.B)(_ || _)
+      VecInit((0 until slots).map { s =>
+        val lower = any((0 until s).map(candidates(_)))
+        val lowerAfterHead = any(afterHead.take(s))
+        val higherAfterHead = any(afterHead.drop(s + 1))
+        candidates(s) && !lowerAfterHead && (atOrAfter(s) || !(lower || higherAfterHead))
+      }).asUInt
+    } else {
+      val afterHead = VecInit((0 until slots).map(s => candidates(s) && s.U >= head)).asUInt
+      Mux(afterHead.orR, PriorityEncoderOH(afterHead), PriorityEncoderOH(candidates))
+    }
+  }
+}
+
 class ObservedBankedMemory(capacity: Int, lanes: Int, slots: Int, val dual: Boolean = false)
   extends BankedActivationMemory(capacity, lanes, 16, slots, dualPortActivation = dual) {
   val probe = IO(Output(new Bundle {
@@ -69,6 +93,41 @@ class ScalarBankedHarness(capacity: Int) extends Module {
 
 class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "partitioned ping-pong activation fabric"
+
+  // Keep the original two-encoder network independent of the production helper.
+  it should "match experimental circular priority and masked payloads exhaustively" in {
+    for (depth <- Seq(1, 2, 4, 8)) {
+      test(new Module {
+        val io = IO(new Bundle {
+          val eligible = Input(UInt(depth.W))
+          val head = Input(UInt(math.max(1, log2Ceil(depth)).W))
+          val selected = Output(UInt(depth.W))
+          val original = Output(UInt(depth.W))
+          val address = Output(UInt(8.W))
+          val originalAddress = Output(UInt(8.W))
+          val slot = Output(UInt(math.max(1, log2Ceil(depth)).W))
+        })
+        val afterHead = VecInit((0 until depth).map(s => io.eligible(s) && s.U >= io.head)).asUInt
+        io.original := Mux(afterHead.orR, PriorityEncoderOH(afterHead), PriorityEncoderOH(io.eligible))
+        io.selected := ExperimentalCircularReadPriority(io.eligible, io.head, depth)
+        val addresses = (0 until depth).map(s => (17 + s * 29).U(8.W))
+        io.address := Mux1H((0 until depth).map(s => io.selected(s) -> addresses(s)))
+        io.originalAddress := Mux1H((0 until depth).map(s => io.original(s) -> addresses(s)))
+        io.slot := OHToUInt(io.selected).pad(math.max(1, log2Ceil(depth)))
+      }) { dut =>
+        for (head <- 0 until depth; mask <- 0 until (1 << depth)) {
+          dut.io.head.poke(head.U); dut.io.eligible.poke(mask.U)
+          val winner = ((head until depth) ++ (0 until head)).find(s => (mask & (1 << s)) != 0)
+          val expected = winner.map(1 << _).getOrElse(0)
+          dut.io.original.expect(expected.U)
+          dut.io.selected.expect(expected.U)
+          dut.io.address.expect((if (depth == 1) 17 else winner.map(s => 17 + s * 29).getOrElse(0)).U)
+          dut.io.originalAddress.expect(dut.io.address.peek())
+          dut.io.slot.expect(winner.getOrElse(0).U)
+        }
+      }
+    }
+  }
 
   private case class Read(address: Vector[Int], active: Vector[Boolean], enabled: Vector[Boolean],
                           padding: Vector[Int], tag: Int) {
@@ -250,7 +309,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
       .digest(trace.getBytes(java.nio.charset.StandardCharsets.UTF_8)).map(b => f"${b & 255}%02x").mkString
   }
 
-  for ((p, dual) <- Seq(1 -> false, 2 -> false, 4 -> false, 8 -> false, 2 -> true, 8 -> true)) {
+  for ((p, dual) <- Seq(1 -> false, 2 -> false, 4 -> false, 8 -> false, 16 -> false, 2 -> true, 8 -> true)) {
     it should s"preserve capacity, mapping, conflicts, broadcast and FIFO delivery at P=$p dual=$dual" in {
       val capacity = math.max(17, p * p + 1)
       val geometry = ActivationBanking(capacity, p)
