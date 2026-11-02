@@ -32,13 +32,26 @@ class ConvWindowStorage(p: Window, lanes: Int, width: Int) extends Module {
     val operand = Output(SInt(width.W))
   })
   val returned = for (slot <- 0 until p.kernelSize; bank <- 0 until lanes) yield {
-    val ram = SyncReadMem(depth, SInt(width.W))
-    val select = io.read && io.readSlot === slot.U && io.readBank === bank.U
-    val data = ram.read(io.readWord, select)
-    when(io.write && io.writeSlot === slot.U && io.writeMask(bank)) {
-      ram.write(io.writeWord, io.writeData(bank))
+    if (depth == 1) {
+      // Contents and response data are uninitialized, as with SyncReadMem.
+      // BufferedConvControl excludes refill/read collisions; their data is
+      // outside the supported contract. Never bypass the synchronous read.
+      val word = Reg(SInt(width.W))
+      val select = io.read && io.readSlot === slot.U && io.readBank === bank.U
+      when(io.write && io.writeSlot === slot.U && io.writeMask(bank)) {
+        word := io.writeData(bank)
+      }
+      val data = RegEnable(word, select)
+      RegNext(select, false.B) -> data
+    } else {
+      val ram = SyncReadMem(depth, SInt(width.W))
+      val select = io.read && io.readSlot === slot.U && io.readBank === bank.U
+      val data = ram.read(io.readWord, select)
+      when(io.write && io.writeSlot === slot.U && io.writeMask(bank)) {
+        ram.write(io.writeWord, io.writeData(bank))
+      }
+      RegNext(select, false.B) -> data
     }
-    RegNext(select, false.B) -> data
   }
   io.readData := Mux1H(returned)
   val snapshots = Seq.fill(2)(Reg(Vec(p.taps, SInt(width.W))))

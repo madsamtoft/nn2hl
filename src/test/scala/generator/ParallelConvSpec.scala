@@ -110,6 +110,66 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
       if(tail) clampSigned(divideRoundEven(raw max BigInt(0),65536)-3,8) else raw
     }
 
+  for (depth <- Seq(1, 2, 5)) {
+    it should s"preserve enabled synchronous signed row-bank storage at depth=$depth" in {
+      val lanes = 4
+      val p = Window(1, 4, 3, lanes * depth, 3, 1, 1)
+      test(new memory.ConvWindowStorage(p, lanes, 8)) { dut =>
+        dut.io.write.poke(false.B); dut.io.read.poke(false.B)
+        dut.io.writeSlot.poke(0.U); dut.io.writeWord.poke(0.U)
+        dut.io.readSlot.poke(0.U); dut.io.readWord.poke(0.U); dut.io.readBank.poke(0.U)
+        dut.io.snapshotWrite.poke(false.B); dut.io.snapshotEntry.poke(false.B)
+        dut.io.replayEntry.poke(false.B); dut.io.snapshotIndex.poke(0.U)
+        dut.io.snapshotData.poke(0.S); dut.io.tap.poke(0.U)
+        val signed = Seq(-128, -1, 0, 127)
+        for (bank <- 0 until lanes) {
+          dut.io.writeMask(bank).poke(true.B); dut.io.writeData(bank).poke(signed(bank).S)
+        }
+        dut.clock.step()
+        for (run <- 0 until 2) {
+          // Reset flushes response selection, without initializing bank contents.
+          dut.reset.poke(true.B); dut.clock.step(); dut.io.readData.expect(0.S)
+          dut.reset.poke(false.B)
+          for (slot <- 0 until 3; address <- 0 until depth) {
+            dut.io.writeSlot.poke(slot.U); dut.io.writeWord.poke(address.U)
+            dut.io.write.poke(true.B)
+            for (bank <- 0 until lanes) {
+              dut.io.writeMask(bank).poke(true.B)
+              dut.io.writeData(bank).poke(signed((bank + address + slot + run) % 4).S)
+            }
+            dut.clock.step()
+          }
+          // Global write disable and per-bank masks must both retain contents.
+          dut.io.write.poke(false.B)
+          for (bank <- 0 until lanes) dut.io.writeData(bank).poke(42.S)
+          dut.clock.step()
+          dut.io.write.poke(true.B)
+          for (bank <- 0 until lanes) dut.io.writeMask(bank).poke(false.B)
+          dut.clock.step(); dut.io.write.poke(false.B)
+          var previous = 0
+          for (slot <- 0 until 3; address <- 0 until depth; bank <- 0 until lanes) {
+            dut.io.read.poke(true.B); dut.io.readSlot.poke(slot.U)
+            dut.io.readWord.poke(address.U); dut.io.readBank.poke(bank.U)
+            dut.io.readData.expect(previous.S) // no combinational read bypass
+            dut.clock.step()
+            previous = signed((bank + address + slot + run) % 4)
+            dut.io.readData.expect(previous.S)
+          }
+          dut.io.read.poke(false.B); dut.clock.step(); dut.io.readData.expect(0.S)
+          // Repeated writes to one location; only the final enabled value returns.
+          dut.io.writeSlot.poke(0.U); dut.io.writeWord.poke(0.U)
+          dut.io.writeMask(0).poke(true.B); dut.io.write.poke(true.B)
+          for (value <- signed) { dut.io.writeData(0).poke(value.S); dut.clock.step() }
+          dut.io.write.poke(false.B); dut.io.read.poke(true.B)
+          dut.io.readSlot.poke(0.U); dut.io.readWord.poke(0.U); dut.io.readBank.poke(0.U)
+          dut.io.readData.expect(0.S); dut.clock.step(); dut.io.readData.expect(127.S)
+          dut.io.read.poke(false.B); dut.reset.poke(true.B); dut.clock.step()
+          dut.io.readData.expect(0.S); dut.reset.poke(false.B)
+        }
+      }
+    }
+  }
+
   it should "measure same-row snapshot initiation and acceptance-driven reuse" in {
     val p = Window(1, 8, 3, 8, 3, 1, 0)
     val lanes = 8
@@ -260,7 +320,8 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  for ((p, shape) <- Seq(Window(2, 5, 4, 5, 3, 1, 1), Window(1, 2, 4, 5, 2, 2, 0)).zipWithIndex) {
+  for ((p, shape) <- Seq(Window(2, 5, 4, 5, 3, 1, 1), Window(1, 2, 4, 5, 2, 2, 0),
+    Window(1, 5, 4, 3, 3, 1, 1)).zipWithIndex) {
     it should s"overlap snapshot capture with stalled replay and reset ownership shape=$shape" in {
       val lanes = 4
       test(Verification.withEnabled(true) { new ConvOverlapHarness(p, lanes) })
