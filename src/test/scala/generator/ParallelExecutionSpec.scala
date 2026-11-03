@@ -340,4 +340,74 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
       (new ChiselStage).emitChirrtl(new ModelExecutor(fixture(pool = false), p))
     }
   }
+
+  it should "prune flat assignments for element-wise operators and materialized views while retaining scalar Softmax" in {
+    for (n <- Seq(1,5,16,19)) {
+      val nodes = Seq[ModelNode](
+        ReLUNode("relu", "input", "output"),
+        RequantizeNode("round", "input", q.copy(tensor="output"), RequantizationParams(0.5)),
+        TanhNode("tanh", q, q.copy(tensor="output"), Seq(n)),
+        FlattenNode("flat", "input", "output", Seq(n), FlattenAttributes(1)),
+        ReshapeNode("shape", "input", "output", Seq(1,n), Seq(n), 0),
+        SoftmaxNode("softmax", q, q.copy(tensor="output",scale=1.0/128), Seq(n), SoftmaxAttributes(0)))
+      for (node <- nodes) {
+        val model = new QuantizedModel("lane_fixture", "test", ParameterFormat("twos_complement",1),
+          Seq(ModelPort("input",Seq(1,n),"int8",None)),
+          Seq(ModelPort("output",Seq(1,n),"int8",Some("output"))), Seq(node),
+          Map("input" -> QuantizationParams(1.0,0,"int8")), Map.empty)
+        val plan = ExecutionPlan.build(model, eliminateViews=false)
+        val active = if (node.isInstanceOf[SoftmaxNode]) 1 else n min 16
+        assert(BankedExecutionStage.activeLaneIds(plan.stages.head,16) == (0 until active))
+        val circuit = (new ChiselStage).emitChirrtl(new BankedExecutionStage(model,plan.stages.head,16,
+          plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties),
+          Array("--target-dir",s"build/adaptive-parallelism-phase-b/structure/${node.nodeType}-$n"))
+        val ids = "inst lane_([0-9]+) of ExecutionStage".r.findAllMatchIn(circuit).map(_.group(1).toInt).toVector
+        assert(ids == (0 until active))
+      }
+    }
+  }
+
+  it should "assign pooling by all spatial outputs rather than channel count" in {
+    val node = MaxPoolNode("pool",q,q.copy(tensor="output"),Seq(1,2,4),
+      MaxPoolAttributes(Seq(2,2),Seq(0,0,0,0),Seq(1,1)))
+    val model = new QuantizedModel("spatial_pool", "test",ParameterFormat("twos_complement",1),
+      Seq(ModelPort("input",Seq(1,1,3,5),"int8",None)),
+      Seq(ModelPort("output",Seq(1,1,2,4),"int8",Some("output"))),Seq(node),
+      Map("input" -> QuantizationParams(1.0,0,"int8")),Map.empty)
+    val plan = ExecutionPlan.build(model)
+    assert(BankedExecutionStage.activeLaneIds(plan.stages.head,16) == (0 until 8))
+    val circuit = (new ChiselStage).emitChirrtl(new ModelExecutor(model,16),
+      Array("--target-dir","build/adaptive-parallelism-phase-b/structure/spatial-pool"))
+    assert("inst lane_[0-9]+ of ExecutionStage".r.findAllIn(circuit).size == 8)
+    test(new ModelExecutor(model,16)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+      dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B); dut.clock.step()
+      val input=Vector.tabulate(15)(i => BigInt(i-7))
+      val expected=for(y <- 0 until 2; x <- 0 until 4)
+        yield (for(ky <- 0 until 2; kx <- 0 until 2) yield input((y+ky)*5+x+kx)).max
+      sendTensor(dut.clock,dut.io.in,input)
+      dut.clock.step(30)
+      receiveTensor(dut.clock,dut.io.out,expected,5000,"Spatial pooling with pruned lanes")
+    }
+  }
+
+  it should "complete materialized Flatten and Reshape with five original lanes at P=16" in {
+    val nodes=Seq(FlattenNode("flat","input","flat",Seq(5),FlattenAttributes(1)),
+      ReshapeNode("shape","flat","shape",Seq(1,5),Seq(5),0),
+      ReLUNode("relu","shape","output"))
+    val model=new QuantizedModel("stored_views","test",ParameterFormat("twos_complement",1),
+      Seq(ModelPort("input",Seq(1,5),"int8",None)),
+      Seq(ModelPort("output",Seq(1,5),"int8",Some("output"))),nodes,
+      Map("input" -> QuantizationParams(1.0,0,"int8")),Map.empty)
+    test(new ModelExecutor(model,16,chainOperators=false,eliminateViews=false))
+      .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+      dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B); dut.clock.step()
+      for (_ <- 0 until 2) {
+        val input=Seq[BigInt](-128,-3,0,4,127)
+        sendTensor(dut.clock,dut.io.in,input)
+        dut.clock.step(50)
+        receiveTensor(dut.clock,dut.io.out,input.map(_ max BigInt(0)),5000,"Materialized five-lane views")
+        dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+      }
+    }
+  }
 }

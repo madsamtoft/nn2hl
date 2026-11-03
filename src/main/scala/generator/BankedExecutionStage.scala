@@ -14,7 +14,25 @@ object BankedExecutionStage {
     case _: ConvNode | _: LinearNode | _: MaxPoolNode | _: ReLUNode | _: RequantizeNode | _: TanhNode | _: FlattenNode | _: ReshapeNode => true
     case _ => false
   }
-  def lanes(stage: StagePlan, requested: Int): Int = if (parallel(stage)) requested else 1
+  /** Original logical IDs, never a replacement for the power-of-two assignment
+    * stride or global packet width. Buffered Conv assigns channels, whereas the
+    * direct traversal assigns flattened outputs (including pooling positions).
+    */
+  def activeLaneIds(stage: StagePlan, requested: Int): Seq[Int] = {
+    require(requested > 0 && isPow2(requested))
+    stage.head.node match {
+      case _: ConvNode if requested > 1 =>
+        val window = stage.accessPattern.asInstanceOf[Window]
+        (0 until requested).filter(_ < window.outChannels)
+      case _ => directLaneIds(stage, requested)
+    }
+  }
+
+  private[generator] def directLaneIds(stage: StagePlan, requested: Int): Seq[Int] =
+    if (parallel(stage)) (0 until requested).filter(stage.laneWork(_, requested).outputs > 0)
+    else Seq(0)
+
+  def lanes(stage: StagePlan, requested: Int): Int = activeLaneIds(stage, requested).size
 }
 
 class LaneWaitTraffic(p: Int) extends Bundle {
@@ -40,7 +58,7 @@ class BankedExecutionStageIO(parallelism: Int, capacity: Int, width: Int) extend
 class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
                            capacity: Int, width: Int, precision: NumericalPrecision) extends Module {
   require(parallelism > 0 && isPow2(parallelism))
-  val executionLanes = BankedExecutionStage.lanes(plan, parallelism)
+  val activeLaneIds = BankedExecutionStage.directLaneIds(plan, parallelism)
   val io = IO(new BankedExecutionStageIO(parallelism, capacity, width))
   val dispatcher = Module(new BankedReadDispatcher(capacity, parallelism, width))
   val started = RegInit(false.B)
@@ -53,24 +71,32 @@ class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, paralle
   io.laneBusy := VecInit(Seq.fill(parallelism)(false.B))
   val waitTraffic = if (Profiling.enabled) Some(IO(Output(new LaneWaitTraffic(parallelism)))) else None
   waitTraffic.foreach(t => t := 0.U.asTypeOf(t))
-  for (l <- executionLanes until parallelism) dispatcher.io.operands(l).ready := false.B
+  for (l <- 0 until parallelism if !activeLaneIds.contains(l)) dispatcher.io.operands(l).ready := false.B
 
   class AddressedResult extends Bundle {
     val address = UInt(math.max(1, log2Ceil(capacity)).W)
     val data = SInt(width.W)
   }
-  val results = Seq.fill(executionLanes)(Module(new Queue(new AddressedResult, 2)))
+  val results = activeLaneIds.map(_ => Module(new Queue(new AddressedResult, 2)))
+  val resultByLane = activeLaneIds.zip(results).toMap
   val convDelivery = plan.head.node match {
     case n: ConvNode if BankedExecutionStage.parallel(plan) => Some(Module(new ConvParameterDelivery(plan.accessPattern.asInstanceOf[Window],
       parallelism, model.parameter(n.weight.name).values, model.parameter(n.bias.name).values)))
     case _ => None
+  }
+  convDelivery.foreach { delivery =>
+    for (l <- 0 until parallelism if !activeLaneIds.contains(l)) {
+      delivery.io.in(l).valid := false.B
+      delivery.io.in(l).bits := 0.U.asTypeOf(delivery.io.in(l).bits)
+      delivery.io.out(l).ready := false.B
+    }
   }
   val parameterTraffic = if (Profiling.enabled) Some(IO(Output(new ConvParameterTraffic(parallelism)))) else None
   parameterTraffic.foreach { t =>
     t := 0.U.asTypeOf(t)
     convDelivery.foreach(d => t := d.traffic.get)
   }
-  val cores = (0 until executionLanes).map { lane =>
+  val cores = activeLaneIds.zip(results).map { case (lane, q) =>
     val linearLane = plan.head.node match {
       case _: LinearNode => Some(LinearLane(lane, parallelism))
       case _ => None
@@ -137,7 +163,6 @@ class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, paralle
 
     val position = RegInit(work.firstOutput.U(math.max(1, log2Ceil(plan.output.elements + parallelism)).W))
     val count = RegInit(0.U(math.max(1, log2Ceil(plan.output.elements + 1)).W))
-    val q = results(lane)
     q.io.enq.valid := core.io.out.valid
     q.io.enq.bits.address := LaneTraversal.physical(position, plan.output.elements, plan.outputStorage, capacity)
     q.io.enq.bits.data := core.io.out.bits.data(0)
@@ -163,12 +188,13 @@ class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, paralle
     packed := packed + PopCount(mask)
     packet.last := packed +& PopCount(mask) === plan.output.elements.U
     for (l <- 0 until parallelism) {
-      if (l < executionLanes) {
-        packet.enable(l) := results(l).io.deq.valid
-        packet.address(l) := results(l).io.deq.bits.address
-        packet.data(l) := results(l).io.deq.bits.data
-      } else {
-        packet.enable(l) := false.B; packet.address(l) := 0.U; packet.data(l) := 0.S
+      resultByLane.get(l) match {
+        case Some(q) =>
+          packet.enable(l) := q.io.deq.valid
+          packet.address(l) := q.io.deq.bits.address
+          packet.data(l) := q.io.deq.bits.data
+        case None =>
+          packet.enable(l) := false.B; packet.address(l) := 0.U; packet.data(l) := 0.S
       }
     }
   }

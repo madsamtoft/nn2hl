@@ -104,7 +104,7 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
     val n = BankedExecutionStage.lanes(entry, parallelism)
     Profiling {
       println(s"Stage ${entry.index} ${entry.head.node.name}: requested P=$parallelism, scalar instances=$n" +
-        (if (n == 1 && parallelism > 1) s" (scalar fallback: ${entry.head.node.nodeType})" else ""))
+        (if (!BankedExecutionStage.parallel(entry)) s" (scalar fallback: ${entry.head.node.nodeType})" else ""))
     }
     val stage = withReset(reset.asBool || !active) {
       Module(new BankedExecutionStage(model, entry, parallelism, plan.capacity, plan.storageWidth, precision))

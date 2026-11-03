@@ -29,7 +29,7 @@ Paths below are relative to `src/main/scala/` unless stated otherwise.
 
 - `ExecutionPlan` requires one input/output, batch size 1, and a single live tensor chain. Branches and skip connections require tensor-lifetime allocation beyond the current two-buffer scheme.
 - Each stage contains a memory-backed or sequential operator followed by compatible element-wise operators. `ModelExecutor` shares two activation tensor memories and switches ownership after the stage completes its final write.
-- Parallelism must be a positive power of two. P=1 retains the original scheduler and cycles; P=2/4/8 run independent scalar Conv/Linear/MaxPool/sequential chains with shared partitioned banks. `config.mk` still defaults to P=1. The earlier direct-window P=8 implementation had exact MNIST and focused protocol coverage, but failed routed 100 MHz setup timing; see [P=8 validation](archive/parallel-p8-validation.md). Buffered Conv requires its own physical implementation evidence. Higher powers remain structural elaboration coverage only.
+- Parallelism must be a positive power of two and bounds each stage's compute replication. Banked stages omit original lane IDs with no assigned work while retaining P for assignment stride, global memory/packets and Conv refill; see [Phase B](adaptive-parallelism-phase-b.md). P=1 retains the original scheduler and cycles; P=2/4/8 run independent scalar Conv/Linear/MaxPool/sequential chains with shared partitioned banks. `config.mk` still defaults to P=1. The earlier direct-window P=8 implementation had exact MNIST and focused protocol coverage, but failed routed 100 MHz setup timing; see [P=8 validation](archive/parallel-p8-validation.md). Buffered Conv requires its own physical implementation evidence. Higher powers have no established physical support.
 - Softmax retains one complete scalar chain per stage in banked configurations, reported explicitly during elaboration. It must retain complete normalization groups. Unsupported scalar operator attributes still fail the existing validation rather than silently changing arithmetic.
 - P=1 convolution stages share a scalar `WindowControl`. Banked scalar fallbacks use their original traversal with reserved activation responses. Banked Conv uses `BufferedConvControl`; other parallel traversal uses `LaneTraversal`.
 - Default activations/weights are signed INT8; biases/accumulators are INT32. Preserve quantization, rounding, shapes, and stream handshake semantics across hardware and software references.
@@ -69,7 +69,8 @@ Padding is generated locally. A synchronous cache read copies each tap into a
 register window snapshot, which is replayed for all output-channel groups before
 moving spatially. Refilling and snapshotting are serialized with replay in this
 initial implementation; it does not promise a cycle or FPGA timing improvement.
-Low output-channel counts can leave MAC lanes idle.
+Zero-work MAC chains are omitted at elaboration; partial channel groups still
+mask their absent recipients.
 
 Weights/biases remain uniquely partitioned by output channel modulo P. Each active
 lane reads its own ROM on scalar acceptance, preserving the one-cycle parameter

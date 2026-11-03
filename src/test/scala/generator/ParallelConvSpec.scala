@@ -610,9 +610,10 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  for(lanes <- Seq(2,4,8); pad <- Seq(0,1)) {
-    it should s"align delayed spaced activation responses, held writes and reset cancellation P=$lanes pad=$pad" in {
-      val p=Window(3,5,3,5,2,1,pad); val m=fixture(p,false)
+  for((lanes,channels,pad) <- (for(l <- Seq(2,4,8); pad <- Seq(0,1)) yield (l,5,pad)) ++
+      Seq((16,1,1),(16,10,1),(64,32,1))) {
+    it should s"align delayed spaced activation responses, held writes and reset cancellation P=$lanes C=$channels pad=$pad" in {
+      val p=Window(3,channels,3,5,2,1,pad); val m=fixture(p,false)
       val plan=ExecutionPlan.build(m).stages.head.copy(inputStorage=StorageLayout.ChannelSpaced(15,21))
       val input=values(p.elements); val expected=golden(m,p,input,false)
       val capacity=plan.output.elements max 80
@@ -660,6 +661,7 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
               held.foreach(v=>assert(v==((a,d,mask,last))))
               if(dut.io.write.ready.peek().litToBoolean) {
                 assert(last==(seen.size+mask.count(identity)==p.outputs))
+                assert(mask.drop(channels).forall(!_))
                 for(l <- 0 until lanes if mask(l)) {
                   val physical=a(l).toInt
                   val o=plan.outputStorage match {
@@ -668,6 +670,8 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
                       assert(physical%stride<block)
                       physical/stride*block+physical%stride
                   }
+                  assert(o / (p.outputHeight * p.outputWidth) % lanes == l,
+                    "Original channel lane ID must be preserved")
                   assert(!seen(o)); assert(d(l)==expected(o)); seen+=o
                 }
                 held=None
@@ -724,21 +728,91 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  it should "elaborate P scalar cores and unique parameter capacity with scalar and dual-port activation banks" in {
-    for(p <- Seq(2,4,8); channels <- Seq(1,3,9); dual <- Seq(false,true)) {
-      val w=Window(2,channels,3,5,2,1,0); val m=fixture(w,false)
-      val rtl=(new ChiselStage).emitChirrtl(Verification.withEnabled(false){new BankedModelExecutor(m,p,NumericalPrecision.fromSystemProperties,dualPortActivation=dual)},
+  it should "elaborate only nonempty Conv chains and tails with unchanged scalar and dual-port activation banks" in {
+    for(p <- Seq(2,4,8,16,32,64); channels <- Seq(1,3,p,p+1,32,64).distinct;
+        dual <- (if(p<=8) Seq(false,true) else Seq(false))) {
+      val w=Window(2,channels,3,5,2,1,0); val m=fixture(w,true)
+      val plan=ExecutionPlan.build(m)
+      // Count large-P compute chains without repeatedly constructing the global
+      // crossbar. Existing small-P checks retain both complete fabric variants.
+      val rtl=(new ChiselStage).emitChirrtl(Verification.withEnabled(false){
+        if(p<=8) new BankedModelExecutor(m,p,NumericalPrecision.fromSystemProperties,dualPortActivation=dual)
+        else new BankedExecutionStage(m,plan.stages.head,p,plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties)
+      },
         Array("--target-dir",s"build/parallel-conv/structure/p${p}c${channels}dual$dual"))
       def count(name:String)=rtl.linesIterator.map(_.trim.split("\\s+")).count(f =>
         f.length>=4 && f(0)=="inst" && f(2)=="of" && f(3).matches(name+"(?:_[0-9]+)?"))
-      assert(count("Conv")==p && count("StoredConv")==0)
-      assert(count("ActivationBank")== (if(dual) 0 else 2*p))
-      assert(count("DualPortRAM")== (if(dual) p else 0))
+      val active = p min channels
+      assert(count("Conv")==active && count("ExecutionStage")==active && count("StoredConv")==0)
+      assert(count("ReLU")==active && count("Requantize")==active)
+      val laneIds = "inst lane_([0-9]+) of ExecutionStage".r.findAllMatchIn(rtl).map(_.group(1).toInt).toVector
+      assert(laneIds == (0 until active))
+      assert("inst results_[0-9]+ of Queue".r.findAllIn(rtl).size == active)
+      assert(count("ActivationBank")== (if(p<=8 && !dual) 2*p else 0))
+      assert(count("DualPortRAM")== (if(p<=8 && dual) p else 0))
       assert(count("ParameterMemory")==2*(p min channels))
       assert(count("ParameterMemoryBank")==2*(p min channels))
       val depths=rtl.split("\n\n").filter(_.contains("defname = ParameterMemoryBank"))
         .flatMap(block => "parameter DEPTH = ([0-9]+)".r.findAllMatchIn(block).map(_.group(1).toInt)).sum
       assert(depths==channels*(w.taps+1)); assert(!rtl.contains("div(") && !rtl.contains("rem("))
     }
+  }
+
+  it should "retain exact pruned Conv execution with dual-port activation memory" in {
+    val p=Window(2,3,3,5,2,1,1); val m=fixture(p,true)
+    test(new BankedModelExecutor(m,16,NumericalPrecision.fromSystemProperties,dualPortActivation=true))
+      .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+      dut.clock.setTimeout(0)
+      dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B); dut.clock.step()
+      for(run <- 0 until 2) {
+        val input=values(p.elements).map(_+run)
+        sendTensor(dut.clock,dut.io.in,input)
+        dut.clock.step(40)
+        receiveTensor(dut.clock,dut.io.out,golden(m,p,input,true),30000,"Pruned dual-port Conv")
+        dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+      }
+    }
+  }
+
+  it should "elaborate the MNIST channel and feature counts as 32, 58, 106 and 170 MACs" in {
+    for ((p, expected) <- Seq((8,32),(16,58),(32,106),(64,170))) {
+      // Synthetic, small spatial/reduction dimensions isolate replication from
+      // trained artifacts. These are the production MNIST channel/feature counts.
+      val counts = Seq(("Conv",32),("Conv",64),("Linear",128),("Linear",10)).zipWithIndex.map {
+        case ((kind,outputs),index) =>
+          val base=fixture(Window(1,outputs,1,1,1,1,0),true)
+          val model=if(kind=="Conv") base else {
+            val c=base.nodes.head.asInstanceOf[ConvNode]
+            val linear=LinearNode("linear",c.input,c.weight.copy(shape=Seq(outputs,1)),c.bias,c.accumulator,
+              c.outputTensor,Seq(outputs),LinearAttributes(1.0,1.0,1))
+            new QuantizedModel("linear_counts",base.source,base.parameterFormat,
+              Seq(ModelPort("input",Seq(1,1),"int8",None)),
+              Seq(ModelPort("output",Seq(1,outputs),"int8",Some("output"))),
+              linear +: base.nodes.tail,base.quantization,base.parameters)
+          }
+          val plan=ExecutionPlan.build(model)
+          val circuit=(new ChiselStage).emitChirrtl(new BankedExecutionStage(model,plan.stages.head,p,
+            plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties),
+            Array("--target-dir",s"build/adaptive-parallelism-phase-b/structure/mnist-counts-p$p-stage$index"))
+          val count=circuit.linesIterator.map(_.trim.split("\\s+")).count(f =>
+            f.length>=4 && f(0)=="inst" && f(2)=="of" && f(3).matches(kind+"(?:_[0-9]+)?"))
+          assert(count==(p min outputs))
+          count
+      }
+      assert(counts.sum==expected)
+      info(s"MNIST-DIMENSION-STRUCTURE P=$p MACs=${counts.mkString(",")} total=${counts.sum}")
+    }
+  }
+
+  it should "emit P=64 Conv RTL with only channels 0 through 31 and no empty-lane assertion" in {
+    val p=Window(1,32,3,28,3,1,0); val m=fixture(p,true)
+    val plan=ExecutionPlan.build(m)
+    val rtl=(new ChiselStage).emitSystemVerilog(Verification.withEnabled(true) {
+      new BufferedConvStage(m,plan.stages.head,64,plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties)
+    },Array("--target-dir","build/adaptive-parallelism-phase-b/rtl/conv32-p64"))
+    val ids="(?m)^  ExecutionStage(?:_[0-9]+)? lane_([0-9]+) \\(".r.findAllMatchIn(rtl).map(_.group(1).toInt).toVector
+    assert(ids==(0 until 32))
+    assert(!rtl.contains("assert(1'h0)"), "No zero-work output assertion may reach RTL")
+    assert(rtl.contains("assert("), "Active verification assertions must remain")
   }
 }

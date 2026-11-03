@@ -19,6 +19,7 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
   private def bits(n: Int): Int = math.max(1, log2Ceil(n max 1))
   val p = plan.accessPattern.asInstanceOf[Window]
   val node = plan.head.node.asInstanceOf[ConvNode]
+  val activeLaneIds = BankedExecutionStage.activeLaneIds(plan, lanes)
   private val plane = p.outputHeight * p.outputWidth
   private val groups = (p.outChannels + lanes - 1) / lanes
   val io = IO(new BankedExecutionStageIO(lanes, capacity, width))
@@ -28,27 +29,32 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
   windows.io.start := io.start
   io.read <> windows.io.read
   windows.io.response <> io.response
-  val accepted = RegInit(VecInit(Seq.fill(lanes)(false.B)))
-  val fires = Wire(Vec(lanes, Bool()))
-  val enabled = VecInit((0 until lanes).map(l => windows.io.group * lanes.U + l.U < p.outChannels.U))
-  windows.io.advance := (0 until lanes).map(l => !enabled(l) || accepted(l) || fires(l)).reduce(_ && _)
-  for (l <- 0 until lanes) {
-    when(windows.io.valid && windows.io.advance) { accepted(l) := false.B }
-      .elsewhen(fires(l)) { accepted(l) := true.B }
+  val accepted = RegInit(VecInit(activeLaneIds.map(_ => false.B)))
+  val fires = WireDefault(VecInit(Seq.fill(lanes)(false.B)))
+  val enabled = VecInit(activeLaneIds.map(l => windows.io.group * lanes.U + l.U < p.outChannels.U))
+  windows.io.advance := activeLaneIds.indices.map(i => !enabled(i) || accepted(i) || fires(activeLaneIds(i))).reduce(_ && _)
+  for (i <- activeLaneIds.indices) {
+    when(windows.io.valid && windows.io.advance) { accepted(i) := false.B }
+      .elsewhen(fires(activeLaneIds(i))) { accepted(i) := true.B }
   }
+  io.laneInput := VecInit(Seq.fill(lanes)(false.B))
+  io.laneOutput := VecInit(Seq.fill(lanes)(false.B))
+  io.laneBusy := VecInit(Seq.fill(lanes)(false.B))
+  waitTraffic.foreach(t => t := 0.U.asTypeOf(t))
   class Result extends Bundle {
     val address = UInt(bits(capacity).W)
     val data = SInt(width.W)
   }
-  val results = Seq.fill(lanes)(Module(new Queue(new Result, 2)))
+  val results = activeLaneIds.map(_ => Module(new Queue(new Result, 2)))
+  val resultByLane = activeLaneIds.zip(results).toMap
   val weights = ConvParameterBanks.partition(model.parameter(node.weight.name).values, p.outChannels, p.taps, lanes)
   val biases = ConvParameterBanks.partition(model.parameter(node.bias.name).values, p.outChannels, 1, lanes)
-  val cores = (0 until lanes).map { l =>
+  val cores = activeLaneIds.zipWithIndex.map { case (l, i) =>
     val laneGroups = biases(l).size
     val core = Module(new ExecutionStage(model, plan, 1, precision, externalConv = true))
     core.suggestName(s"lane_$l")
     core.io.control.start := io.start && (laneGroups > 0).B
-    core.io.in.valid := windows.io.valid && enabled(l) && !accepted(l)
+    core.io.in.valid := windows.io.valid && enabled(i) && !accepted(i)
     core.io.in.bits.data(0) := windows.io.operand
     core.io.in.bits.laneValid(0) := true.B
     core.io.in.bits.first := windows.io.tap === 0.U
@@ -75,10 +81,11 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
     val channelGroup = RegInit(0.U(bits(laneGroups).W))
     val count = RegInit(0.U(bits(laneGroups * plane + 1).W))
     val logical = (channelGroup * lanes.U + l.U) * plane.U + spatial
-    results(l).io.enq.valid := core.io.out.valid
-    results(l).io.enq.bits.address := LaneTraversal.physical(logical, plan.output.elements, plan.outputStorage, capacity)
-    results(l).io.enq.bits.data := core.io.out.bits.data(0)
-    core.io.out.ready := results(l).io.enq.ready
+    val q = results(i)
+    q.io.enq.valid := core.io.out.valid
+    q.io.enq.bits.address := LaneTraversal.physical(logical, plan.output.elements, plan.outputStorage, capacity)
+    q.io.enq.bits.data := core.io.out.bits.data(0)
+    core.io.out.ready := q.io.enq.ready
     when(core.io.out.fire) {
       assert(core.io.out.bits.laneValid(0) && count < (laneGroups * plane).U)
       assert(core.io.out.bits.last === (count === (laneGroups * plane - 1 max 0).U))
@@ -116,9 +123,14 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
     packed := packed + PopCount(mask)
     packet.last := packed +& PopCount(mask) === plan.output.elements.U
     for (l <- 0 until lanes) {
-      packet.enable(l) := mask(l)
-      packet.address(l) := results(l).io.deq.bits.address
-      packet.data(l) := results(l).io.deq.bits.data
+      resultByLane.get(l) match {
+        case Some(q) =>
+          packet.enable(l) := q.io.deq.valid
+          packet.address(l) := q.io.deq.bits.address
+          packet.data(l) := q.io.deq.bits.data
+        case None =>
+          packet.enable(l) := false.B; packet.address(l) := 0.U; packet.data(l) := 0.S
+      }
     }
   }
   results.foreach(_.io.deq.ready := replace && !reset.asBool)

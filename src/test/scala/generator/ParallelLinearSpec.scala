@@ -215,9 +215,9 @@ class ParallelLinearSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  for(p <- Seq(2,4,8)) {
-    it should s"align delayed responses and channel-spaced features under write stalls and reset P=$p" in {
-      val m=fixture(15,9,tail=false)
+  for((p,n) <- Seq((2,9),(4,9),(8,9),(16,10),(16,1))) {
+    it should s"align delayed responses and channel-spaced features under write stalls and reset P=$p N=$n" in {
+      val m=fixture(15,n,tail=false)
       val base=ExecutionPlan.build(m)
       val plan=base.stages.head.copy(inputStorage=StorageLayout.ChannelSpaced(5,8))
       val input=values(15); val expected=golden(m,input,false)
@@ -247,6 +247,7 @@ class ParallelLinearSpec extends AnyFlatSpec with ChiselScalatestTester {
             dut.io.write.ready.poke((tick>=200 && tick%13>=8).B)
             if(dut.io.read.valid.peek().litToBoolean && dut.io.read.ready.peek().litToBoolean) {
               val mask=dut.io.read.bits.laneValid.map(_.peek().litToBoolean).toVector
+              assert(mask.drop(n).forall(!_))
               val data=Vector.tabulate(p){ l =>
                 if(mask(l)) {
                   val a=dut.io.read.bits.address(l).peek().litValue.toInt
@@ -264,9 +265,11 @@ class ParallelLinearSpec extends AnyFlatSpec with ChiselScalatestTester {
               val last=dut.io.write.bits.last.peek().litToBoolean
               held.foreach(v => assert(v==((a,d,mask,last))))
               if(dut.io.write.ready.peek().litToBoolean) {
-                assert(last==(seen.size+mask.count(identity)==9))
+                assert(last==(seen.size+mask.count(identity)==n))
+                assert(mask.drop(n).forall(!_))
                 for(l <- 0 until p if mask(l)) {
                   val o=a(l).toInt
+                  assert(o % p == l, "Original logical lane ID must be preserved")
                   assert(!seen(o)); assert(d(l)==expected(o)); seen+=o
                 }
                 held=None
@@ -282,14 +285,23 @@ class ParallelLinearSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  it should "elaborate P cores with partitioned parameter rows and exactly 2P activation banks" in {
-    for(p <- Seq(2,4,8); n <- Seq(2,9)) {
+  it should "elaborate only nonempty chains with partitioned parameter rows and exactly 2P activation banks" in {
+    for(p <- Seq(2,4,8,16,32,64); n <- Seq(1,10,p,p+1,128).distinct) {
       val m=fixture(7,n,tail=false)
-      val rtl=(new ChiselStage).emitChirrtl(Verification.withEnabled(false){new ModelExecutor(m,p)},
+      val plan=ExecutionPlan.build(m)
+      val rtl=(new ChiselStage).emitChirrtl(Verification.withEnabled(false){
+        if(p<=8) new ModelExecutor(m,p)
+        else new BankedExecutionStage(m,plan.stages.head,p,plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties)
+      },
         Array("--target-dir",s"build/parallel-linear/structure/p${p}n$n"))
       def count(name:String)=rtl.linesIterator.map(_.trim.split("\\s+")).count(f =>
         f.length>=4 && f(0)=="inst" && f(2)=="of" && f(3).matches(name+"(?:_[0-9]+)?"))
-      assert(count("Linear")==p && count("StoredLinear")==0 && count("ActivationBank")==2*p)
+      val active = p min n
+      assert(count("Linear")==active && count("ExecutionStage")==active && count("LaneTraversal")==active)
+      assert(count("StoredLinear")==0 && count("ActivationBank")== (if(p<=8) 2*p else 0))
+      val laneIds = "inst lane_([0-9]+) of ExecutionStage".r.findAllMatchIn(rtl).map(_.group(1).toInt).toVector
+      assert(laneIds == (0 until active))
+      assert("inst results_[0-9]+ of Queue".r.findAllIn(rtl).size == active)
       assert(count("ParameterMemory")==2*(p min n))
       assert(count("ParameterMemoryBank")==2*(p min n))
       val depths="parameter DEPTH = ([0-9]+)".r.findAllMatchIn(rtl).map(_.group(1).toInt).sum
