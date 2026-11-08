@@ -1,82 +1,36 @@
 ---
 name: analyze-timing
-description: Analyze Vivado timing results and improve critical paths in generated Chisel. Use when investigating setup timing, WNS, critical-path delay, or timing regressions.
+description: Trace Vivado critical paths to generated Chisel and diagnose source-level timing regressions or requested RTL optimizations. Use vivado-analysis for report interpretation alone.
 ---
 
-# Timing Analysis
+# Trace timing to Chisel
 
-Identify the Chisel logic responsible for a critical path. Change it when optimization is requested.
+Start from the worst reported setup path: startpoint/endpoint, delay, WNS, logic
+levels and dominant operations. Map RTL/synthesized names back to Chisel and find
+the dependency causing the path; module size/warnings alone do not identify it.
+Compare equivalent target/constraints/model/tools before attributing a regression.
 
-Read `docs/architecture.md` when the proposed fix affects architectural boundaries.
+## Evidence and comparison
 
-## Investigation
+Preserve reports/logs/checkpoints before rerunning. For baseline/candidate claims,
+use the identity/result checklist in
+[reproducible comparisons](../../../docs/fpga.md#reproducible-comparisons): source/diff,
+reference manifest/vectors, elaboration, actual tools/constraints/stage, functional
+results, resource counts and measurement boundaries. Reuse manifest metadata;
+missing evidence stays unverified. Do not run extra stages just to populate a table
+or introduce benchmarking/manifest infrastructure as part of path diagnosis.
 
-Start from the reported worst setup path.
+## Source changes and verification
 
-For regressions, compare reports from equivalent FPGA targets, constraints, models, and tool settings before attributing the change to Chisel logic.
+Change logic only when optimization is requested. Remove unnecessary combinational
+dependencies; add a pipeline boundary only with acceptable latency/handshake changes.
+Preserve function, supported P and ownership. Consult
+[architecture](../../../docs/architecture.md#flow-and-source-boundaries) if ownership
+changes, and [test selection](../../../docs/testing.md#select-tests) for affected
+functional checks before relying on synthesis.
 
-Identify:
-
-- startpoint
-- endpoint
-- path delay
-- logic levels
-- major combinational operations in the path
-
-Map generated RTL or synthesized signal names back to the responsible Chisel modules.
-
-Do not optimize based only on module size or synthesis warnings.
-
-Determine what dependency creates the critical path before changing code.
-
-## Reproducible baseline and candidate
-
-Preserve each run's reports, logs and relevant checkpoints in separate locations before another run overwrites them. Record a small comparison alongside the evidence; do not introduce a benchmarking framework or run extra FPGA stages just to populate it.
-
-For each run, identify:
-
-- Git revision and working-tree state, including the diff or its identity for uncommitted changes.
-- The `reference.json` path and hash used for functional validation. Reuse its model, ONNX/JSON/parameter hashes, reference source, seed, precision and ONNX Runtime policy/version; verify that they match the artifacts being tested. Identify saved input vectors too, particularly for unseeded runs. Legacy references without a manifest have unverified provenance until checked.
-- Parallelism, batch/shape configuration, top and generation arguments, including clock/baud settings and verification flags. Record identities of generated RTL, BlackBox resources and memory initialization files; distinguish RTL emitted for simulation from saved FPGA RTL.
-- Actual Vivado version/build, FPGA part/speed grade, active constraints and their ordering/scopes, synthesis/implementation settings and flow stage. Preserve the effective constraint sources, not just a clock-period label.
-- Simulation backend/tool version, vector count, exact comparison result and measured execution cycles. Define the measurement boundary (setup, input, compute, output, stalls, UART); watchdog bounds and parallelism projections are not measurements.
-
-Compare evidence separately:
-
-| Claim | Evidence |
-| --- | --- |
-| Numerical semantics | Original-ONNX versus integer results, first divergence, and explained approximations |
-| Hardware function | Exact operator/node/model simulation results and protocol checks |
-| Resource mapping | LUT, FF, BRAM and DSP utilization, hierarchy and synthesis messages; label synthesis versus routed counts |
-| Routed timing | WNS/TNS, hold slack/violations, critical-path endpoints/delay, and applicable closure checks under the full constraints |
-| Execution performance | Measured cycles, latency and throughput under the stated interface, stalls and clock; state resource/latency tradeoffs |
-
-List every intentional configuration difference before interpreting baseline/candidate deltas. Do not attribute changes from different models, RTL, tools, constraints or flow stages solely to an optimization. Record missing evidence as unverified; a synthesis estimate or improved WNS alone does not establish routed closure or faster execution. Reuse the existing reference manifest rather than duplicating its metadata logic; propose substantial build-manifest automation separately.
-
-## Changes
-
-Remove unnecessary combinational dependencies; consider a pipeline boundary only when latency and handshake changes are acceptable.
-
-Preserve:
-
-- functional behavior
-- stream handshake semantics
-- supported parallelism
-- current architectural ownership
-
-## Verification
-
-For code changes, select affected functional tests using `docs/testing.md` before relying on synthesis results.
-
-Then regenerate the relevant timing report with equivalent settings. Analysis of existing reports alone does not require tests or resynthesis.
-
-Compare before and after:
-
-- critical-path delay
-- WNS
-- logic depth
-- startpoint and endpoint
-
-Also check whether the modification moved the critical path elsewhere.
-
-Report both the timing improvement and any meaningful resource or latency trade-off.
+For changed code, regenerate the relevant report under equivalent settings. Compare
+delay/WNS, logic depth and endpoints, check whether the bottleneck moved, and report
+resource/latency tradeoffs. Existing-report analysis needs no tests/resynthesis;
+improved WNS or a synthesis estimate alone establishes neither routed closure nor
+faster execution. Use another installed skill only when work crosses into its scope.

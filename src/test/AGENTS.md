@@ -1,15 +1,14 @@
 # Hardware tests
 
-Use [testing](../../docs/testing.md) for suite selection and strict references.
-Confirm selected suites exist and ran nonzero cases.
+Confirm suites exist and ran nonzero cases; consult relevant
+[testing](../../docs/testing.md) sections for suite/provenance details as needed.
 
-- Memory/address/pipeline changes need focused controller, generator and memory
-  checks; operator suites alone do not cover shared execution. Use existing
+- Memory/address/pipeline changes need controller/generator/memory checks;
+  operator suites alone are insufficient. Reuse
   `operators.ParameterAddressSpec` and `memory.TensorMemoryTest` before adding
-  tests for already-covered cases. Include saved-model P=1/2/4 checks when shared
-  execution changes; retain higher-P regressions without claiming routed support.
+  tests for covered cases. Shared execution changes need saved-model P=1/2/4
+  checks; retain higher-P regressions without claiming routed support.
 - Check accepted ordering, stable stalled output, masks/last, reset/restart and
   cycle expectations. Use preserved vectors/seeds and matching precision.
 - Model expectations use `REFERENCE_SOURCE`; nodes remain integer. Preserve the
-  selected directory and manifest. `ModelTopTest` exercises tensors, not UART or
-  board execution. Simulation does not establish FPGA timing or physical success.
+  directory and manifest. `ModelTopTest` exercises tensors, not UART/board execution.
