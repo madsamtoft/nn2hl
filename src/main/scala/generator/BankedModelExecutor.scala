@@ -118,7 +118,7 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
         (if (!BankedExecutionStage.parallel(entry)) s" (scalar fallback: ${entry.head.node.nodeType})" else ""))
     }
     val stage = withReset(reset.asBool || !active) {
-      Module(new BankedExecutionStage(model, entry, parallelism, plan.capacity, plan.storageWidth, precision))
+      Module(new BankedExecutionStage(model, entry, parallelism, plan.capacity, plan.storageWidth, precision, pipelining))
     }
     stage.suggestName(s"stage_${entry.index}")
     stage.io.start := (if (stageControlPlan.registered) {

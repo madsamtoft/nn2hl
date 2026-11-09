@@ -14,6 +14,110 @@ import scala.collection.mutable
 
 class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "banked independent scalar execution"
+  private def resultFixture(): (QuantizedModel, StagePlan) = {
+    val out = QuantizedTensorSpec("rounded", "int8", 8, true, 1.0, -3)
+    val rq = RequantizeNode("round", "input", out, RequantizationParams(1.5), 5)
+    val relu = ReLUNode("relu", "rounded", "output")
+    val m = new QuantizedModel("result_boundary", "test", ParameterFormat("twos_complement", 1),
+      Seq(ModelPort("input", Seq(1, 12), "int32", None)),
+      Seq(ModelPort("output", Seq(1, 12), "int8", Some("output"))), Seq(rq, relu),
+      Map.empty, Map.empty)
+    val input = TensorLayout(Seq(12), 32)
+    val output = TensorLayout(Seq(12), 8)
+    (m, StagePlan(0, Vector(PlannedNode(rq, input, output), PlannedNode(relu, output, output))))
+  }
+
+  it should "emit result registers only for selected Requantize nodes and actual replicas" in {
+    val (m, stage) = resultFixture()
+    for ((instances, enable, selected) <- Seq((32, true, true), (16, true, false),
+      (32, false, false), (1, true, false))) {
+      val planned = ExecutionStage.resultPipelinePlan(stage, instances, enable)
+      assert(planned.latency == (if (selected) 1 else 0))
+      assert(planned.nodes.map(_._1) == Seq(0))
+      val rtl = (new ChiselStage).emitChirrtl(new ExecutionStage(m, stage, 1, NumericalPrecision.Default,
+        resultInstances = instances, pipelining = enable),
+        Array("--target-dir", s"build/automatic-pipelining-v9-20261109/structure/result-$instances-$enable"))
+      assert(rtl.contains("reg requantizeOutputValid :") == selected)
+      assert(rtl.contains("reg requantizeOutputBits :") == selected)
+    }
+  }
+
+  for (enable <- Seq(false, true)) {
+    it should s"track elastic result delivery, final acceptance and cancellation pipelining=$enable" in {
+      val (m, stage) = resultFixture()
+      test(new ExecutionStage(m, stage, 1, NumericalPrecision.Default,
+        resultInstances = 32, pipelining = enable)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        dut.clock.setTimeout(0)
+        val values = Vector[BigInt](Int.MinValue, -1000, -128, -1, 0, 4, 5, 6, 7, 8, 127, Int.MaxValue)
+        def golden(v: BigInt): BigInt = clampSigned(divideRoundEven((v - 5) * 3, 2) - 3, 8) max BigInt(0)
+        def initialize(): Unit = {
+          dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B)
+          dut.io.control.start.poke(false.B)
+          dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+          dut.io.out.valid.expect(false.B); dut.io.control.busy.expect(false.B)
+          dut.io.control.start.poke(true.B); dut.clock.step(); dut.io.control.start.poke(false.B)
+        }
+        def drive(value: BigInt, last: Boolean): Unit = {
+          dut.io.in.valid.poke(true.B); dut.io.in.bits.data(0).poke(value.S)
+          dut.io.in.bits.laneValid(0).poke(true.B); dut.io.in.bits.last.poke(last.B)
+          dut.io.in.bits.first.poke(false.B); dut.io.in.bits.endGroup.poke(false.B)
+        }
+        // Abort at every pipeline occupancy, including a held terminal beat.
+        for (offset <- 0 to 4) {
+          initialize()
+          drive(127, true); dut.io.in.ready.expect(true.B); dut.clock.step()
+          dut.io.in.valid.poke(false.B); dut.clock.step(offset)
+          dut.io.control.busy.expect(true.B); dut.io.control.done.expect(false.B)
+        }
+        // Full stalls, bubbles, simultaneous drain/refill, then a stalled last.
+        for (run <- 0 until 2) {
+          initialize()
+          val input = if (run == 0) values else values.reverse
+          var sent = 0; var received = 0; var cycle = 0
+          var held = Option.empty[(BigInt, Boolean, Boolean)]
+          val inputTimes = mutable.ArrayBuffer.empty[Int]
+          val outputTimes = mutable.ArrayBuffer.empty[Int]
+          var finalStalls = 0
+          var inputHeld = false
+          while (received < input.size && cycle < 300) {
+            dut.io.in.valid.poke(false.B)
+            val present = sent < input.size && (run == 1 || inputHeld || cycle % 5 != 1)
+            if (present) drive(input(sent), sent == input.size - 1)
+            val terminal = dut.io.out.valid.peek().litToBoolean && dut.io.out.bits.last.peek().litToBoolean
+            val ready = if (run == 1) true else cycle >= 9 && cycle % 7 >= 2 && (!terminal || finalStalls >= 4)
+            dut.io.out.ready.poke(ready.B)
+            dut.io.control.busy.expect(true.B)
+            held.foreach { case (data, mask, last) =>
+              dut.io.out.valid.expect(true.B); dut.io.out.bits.data(0).expect(data.S)
+              dut.io.out.bits.laneValid(0).expect(mask.B); dut.io.out.bits.last.expect(last.B)
+            }
+            val valid = dut.io.out.valid.peek().litToBoolean
+            dut.io.control.done.expect((valid && ready && terminal).B)
+            if (valid) {
+              dut.io.out.bits.data(0).expect(golden(input(received)).S)
+              dut.io.out.bits.laneValid(0).expect(true.B)
+              dut.io.out.bits.last.expect((received == input.size - 1).B)
+              if (terminal && !ready) finalStalls += 1
+            }
+            held = if (valid && !ready) Some((dut.io.out.bits.data(0).peek().litValue,
+              dut.io.out.bits.laneValid(0).peek().litToBoolean, terminal)) else None
+            inputHeld = present && !dut.io.in.ready.peek().litToBoolean
+            if (present && !inputHeld) { sent += 1; inputTimes += cycle }
+            if (valid && ready) { received += 1; outputTimes += cycle }
+            dut.clock.step(); cycle += 1
+          }
+          assert(received == input.size && sent == input.size)
+          if (run == 0) assert(finalStalls >= 4)
+          else {
+            assert(outputTimes.head - inputTimes.head == (if (enable) 3 else 2))
+            assert(outputTimes.sliding(2).forall(p => p(1) - p(0) == 1), "Result boundary must retain one beat/cycle")
+          }
+          dut.io.in.valid.poke(false.B); dut.io.control.busy.expect(false.B)
+          dut.io.out.valid.expect(false.B); dut.clock.step(2)
+        }
+      }
+    }
+  }
   private val q = QuantizedTensorSpec("input", "int8", 8, true, 1.0, 0)
   private def fixture(pool: Boolean, tiny: Boolean = false): QuantizedModel = {
     val shape = if (pool) Seq(3, 5, 7) else Seq(if (tiny) 1 else 257)
@@ -153,6 +257,27 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
             dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
             exercise(dut.clock, dut.io, model, p, dut.metrics, pool, stalls)
           }
+        }
+      }
+    }
+  }
+  for (dual <- Seq(false, true)) {
+    it should s"preserve multiple automatic result cuts in one fused chain dual=$dual" in {
+      val model = fixture(pool = false)
+      val plan = ExecutionPlan.build(model)
+      assert(plan.stages.size == 1)
+      val selected = ExecutionStage.resultPipelinePlan(plan.stages.head, 32, enable = true)
+      assert(selected.nodes.size == 2 && selected.latency == 2)
+      test(Verification.withEnabled(true) {
+        Profiling.withEnabled(true) {
+          new BankedModelExecutor(model, 32, NumericalPrecision.fromSystemProperties,
+            dualPortActivation = dual, pipelining = true)
+        }
+      }).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        for (stalls <- Seq(false, true)) {
+          dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B)
+          dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+          exercise(dut.clock, dut.io, model, 32, dut.metrics, pool = false, stalls = stalls)
         }
       }
     }

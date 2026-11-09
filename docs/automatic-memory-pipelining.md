@@ -3,6 +3,11 @@
 `PIPELINING=0` (default) retains the original hardware. `PIPELINING=1` enables
 structural pipeline selection; there is no user-facing depth setting.
 
+The [V9 timing-first experiment](automatic-pipelining-v9.md) adds one automatic
+elastic Requantize-output boundary to the retained V8 implementation. Its
+software evidence and verification limits are recorded there; V9 has no new
+synthesis or routed timing evidence.
+
 Version 7 passes standard routed 100 MHz timing for the measured MNIST P16
 dual-port (+0.371 ns WNS) and scalar (+0.246 ns) configurations. P32 dual-port
 still fails (-0.153 ns WNS, 61 setup endpoints); the two-target closure goal
@@ -12,7 +17,7 @@ of 0.220%, 0.403% and 0.420% respectively. See the
 
 The [V8 investigation](automatic-memory-pipelining-v8.md) records the requested
 eight-thread P32 baseline's routing failure and complete diagnostic endpoint
-audit. The current version 8 candidate adds structural RAM-response capture.
+audit. The retained version 8 candidate adds structural RAM-response capture.
 Focused protocols, exact saved-MNIST checks and disabled/P16 RTL preservation
 pass. Its first P32 route is legal but fails setup at -1.538 ns WNS. A separately
 registered consumer-response experiment passes functional and synthesis checks

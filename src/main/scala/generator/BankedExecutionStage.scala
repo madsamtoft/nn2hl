@@ -56,7 +56,8 @@ class BankedExecutionStageIO(parallelism: Int, capacity: Int, width: Int) extend
   * and operator drain, NOT physical commit. The executor supplies that barrier.
   */
 class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
-                           capacity: Int, width: Int, precision: NumericalPrecision) extends Module {
+                           capacity: Int, width: Int, precision: NumericalPrecision,
+                           pipelining: Boolean = config.MemoryPipelining.enabled) extends Module {
   require(parallelism > 0 && isPow2(parallelism))
   val activeLaneIds = BankedExecutionStage.directLaneIds(plan, parallelism)
   val io = IO(new BankedExecutionStageIO(parallelism, capacity, width))
@@ -101,7 +102,8 @@ class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, paralle
       case _: LinearNode => Some(LinearLane(lane, parallelism))
       case _ => None
     }
-    val core = Module(new ExecutionStage(model, plan, 1, precision, linearLane, convDelivery.nonEmpty))
+    val core = Module(new ExecutionStage(model, plan, 1, precision, linearLane, convDelivery.nonEmpty,
+      resultInstances = activeLaneIds.size, pipelining = pipelining))
     core.suggestName(s"lane_$lane")
     val work = if (BankedExecutionStage.parallel(plan))
       plan.laneWork(lane, parallelism)
@@ -210,17 +212,18 @@ class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, paralle
   * retain their scalar-lane traversal. P=1 never enters this boundary.
   */
 class BankedExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
-                           capacity: Int, width: Int, precision: NumericalPrecision) extends Module {
+                           capacity: Int, width: Int, precision: NumericalPrecision,
+                           pipelining: Boolean = config.MemoryPipelining.enabled) extends Module {
   val io = IO(new BankedExecutionStageIO(parallelism, capacity, width))
   val waitTraffic = if (Profiling.enabled) Some(IO(Output(new LaneWaitTraffic(parallelism)))) else None
   val parameterTraffic = if (Profiling.enabled) Some(IO(Output(new ConvParameterTraffic(parallelism)))) else None
   if (parallelism > 1 && plan.head.node.isInstanceOf[ConvNode]) {
-    val stage = Module(new BufferedConvStage(model, plan, parallelism, capacity, width, precision))
+    val stage = Module(new BufferedConvStage(model, plan, parallelism, capacity, width, precision, pipelining))
     io <> stage.io
     waitTraffic.foreach(_ := stage.waitTraffic.get)
     parameterTraffic.foreach(_ := stage.parameterTraffic.get)
   } else {
-    val stage = Module(new DirectBankedExecutionStage(model, plan, parallelism, capacity, width, precision))
+    val stage = Module(new DirectBankedExecutionStage(model, plan, parallelism, capacity, width, precision, pipelining))
     io <> stage.io
     waitTraffic.foreach(_ := stage.waitTraffic.get)
     parameterTraffic.foreach(_ := stage.parameterTraffic.get)

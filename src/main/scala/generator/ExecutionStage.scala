@@ -1,14 +1,24 @@
 package generator
 
 import chisel3._
-import config.NumericalPrecision
+import config.{MemoryPipelining, NumericalPrecision}
 import interfaces._
 import model.QuantizedModel
+import stream.TensorStream
+
+object ExecutionStage {
+  def resultPipelinePlan(plan: StagePlan, instances: Int, enable: Boolean): MemoryPipelining.StageResultPlan =
+    MemoryPipelining.StageResultPlan(plan.index, instances,
+      plan.streamNodes.zipWithIndex.collect { case (entry, index) if entry.node.isInstanceOf[model.RequantizeNode] =>
+        index -> MemoryPipelining.resultPlan(enable, instances, entry.output.bitWidth)
+      })
+}
 
 /** One memory-to-memory stage, with direct streams between its operators. */
 class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
                      precision: NumericalPrecision, linearLane: Option[LinearLane] = None,
-                     externalConv: Boolean = false) extends Module {
+                     externalConv: Boolean = false, resultInstances: Int = 1,
+                     pipelining: Boolean = MemoryPipelining.enabled) extends Module {
   val io = IO(new Bundle {
     val control = new ExecutionControl
     val in = Flipped(new TraversalStreamPort(parallelism, plan.input.bitWidth))
@@ -26,6 +36,13 @@ class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
   when(io.control.done) { active := false.B }
 
   private val result = withReset(reset.asBool || !active) {
+    val selected = ExecutionStage.resultPipelinePlan(plan, resultInstances, pipelining).nodes.toMap
+    def deliver(stream: StreamTensor, index: Int): StreamTensor = {
+      if (selected.get(index).exists(_.registered)) {
+        StreamChecks.assertStable(stream.port)
+        stream.copy(port = TensorStream.registered(stream.port, stream.lanes, stream.bitWidth))
+      } else stream
+    }
     val inputPort = Wire(new TraversalStreamPort(parallelism, plan.input.bitWidth))
     inputPort.valid := io.in.valid && active
     inputPort.bits := io.in.bits
@@ -43,11 +60,11 @@ class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
       NodeBuilder.buildStreamNode(plan.head.node,
         StreamTensor(port, plan.head.input.shape, plan.input.bitWidth, parallelism), parallelism, precision)
     }
-    plan.streamNodes.tail.foldLeft(first) { (stream, entry) =>
+    plan.streamNodes.tail.zipWithIndex.foldLeft(deliver(first, 0)) { case (stream, (entry, index)) =>
       require(stream.shape == entry.input.shape && stream.bitWidth == entry.input.bitWidth,
         "Chained stream must match its planned tensor layout")
       StreamChecks.assertStable(stream.port)
-      NodeBuilder.buildStreamNode(entry.node, stream, parallelism, precision)
+      deliver(NodeBuilder.buildStreamNode(entry.node, stream, parallelism, precision), index + 1)
     }
   }
   require(result.shape == plan.output.shape && result.bitWidth == plan.output.bitWidth)

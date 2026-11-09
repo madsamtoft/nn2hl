@@ -6,19 +6,26 @@ from scripts.fpga_identity import pipeline_identity, receipt_hashes
 
 
 class MemoryPipelineIdentityTest(unittest.TestCase):
+    @staticmethod
+    def plan():
+        plan = dict(version=9, enabled=True, depth=4, stage_count=6, registered_write_completion=True, read_classification_format="port-lanes",
+                    additional_read_latency=4, additional_write_latency=2,
+                    slots=4, data_width=8, ram_response_data_groups=4, estimated_response_connections=16384,
+                    boundaries=['read-classification', 'bank-eligibility', 'write-eligibility', 'write-command', 'ram-response', 'response-delivery'],
+                    stage_control=dict(scalar_instances=[32]*5+[10, 1], total_scalar_instances=171,
+                                       boundaries=['stage-control'], additional_launch_latency=1,
+                                       registered_start=True))
+        plan['result_delivery'] = [dict(stage=i, scalar_instances=n, nodes=[], additional_latency=0)
+                                   for i, n in enumerate(plan['stage_control']['scalar_instances'])]
+        return plan
+
     def test_pipeline_identity_is_bound_to_emitted_selection(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.assertEqual(pipeline_identity(root, False), {})
             with self.assertRaises(FileNotFoundError):
                 pipeline_identity(root, True)
-            plan = dict(version=8, enabled=True, depth=4, stage_count=6, registered_write_completion=True, read_classification_format="port-lanes",
-                        additional_read_latency=4, additional_write_latency=2,
-                        slots=4, data_width=8, ram_response_data_groups=4, estimated_response_connections=16384,
-                        boundaries=['read-classification', 'bank-eligibility', 'write-eligibility', 'write-command', 'ram-response', 'response-delivery'],
-                        stage_control=dict(scalar_instances=[32]*5+[10, 1], total_scalar_instances=171,
-                                           boundaries=['stage-control'], additional_launch_latency=1,
-                                           registered_start=True))
+            plan = self.plan()
             (root / 'memory-pipeline.json').write_text(json.dumps(plan))
             self.assertEqual(pipeline_identity(root, True), {'memory_pipeline': plan})
             with self.assertRaises(ValueError):
@@ -27,7 +34,7 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
                 variant = plan | dict(read_classification_format=fmt)
                 (root / 'memory-pipeline.json').write_text(json.dumps(variant))
                 self.assertEqual(pipeline_identity(root, True), {'memory_pipeline': variant})
-            for patch in (dict(version=7), dict(version=6), dict(depth=1), dict(enabled=False),
+            for patch in (dict(version=8), dict(version=7), dict(version=6), dict(depth=1), dict(enabled=False),
                           dict(additional_write_latency=0), dict(additional_read_latency=1),
                           dict(stage_count=2), dict(boundaries=['write-command', 'write-command']),
                           dict(boundaries=['unknown']), dict(boundaries=None),
@@ -72,8 +79,35 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
             for instances in ([], [16]*5+[10, 1]):
                 control = dict(scalar_instances=instances, total_scalar_instances=sum(instances),
                                boundaries=[], additional_launch_latency=0, registered_start=False)
-                (root / 'memory-pipeline.json').write_text(json.dumps(plan | dict(stage_control=control)))
+                stages = [dict(stage=i, scalar_instances=n, nodes=[], additional_latency=0)
+                          for i, n in enumerate(instances)]
+                (root / 'memory-pipeline.json').write_text(json.dumps(plan | dict(stage_control=control, result_delivery=stages)))
                 self.assertEqual(pipeline_identity(root, True)['memory_pipeline']['stage_control'], control)
+
+    def test_result_delivery_tracks_geometry_boundaries_and_latency(self):
+        original = pipeline_identity
+        plan = self.plan()
+        node = dict(node=1, pipeline=dict(data_width=8, estimated_output_bits=256,
+                                         boundaries=['requantize-output'], additional_latency=1))
+        stage = plan['result_delivery'][0] | dict(nodes=[node], additional_latency=1)
+        stages = [stage, *plan['result_delivery'][1:]]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def check(value):
+                (root / 'memory-pipeline.json').write_text(json.dumps(value))
+                return original(root, True)
+            self.assertEqual(check(plan | dict(result_delivery=stages))['memory_pipeline']['result_delivery'], stages)
+            for bad in (None, [], [stage], [stage | dict(stage=1), *stages[1:]],
+                        [stage | dict(additional_latency=0), *stages[1:]],
+                        [stage | dict(scalar_instances=16), *stages[1:]],
+                        [stage | dict(nodes=[node, node]), *stages[1:]]):
+                with self.assertRaises(ValueError):
+                    check(plan | dict(result_delivery=bad))
+            for patch in (dict(data_width=True), dict(data_width=0), dict(estimated_output_bits=128),
+                          dict(boundaries=['unknown']), dict(additional_latency=0), dict(additional_latency=True)):
+                bad_node = node | dict(pipeline=node['pipeline'] | patch)
+                with self.assertRaises(ValueError):
+                    check(plan | dict(result_delivery=[stage | dict(nodes=[bad_node]), *stages[1:]]))
 
     def test_legacy_receipt_can_only_represent_disabled_pipelining(self):
         with tempfile.TemporaryDirectory() as directory:

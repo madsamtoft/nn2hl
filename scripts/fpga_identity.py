@@ -16,7 +16,7 @@ def pipeline_identity(directory, enabled):
     if not path.exists() and not enabled:
         return {}  # Existing disabled artifacts remain readable.
     plan = read_json(path)
-    if plan.get('enabled') is not enabled or plan.get('version') != 8:
+    if plan.get('enabled') is not enabled or plan.get('version') != 9:
         raise ValueError('Memory pipeline selection differs from requested configuration')
     boundaries = plan.get('boundaries')
     supported = ['read-classification', 'bank-eligibility', 'write-eligibility', 'write-command', 'ram-response', 'response-delivery']
@@ -66,6 +66,38 @@ def pipeline_identity(directory, enabled):
             control['additional_launch_latency'] != int(registered) or
             (registered and (not enabled or len(instances) <= 1))):
         raise ValueError('Invalid stage control pipeline identity')
+    stages = plan.get('result_delivery')
+    if not isinstance(stages, list) or len(stages) != len(instances):
+        raise ValueError('Invalid result delivery pipeline identity')
+    for index, (stage, count) in enumerate(zip(stages, instances)):
+        if (not isinstance(stage, dict) or type(stage.get('stage')) is not int or
+                stage['stage'] != index or stage.get('scalar_instances') != count or
+                type(stage.get('scalar_instances')) is not int or
+                not isinstance(stage.get('nodes'), list)):
+            raise ValueError('Invalid result delivery pipeline identity')
+        previous = -1
+        latency = 0
+        for node in stage['nodes']:
+            if (not isinstance(node, dict) or type(node.get('node')) is not int or
+                    node['node'] <= previous or not isinstance(node.get('pipeline'), dict)):
+                raise ValueError('Invalid result delivery pipeline identity')
+            previous = node['node']
+            result = node['pipeline']
+            width = result.get('data_width')
+            boundaries = result.get('boundaries')
+            selected = boundaries == ['requantize-output']
+            # Validate emitted geometry/latency; selection remains Scala-owned.
+            if (type(width) is not int or width <= 0 or
+                    type(result.get('estimated_output_bits')) is not int or
+                    result['estimated_output_bits'] != count * width or
+                    boundaries not in ([], ['requantize-output']) or
+                    type(result.get('additional_latency')) is not int or
+                    result['additional_latency'] != int(selected) or
+                    (selected and (not enabled or count <= 1))):
+                raise ValueError('Invalid result delivery pipeline identity')
+            latency += result['additional_latency']
+        if type(stage.get('additional_latency')) is not int or stage['additional_latency'] != latency:
+            raise ValueError('Invalid result delivery pipeline identity')
     return {'memory_pipeline': plan}
 
 

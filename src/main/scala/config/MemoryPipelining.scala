@@ -5,7 +5,32 @@ package config
   * has an explicit reservation/commit protocol; this is not arbitrary retiming.
   */
 object MemoryPipelining {
-  val version = 8
+  val version = 9
+  case class ResultPlan(registered: Boolean, instances: Int, dataWidth: Int) {
+    val outputBits: Long = instances.toLong * dataWidth
+    def latency: Int = if (registered) 1 else 0
+    def boundaries: String = if (registered) "[\"requantize-output\"]" else "[]"
+    def metadata: String =
+      s"""{"data_width":$dataWidth,"estimated_output_bits":$outputBits,"boundaries":$boundaries,"additional_latency":$latency}"""
+  }
+  def resultPlan(enable: Boolean, instances: Int, dataWidth: Int): ResultPlan = {
+    require(instances > 0 && dataWidth > 0)
+    // A replicated narrow output still drives physically distributed addressed
+    // queues. Above a 128-bit aggregate output budget, separate the measured
+    // rounding/saturation -> queue destination path with a local elastic cut.
+    // This is a structural placement heuristic, not a prediction of slack.
+    ResultPlan(enable && instances > 1 && instances.toLong * dataWidth > 128L,
+      instances, dataWidth)
+  }
+  case class StageResultPlan(stage: Int, instances: Int, nodes: Seq[(Int, ResultPlan)]) {
+    def latency: Int = nodes.map(_._2.latency).sum
+    def metadata: String = {
+      val entries = nodes.map { case (node, plan) =>
+        s"""{"node":$node,"pipeline":${plan.metadata}}"""
+      }.mkString("[", ",", "]")
+      s"""{"stage":$stage,"scalar_instances":$instances,"nodes":$entries,"additional_latency":$latency}"""
+    }
+  }
   case class StageControlPlan(registered: Boolean, instances: Seq[Int]) {
     def latency: Int = if (registered) 1 else 0
     def totalInstances: Long = instances.map(_.toLong).sum
@@ -97,12 +122,13 @@ object MemoryPipelining {
   /** Board sidecar uses the same planner and execution geometry as the fabric. */
   def metadata(parallelism: Int, capacity: Int, dual: Boolean,
                dataWidth: Int = HardwareConfig.activationBitWidth,
-               stageInstances: Seq[Int] = Seq.empty): String = {
+               stageInstances: Seq[Int] = Seq.empty,
+               resultStages: Seq[StageResultPlan] = Seq.empty): String = {
     val banks = if (dual) parallelism / 2 else parallelism
     val selected = if (parallelism == 1) Plan(false, 0) else plan(enabled, parallelism, banks, 4, capacity, dataWidth)
     val boundaries = selected.boundaries.map(b => s"\"$b\"").mkString("[", ",", "]")
     val control = stageControlPlan(enabled && parallelism > 1, stageInstances)
-    s"""{"version":$version,"enabled":$enabled,"lanes":$parallelism,"banks":$banks,"slots":${if (parallelism == 1) 0 else 4},"capacity":$capacity,"data_width":$dataWidth,"depth":${selected.depth},"stage_count":${selected.boundaries.size},"additional_read_latency":${selected.additionalReadLatency},"additional_write_latency":${selected.additionalWriteLatency},"boundaries":$boundaries,"registered_write_completion":${selected.registerWriteCompletion},"read_classification_format":"${selected.readClassificationFormat}","estimated_classification_terms":${selected.classificationTerms},"estimated_levels":${selected.estimatedLevels},"estimated_completion_levels":${selected.completionLevels},"ram_response_data_groups":${selected.ramResponseGroups},"estimated_response_connections":${selected.responseConnections},"stage_control":${control.metadata}}"""
+    s"""{"version":$version,"enabled":$enabled,"lanes":$parallelism,"banks":$banks,"slots":${if (parallelism == 1) 0 else 4},"capacity":$capacity,"data_width":$dataWidth,"depth":${selected.depth},"stage_count":${selected.boundaries.size},"additional_read_latency":${selected.additionalReadLatency},"additional_write_latency":${selected.additionalWriteLatency},"boundaries":$boundaries,"registered_write_completion":${selected.registerWriteCompletion},"read_classification_format":"${selected.readClassificationFormat}","estimated_classification_terms":${selected.classificationTerms},"estimated_levels":${selected.estimatedLevels},"estimated_completion_levels":${selected.completionLevels},"ram_response_data_groups":${selected.ramResponseGroups},"estimated_response_connections":${selected.responseConnections},"stage_control":${control.metadata},"result_delivery":${resultStages.map(_.metadata).mkString("[", ",", "]")}}"""
   }
 
 }

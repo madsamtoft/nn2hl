@@ -5,6 +5,15 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 class MemoryPipeliningSpec extends AnyFlatSpec {
   behavior of "structural memory pipeline selection"
+  it should "select result delivery from active output geometry rather than requested P" in {
+    assert(!MemoryPipelining.resultPlan(false, 32, 8).registered)
+    assert(!MemoryPipelining.resultPlan(true, 16, 8).registered)
+    assert(MemoryPipelining.resultPlan(true, 32, 8).registered)
+    assert(MemoryPipelining.resultPlan(true, 8, 32).registered)
+    assert(!MemoryPipelining.resultPlan(true, 10, 8).registered)
+    assert(!MemoryPipelining.resultPlan(true, 1, 256).registered)
+    assert(MemoryPipelining.resultPlan(true, 32, 8).latency == 1)
+  }
   it should "select coherent stage control using aggregate scalar replication" in {
     val wide = Seq.fill(5)(32) ++ Seq(10, 1)
     assert(MemoryPipelining.stageControlPlan(true, wide).registered)

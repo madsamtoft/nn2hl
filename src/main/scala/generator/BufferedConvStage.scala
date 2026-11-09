@@ -14,7 +14,8 @@ import model._
   * The activation broadcast tracks acceptance separately for every lane.
   */
 class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
-                        capacity: Int, width: Int, precision: NumericalPrecision) extends Module {
+                        capacity: Int, width: Int, precision: NumericalPrecision,
+                        pipelining: Boolean = config.MemoryPipelining.enabled) extends Module {
   require(lanes >= 2 && isPow2(lanes))
   private def bits(n: Int): Int = math.max(1, log2Ceil(n max 1))
   val p = plan.accessPattern.asInstanceOf[Window]
@@ -51,7 +52,8 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
   val biases = ConvParameterBanks.partition(model.parameter(node.bias.name).values, p.outChannels, 1, lanes)
   val cores = activeLaneIds.zipWithIndex.map { case (l, i) =>
     val laneGroups = biases(l).size
-    val core = Module(new ExecutionStage(model, plan, 1, precision, externalConv = true))
+    val core = Module(new ExecutionStage(model, plan, 1, precision, externalConv = true,
+      resultInstances = activeLaneIds.size, pipelining = pipelining))
     core.suggestName(s"lane_$l")
     core.io.control.start := io.start && (laneGroups > 0).B
     core.io.in.valid := windows.io.valid && enabled(i) && !accepted(i)
