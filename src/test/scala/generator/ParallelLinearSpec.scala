@@ -215,13 +215,13 @@ class ParallelLinearSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  for((p,n) <- Seq((2,9),(4,9),(8,9),(16,10),(16,1))) {
-    it should s"align delayed responses and channel-spaced features under write stalls and reset P=$p N=$n" in {
-      val m=fixture(15,n,tail=false)
+  for((p,n,tail) <- Seq((2,9,false),(4,9,false),(8,9,false),(16,10,false),(16,1,false),(32,65,true))) {
+    it should s"align delayed responses and channel-spaced features under write stalls and reset P=$p N=$n tail=$tail" in {
+      val m=fixture(15,n,tail=tail)
       val base=ExecutionPlan.build(m)
       val plan=base.stages.head.copy(inputStorage=StorageLayout.ChannelSpaced(5,8))
-      val input=values(15); val expected=golden(m,input,false)
-      test(new BankedExecutionStage(m,plan,p,24,32,NumericalPrecision.fromSystemProperties))
+      val input=values(15); val expected=golden(m,input,tail)
+      test(new BankedExecutionStage(m,plan,p,24 max base.capacity,32,NumericalPrecision.fromSystemProperties))
         .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         case class Reply(data:Vector[BigInt], mask:Vector[Boolean], due:Int)
         dut.clock.setTimeout(0)

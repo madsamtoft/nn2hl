@@ -412,11 +412,11 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  it should "retain a partial lane broadcast across an independent lane stall" in {
-    val p = Window(1, 5, 3, 5, 2, 1, 0)
-    val m = fixture(p, false); val plan = ExecutionPlan.build(m).stages.head
-    val lanes = 4
-    test(Verification.withEnabled(true) { new ConvLanePauseHarness(m, plan, lanes, 256) })
+  for ((lanes, tail) <- Seq(4 -> false, 32 -> true)) {
+  it should s"retain a partial lane broadcast across an independent lane stall P=$lanes tail=$tail" in {
+    val p = Window(1, lanes + 1, 3, 5, 2, 1, 0)
+    val m = fixture(p, tail); val execution = ExecutionPlan.build(m); val plan = execution.stages.head
+    test(Verification.withEnabled(true) { new ConvLanePauseHarness(m, plan, lanes, 256 max execution.capacity) })
       .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
       dut.clock.setTimeout(0)
       dut.io.start.poke(false.B); dut.pause.poke(true.B)
@@ -426,15 +426,16 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
         dut.io.response.bits.data(l).poke(0.S); dut.io.response.bits.laneValid(l).poke(false.B)
       }
       dut.clock.step()
-      for (run <- 0 until 2) {
-        val input = values(p.elements).map(x => if (run == 0) x else -x - 1)
-        val expected = golden(m, p, input, false)
+      // Retain both complete runs, then cancel a partial broadcast and restart.
+      for (run <- 0 until 4) {
+        val input = values(p.elements).map(x => if (run % 2 == 0) x else -x - 1)
+        val expected = golden(m, p, input, tail)
         val replies = mutable.Queue.empty[(Int, Vector[BigInt], Vector[Boolean])]
         val seen = mutable.Set.empty[Int]
         var tick = 0; var partial = 0
         dut.pause.poke(true.B)
         dut.io.start.poke(true.B); dut.clock.step(); dut.io.start.poke(false.B)
-        while (!dut.io.drained.peek().litToBoolean && tick < 10000) {
+        while (!dut.io.drained.peek().litToBoolean && tick < 10000 && (run != 2 || tick < 70)) {
           dut.pause.poke((tick < 100).B)
           dut.io.read.ready.poke((tick % 7 != 0).B)
           dut.io.write.ready.poke((tick >= 150 && tick % 11 >= 4).B)
@@ -468,13 +469,17 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
           }
           dut.clock.step(); tick += 1
         }
-        assert(seen.toSet == expected.indices.toSet && replies.isEmpty)
+        if (run == 2) {
+          assert(seen.isEmpty)
+          dut.io.drained.expect(false.B)
+        } else assert(seen.toSet == expected.indices.toSet && replies.isEmpty)
         assert(partial == lanes - 1,
           "other lanes must accept tap zero exactly once while lane zero holds the broadcast")
         dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
         dut.io.response.valid.poke(false.B)
       }
     }
+  }
   }
 
   it should "gate buffered Conv telemetry independently of verification" in {

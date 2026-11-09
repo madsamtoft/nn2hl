@@ -33,9 +33,12 @@ class ParallelExecutionMetrics(capacity: Int, parallelism: Int) extends Bundle {
 class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
                           precision: NumericalPrecision, chainOperators: Boolean = ExecutionPlan.chainingEnabled,
                           eliminateViews: Boolean = ExecutionPlan.viewsEnabled,
-                          dualPortActivation: Boolean = sys.props.get("nn2hl.dualPortActivation").exists(_.toBoolean)) extends Module {
+                          dualPortActivation: Boolean = sys.props.get("nn2hl.dualPortActivation").exists(_.toBoolean),
+                          pipelining: Boolean = config.MemoryPipelining.enabled) extends Module {
   require(parallelism > 0 && isPow2(parallelism))
   val plan = ExecutionPlan.build(model, chainOperators, eliminateViews)
+  val stageControlPlan = config.MemoryPipelining.stageControlPlan(pipelining,
+    plan.stages.map(BankedExecutionStage.lanes(_, parallelism)))
   val io = IO(new ModelExecutionIO(parallelism, plan.input.bitWidth, plan.output.bitWidth, plan.stages.size))
   val metrics = if (Profiling.enabled) Some(IO(Output(new ParallelExecutionMetrics(plan.capacity, parallelism)))) else None
   val configureLoad :: load :: waitLoad :: launch :: execute :: launchDrain :: drain :: restart :: Nil = Enum(8)
@@ -44,7 +47,7 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
   // Four reserved transactions cover the physical read/assembly pipeline while
   // keeping the oldest-first arbitration bounded independently of lane count.
   val fabric = Module(new BankedActivationMemory(plan.capacity, parallelism, plan.storageWidth,
-    queueDepth = 4, dualPortActivation = dualPortActivation))
+    queueDepth = 4, dualPortActivation = dualPortActivation, pipelining = pipelining))
   fabric.io.restart := state === restart
   fabric.io.configure.valid := state === configureLoad || state === launch
   fabric.io.configure.bits.load := state === configureLoad
@@ -99,8 +102,16 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
   }
   val stages = plan.stages.map { entry =>
     val selected = stageIndex === entry.index.U
-    val active = selected && (state === launch || state === execute)
-    val running = selected && state === execute
+    val active = if (stageControlPlan.registered) {
+      val delayed = RegNext(selected && (state === launch || state === execute), false.B)
+      delayed.suggestName(s"stageActive_${entry.index}")
+      delayed
+    } else selected && (state === launch || state === execute)
+    val running = if (stageControlPlan.registered) {
+      val delayed = RegNext(selected && state === execute, false.B)
+      delayed.suggestName(s"stageRunning_${entry.index}")
+      delayed
+    } else selected && state === execute
     val n = BankedExecutionStage.lanes(entry, parallelism)
     Profiling {
       println(s"Stage ${entry.index} ${entry.head.node.name}: requested P=$parallelism, scalar instances=$n" +
@@ -110,11 +121,26 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
       Module(new BankedExecutionStage(model, entry, parallelism, plan.capacity, plan.storageWidth, precision))
     }
     stage.suggestName(s"stage_${entry.index}")
-    stage.io.start := selected && state === launch && fabric.io.configure.fire
+    stage.io.start := (if (stageControlPlan.registered) {
+      val delayed = RegNext(selected && state === launch && fabric.io.configure.fire, false.B)
+      delayed.suggestName(s"stageStart_${entry.index}")
+      delayed
+    } else selected && state === launch && fabric.io.configure.fire)
     stage.io.read.ready := running && fabric.io.read.ready
     stage.io.response.valid := running && fabric.io.response.valid
     stage.io.response.bits := fabric.io.response.bits
     stage.io.write.ready := running && fabric.io.write.ready
+    if (stageControlPlan.registered) {
+      when(stage.io.start) {
+        assert(active && !running, "Registered stage start must precede transaction acceptance")
+      }
+      // The old stage remains enabled for one trailing clock. Its physical
+      // completion barrier must already have drained every request and write.
+      when(running && !(selected && state === execute)) {
+        assert(stage.io.drained && !stage.io.read.valid && !stage.io.write.valid,
+          "Registered stage control outlived an undrained stage")
+      }
+    }
     when(selected && state === launch) { fabric.io.configure.bits.length := entry.output.elements.U }
     when(running) {
       fabric.io.read.valid := stage.io.read.valid

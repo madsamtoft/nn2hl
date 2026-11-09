@@ -141,11 +141,14 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
     var readCycles = Vector.empty[(Int, Int)]
     var writeOps = Vector.empty[(Int, Int, Int)]
     var writeCycles = Vector.empty[String]
+    private var queuedWrites = Vector.empty[Vector[(Int, Int, Int)]]
     def step(): Unit = {
       val reset = dut.reset.peek().litValue != 0 || dut.io.restart.peek().litToBoolean
       val oldCommitted = dut.io.committed.peek().litValue
       val configure = dut.io.configure.valid.peek().litToBoolean && dut.io.configure.ready.peek().litToBoolean
       var commits = 0
+      var committedLanes = Set.empty[Int]
+      if (reset) queuedWrites = Vector.empty
       for (i <- 0 until 2 * lanes) {
         if (dut.probe.read(i).peek().litToBoolean) {
           val address = dut.probe.readRow(i).peek().litValue.toInt * dut.bankCount +
@@ -158,10 +161,31 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
           val address = dut.probe.writeRow(i).peek().litValue.toInt * dut.bankCount +
             (if (dut.dual) (i % lanes) / 2 else i % lanes)
           assert(address < capacity && !reset)
+          assert(queuedWrites.nonEmpty, "Physical write without an accepted packet")
+          val port = i % lanes
+          val eligible = queuedWrites.head.filter { case (lane, a, _) =>
+            a % dut.bankCount == (if (dut.dual) port / 2 else port) &&
+              (!dut.dual || lane / dut.bankCount == port % 2)
+          }
+          assert(eligible.nonEmpty, "Physical write changed head packet or port")
+          val (lane, expectedAddress, expectedData) = eligible.minBy(_._1)
+          assert(address == expectedAddress, "Physical write changed lane priority/address")
+          dut.probe.writeData(i).expect(expectedData.S)
+          assert(!committedLanes(lane), "Logical write committed on multiple ports")
+          committedLanes += lane
           writeOps :+= ((i / lanes, address, dut.probe.writeData(i).peek().litValue.toInt))
           writeCycles :+= s"$cycle:${i / lanes}:$address:${dut.probe.writeData(i).peek().litValue}"
           commits += 1
         }
+      }
+      if (committedLanes.nonEmpty) {
+        val left = queuedWrites.head.filterNot(v => committedLanes(v._1))
+        queuedWrites = if (left.isEmpty) queuedWrites.tail else left +: queuedWrites.tail
+      }
+      if (!reset && dut.io.write.valid.peek().litToBoolean && dut.io.write.ready.peek().litToBoolean) {
+        queuedWrites :+= (0 until lanes).filter(l => dut.io.write.bits.enable(l).peek().litToBoolean)
+          .map(l => (l, dut.io.write.bits.address(l).peek().litValue.toInt,
+            dut.io.write.bits.data(l).peek().litValue.toInt)).toVector
       }
       val oldSource = dut.io.sourceIsB.peek().litToBoolean
       dut.clock.step()
@@ -310,7 +334,8 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
       .digest(trace.getBytes(java.nio.charset.StandardCharsets.UTF_8)).map(b => f"${b & 255}%02x").mkString
   }
 
-  for ((p, dual) <- Seq(1 -> false, 2 -> false, 4 -> false, 8 -> false, 16 -> false, 32 -> false, 2 -> true, 8 -> true)) {
+  for ((p, dual) <- Seq(1 -> false, 2 -> false, 4 -> false, 8 -> false, 16 -> false, 32 -> false,
+    2 -> true, 4 -> true, 8 -> true, 16 -> true, 32 -> true)) {
     it should s"preserve capacity, mapping, conflicts, broadcast and FIFO delivery at P=$p dual=$dual" in {
       val capacity = math.max(17, p * p + 1)
       val geometry = ActivationBanking(capacity, p)
@@ -403,12 +428,12 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
 
     it should s"retain channel-spaced addresses and cancel queues on reset/restart at P=$p dual=$dual" in {
       val capacity = math.max(31, p * p + 1)
-      test(Verification.withEnabled(true) { new ObservedBankedMemory(capacity, p, 2, dual) })
+      test(Verification.withEnabled(true) { new ObservedBankedMemory(capacity, p, 4, dual) })
         .withAnnotations(if (dual) testutil.SimulationBackend.select(Seq.empty, "verilator") else testutil.SimulationBackend.select(Seq.empty)) { dut =>
           val d = new Driver(dut, capacity, p)
           d.initialize()
           val addresses = (0 until 9) ++ (16 until 25)
-          for (reset <- Seq(false, true)) {
+          for (reset <- Seq(false, true); delay <- 0 to 7) {
             val values = addresses.zipWithIndex.map { case (a, i) => a -> (i - 9 + (if (reset) 40 else 0)) }.toMap
             d.fill(addresses.map(a => a -> values(a)), load = true)
             val reads = addresses.grouped(p).zipWithIndex.map { case (group, i) =>
@@ -421,6 +446,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
             dut.io.response.ready.poke(false.B)
             d.presentWrite((0 until p).map(l => l * p -> (50 + l)), last = true)
             dut.io.write.valid.poke(true.B); d.step(); dut.io.write.valid.poke(false.B)
+            for (_ <- 0 until delay) d.step()
             if (reset) dut.reset.poke(true.B) else dut.io.restart.poke(true.B)
             dut.io.response.valid.expect(false.B)
             d.step()
@@ -441,6 +467,172 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
           d.reads(Vector.tabulate(7)(i => Read(Vector.fill(p)(0), Vector.fill(p)(true), Vector.fill(p)(true), Vector.fill(p)(0), i)), Map(0 -> -123), stall = true)
         }
     }
+  }
+
+  for (p <- Seq(2, 4, 8, 16, 32); dual <- Seq(false, true)) {
+    it should s"sustain physical write commands across packet retirement at P=$p dual=$dual" in {
+      val packets = 16
+      val capacity = packets * p
+      test(Verification.withEnabled(true) { new ObservedBankedMemory(capacity, p, 4, dual, pipeline = true) })
+        .withAnnotations(testutil.SimulationBackend.select(Seq.empty, "verilator")) { dut =>
+          val d = new Driver(dut, capacity, p)
+          d.initialize(); d.configure(capacity, load = true)
+          var sent = 0; var ticks = 0; var service = Vector.empty[Int]
+          while (!dut.io.completed.peek().litToBoolean && ticks < 256) {
+            if (sent < packets) d.presentWrite((0 until p).map(l => (sent * p + l) -> (sent * p + l - 100)),
+              last = sent == packets - 1)
+            dut.io.write.valid.poke((sent < packets).B)
+            if (sent < packets && dut.io.write.ready.peek().litToBoolean) sent += 1
+            val commits = (0 until 2 * p).count(i => dut.probe.write(i).peek().litToBoolean)
+            if (commits > 0) { assert(commits == p); service :+= ticks }
+            d.step(); ticks += 1
+          }
+          assert(sent == packets && service.size == packets)
+          assert(service.sliding(2).forall(pair => pair(1) == pair(0) + 1),
+            "Queued next packet must issue without a head-change bubble")
+          assert(d.writeOps.map { case (_, a, v) => a -> v }.toMap ==
+            (0 until capacity).map(a => a -> (a - 100)).toMap)
+          assert(d.writeOps.size == capacity)
+          dut.io.committed.expect(capacity.U)
+          dut.io.sourceIsB.expect(false.B)
+          dut.io.completed.expect(true.B)
+          info(s"WRITE-PIPELINE P=$p dual=$dual packets=$packets cycles=$ticks physical_writes=${d.writeOps.size} consecutive_issue_cycles=${service.size}")
+        }
+    }
+  }
+
+  for (p <- Seq(16, 32); dual <- Seq(false, true); capacity <- Seq(2 * p + 1, 4 * p * p + 1)) {
+    it should s"measure read throughput with held response reservations at P=$p dual=$dual capacity=$capacity" in {
+      test(Verification.withEnabled(true) { new ObservedBankedMemory(capacity, p, 4, dual, pipeline = true) })
+        .withAnnotations(testutil.SimulationBackend.select(Seq.empty, "verilator")) { dut =>
+          val d = new Driver(dut, capacity, p); d.initialize()
+          val values = (0 until capacity).map(a => a -> (a - p)).toMap
+          d.fill(values.toSeq.sortBy(_._1), load = true)
+          val start = d.readCycles.size
+          var sent = 0; var received = 0; var ticks = 0
+          val acceptedAt = scala.collection.mutable.ArrayBuffer.empty[Int]
+          val responseLatencies = scala.collection.mutable.ArrayBuffer.empty[Int]
+          dut.io.response.ready.poke(true.B)
+          while (received < 32 && ticks < 256) {
+            d.present(Read(Vector.tabulate(p)(identity), Vector.fill(p)(true), Vector.fill(p)(true),
+              Vector.fill(p)(0), sent))
+            dut.io.read.valid.poke((sent < 32).B)
+            if (sent < 32 && dut.io.read.ready.peek().litToBoolean) {
+              acceptedAt += ticks
+              sent += 1
+            }
+            if (dut.io.response.valid.peek().litToBoolean) {
+              assert(received < acceptedAt.size, "Response must own an accepted request")
+              responseLatencies += ticks - acceptedAt(received)
+              dut.io.response.bits.tag.expect(received.U)
+              for (l <- 0 until p) {
+                dut.io.response.bits.laneValid(l).expect(true.B)
+                dut.io.response.bits.data(l).expect(values(l).S)
+              }
+              received += 1
+            }
+            d.step(); ticks += 1
+          }
+          assert(sent == 32 && received == 32)
+          val issues = d.readCycles.drop(start)
+          for (address <- 0 until p) assert(issues.count(_._2 == address) == 32)
+          dut.io.read.valid.poke(false.B); dut.io.readBusy.expect(false.B)
+          val service = issues.map(_._1).distinct
+          info(s"RESPONSE-PIPELINE P=$p dual=$dual capacity=$capacity transactions=$received cycles=$ticks physical_reads=${issues.size} issue_span=${service.last-service.head+1} issue_cycles=${service.size} first_response_latency=${responseLatencies.head} min_response_latency=${responseLatencies.min} max_response_latency=${responseLatencies.max}")
+        }
+    }
+  }
+
+  for ((p, dual) <- Seq(16 -> false, 16 -> true, 32 -> true)) {
+    it should s"track sparse port completion metadata through queued conflicts at P=$p dual=$dual" in {
+      val bankCount = if (dual) p / 2 else p
+      val active = (0 until p).filter(l => if (l < p / 2) l % 3 != 1 else l % 5 == 0)
+      val packets = 6
+      val capacity = packets * active.size * bankCount + 1
+      val values = (0 until packets).flatMap { packet => active.indices.map { i =>
+        val ordinal = packet * active.size + i
+        (ordinal * bankCount + packet % 2) -> (ordinal - 40)
+      }}.toMap
+      test(Verification.withEnabled(true) { new ObservedBankedMemory(capacity, p, 4, dual, pipeline = true) })
+        .withAnnotations(testutil.SimulationBackend.select(Seq.empty, "verilator")) { dut =>
+          val d = new Driver(dut, capacity, p); d.initialize(); d.configure(values.size, load = true)
+          var sent = 0; var ticks = 0; var stalls = 0
+          while (!dut.io.completed.peek().litToBoolean && ticks < 2048) {
+            for (l <- 0 until p) {
+              val index = active.indexOf(l)
+              val ordinal = sent * active.size + (index max 0)
+              dut.io.write.bits.enable(l).poke((index >= 0).B)
+              dut.io.write.bits.address(l).poke((ordinal * bankCount + sent % 2).U)
+              dut.io.write.bits.data(l).poke((ordinal - 40).S)
+            }
+            dut.io.write.bits.last.poke((sent == packets - 1).B)
+            dut.io.write.valid.poke((sent < packets).B)
+            if (sent < packets) {
+              if (dut.io.write.ready.peek().litToBoolean) sent += 1 else stalls += 1
+            }
+            d.step(); ticks += 1
+          }
+          assert(sent == packets && stalls > 0, "Conflict stream must fill the write reservations")
+          assert(d.writeOps.size == values.size)
+          assert(d.writeOps.map { case (_, a, v) => a -> v }.toMap == values)
+          dut.io.committed.expect(values.size.U); dut.io.completed.expect(true.B)
+          dut.io.write.valid.poke(false.B); d.step()
+          val requests = Vector.tabulate(packets) { packet =>
+            Read(Vector.tabulate(p) { l =>
+              val index = active.indexOf(l)
+              if (index < 0) capacity else (packet * active.size + index) * bankCount + packet % 2
+            }, Vector.tabulate(p)(active.contains), Vector.tabulate(p)(active.contains), Vector.fill(p)(0), packet)
+          }
+          d.reads(requests, values, stall = true)
+          info(s"SPARSE-WRITE-COMPLETION P=$p dual=$dual packets=$packets mask=${active.mkString(",")} cycles=$ticks input_stalls=$stalls physical_writes=${d.writeOps.size}")
+        }
+    }
+  }
+
+  for (p <- Seq(8, 16)) {
+  it should s"classify sparse broadcast and conflicting requests at P=$p dual=false slots=8" in {
+    val capacity = 257
+    test(Verification.withEnabled(true) { new ObservedBankedMemory(capacity, p, 8, pipeline = true) })
+      .withAnnotations(testutil.SimulationBackend.select(Seq.empty, "verilator")) { dut =>
+        assert(dut.pipelinePlan.registerReadClassification)
+        val d = new Driver(dut, capacity, p); d.initialize()
+        val values = (0 until capacity).map(a => a -> (2 * a - 200)).toMap
+        d.fill(values.toSeq.sortBy(_._1), load = true)
+        val requests = Vector.tabulate(64) { i =>
+          val valid = Vector.tabulate(p)(l => i % 7 != 0 && (l + i) % 5 != 0)
+          val enabled = Vector.tabulate(p)(l => valid(l) && (l + i) % 3 != 0)
+          Read(Vector.tabulate(p) { l =>
+            if (!enabled(l)) capacity else (if (i % 3 == 0) i % 4 else l) * p + i % p
+          }, valid, enabled, Vector.fill(p)(-1234), i)
+        }
+        d.reads(requests, values, stall = true)
+
+        // A completed write side still cannot switch buffers while a read
+        // reservation spans classification, RAM service and stalled delivery.
+        d.configure(p, load = false)
+        val conflict = Read(Vector.tabulate(p)(_ * p), Vector.fill(p)(true),
+          Vector.fill(p)(true), Vector.fill(p)(0), 99)
+        d.present(conflict); dut.io.response.ready.poke(false.B)
+        dut.io.read.valid.poke(true.B); dut.io.read.ready.expect(true.B)
+        d.step(); dut.io.read.valid.poke(false.B)
+        val output = (0 until p).map(l => l * p -> (900 + l)).toMap
+        d.presentWrite(output.toSeq.sortBy(_._1), last = true)
+        dut.io.write.valid.poke(true.B); dut.io.write.ready.expect(true.B)
+        d.step(); dut.io.write.valid.poke(false.B)
+        for (_ <- 0 until p + 12) {
+          dut.io.sourceIsB.expect(false.B); dut.io.completed.expect(false.B); d.step()
+        }
+        dut.io.committed.expect(p.U); dut.io.readBusy.expect(true.B)
+        dut.io.response.valid.expect(true.B); dut.io.response.bits.tag.expect(99.U)
+        for (l <- 0 until p) dut.io.response.bits.data(l).expect(values(l * p).S)
+        dut.io.response.ready.poke(true.B); d.step()
+        var ticks = 0
+        while (!dut.io.completed.peek().litToBoolean && ticks < 10) { d.step(); ticks += 1 }
+        dut.io.completed.expect(true.B); dut.io.sourceIsB.expect(true.B); d.step()
+        d.reads(Vector(conflict.copy(tag = 100)), output, stall = true)
+      }
+  }
+
   }
 
   it should "keep every bank busy across request boundaries with preparation enabled" in {

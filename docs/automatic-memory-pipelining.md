@@ -3,6 +3,23 @@
 `PIPELINING=0` (default) retains the original hardware. `PIPELINING=1` enables
 structural pipeline selection; there is no user-facing depth setting.
 
+Version 7 passes standard routed 100 MHz timing for the measured MNIST P16
+dual-port (+0.371 ns WNS) and scalar (+0.246 ns) configurations. P32 dual-port
+still fails (-0.153 ns WNS, 61 setup endpoints); the two-target closure goal
+remains incomplete. Strict numerical checks pass, with inference-cycle overhead
+of 0.220%, 0.403% and 0.420% respectively. See the
+[closure measurements and remaining limits](automatic-memory-pipelining-timing-closure.md).
+
+The [V8 investigation](automatic-memory-pipelining-v8.md) records the requested
+eight-thread P32 baseline's routing failure and complete diagnostic endpoint
+audit. The current version 8 candidate adds structural RAM-response capture.
+Focused protocols, exact saved-MNIST checks and disabled/P16 RTL preservation
+pass. Its first P32 route is legal but fails setup at -1.538 ns WNS. A separately
+registered consumer-response experiment passes functional and synthesis checks
+but fails standard routing and is rejected. A coherent stage-control cut is now
+being evaluated from the legal RAM-capture baseline. Fresh P16 dual-port and scalar checks retain timing closure at
++0.515 ns and +0.474 ns WNS respectively. P32 closure is unproven.
+
 ```bash
 make fpga-build MODEL=mnist PARALLELISM=16 PIPELINING=1
 make test-model MODEL=mnist PARALLELISM=4 PIPELINING=1
@@ -18,11 +35,106 @@ enabled result directories. Legacy receipts without the field mean disabled.
 Board elaboration reports the selection and writes `memory-pipeline.json`.
 Identity includes the complete plan: strategy version, enabled state, lanes,
 banks, slots, capacity, boundaries, stage count and additional read latency.
-Version 2 rejects the earlier experimental version 1 artifacts. Source and RTL
+Version 8 also records storage width, RAM-response data groups and estimated
+return connections, and rejects earlier enabled sidecars. Source and RTL
 hashes also protect cache reuse. Original disabled artifacts without a pipeline
 sidecar remain readable.
 
-## Selection strategy, version 2
+## Selection strategy
+
+The planner supports six explicit transaction boundaries: read classification,
+read eligibility, write eligibility, physical write commands, physical RAM-response
+capture and external response delivery. Selection uses the bank,
+lane and reservation-slot geometry at elaboration; it cannot predict routed
+slack. `PIPELINING=0` excludes all boundaries and their state.
+
+Version 8 adds RAM-response capture when existing read eligibility is selected,
+capacity exceeds the bank count, and `lanes × banks × slots × dataWidth > 8192`.
+It captures issued slot/mask/data before lane assembly, using narrow slot-local
+data copies and shared per-port identity. It adds one read cycle while retaining
+reservations through external delivery. Current 8-bit P16 plans are unchanged;
+P32 dual selects the candidate. See the V8 report for validation status.
+
+The stage-control candidate registers active/running enables and the accepted
+start pulse together when more than one stage has over 128 scalar instances
+in total. Current P32 has 171, current P16 has 91. This adds one launch clock per
+stage while cutting the measured root-state reset/acceptance path. `stage_control`
+metadata records the instance counts and launch latency separately from memory
+latency. The consumer-delivery prototype and its failed physical result are
+preserved in the V8 report; it is no longer selected or instantiated.
+
+At selector scores above twelve, read classification captures each reserved
+request before candidate preparation. It selects between two entry formats
+using T=lanes×slots×banks², a proxy for one-hot broadcast-selection footprint.
+At T≤16,384 it captures bank identities and symmetric row-equality relationships;
+candidate priority selects those registered relationships. Static dual-port
+lane halves have separate equivalence sets.
+
+Above that budget it captures per-slot/per-port eligible logical lanes instead.
+These masks clear only on actual RAM issue, and candidates exclude their current
+mask when preparing a successor. New reservations start with zero candidate
+exclusion masks. Priority and selected-address duplicate comparison then operate
+from port-local registered eligibility, separating shared needed/prepared/bank
+decoding from the candidate data cone. This avoids the large row-selection mux
+network observed in the dense P32 trial. Both formats add one initial read cycle
+and preserve consecutive conflicting issues. Metadata records
+`read_classification_format` and `estimated_classification_terms`; these are
+structural estimates, not predictions of LUT utilization or routed slack.
+
+Read eligibility retains the version 2 rule below. The same selector budget
+selects a write-command register between head/port arbitration and RAM issue.
+The response register is selected when ceil(log2(lanes)) + ceil(log2(slots)) + 1
+exceeds six, with more than one slot. This separates the arrival reduction and
+head mux from downstream refill acceptance. Production four-slot P16/P32
+fabrics select read eligibility, write eligibility, write commands and response
+delivery in scalar and dual-port layouts. P16 scalar
+and P32 additionally select read classification; P16 dual retains four boundaries.
+
+When the selector score exceeds ten, write eligibility is also registered per
+reserved slot/physical port. It captures the lowest-lane candidate's address,
+data and lane identity from the registered packet. An `unissued` mask tracks
+command reservations independently of the original `remaining` physical-commit
+mask. A stalled candidate holds; command capture prepares its successor on the
+same edge. Acceptance overrides all old preparation/reservation state on reuse.
+Head lookahead then selects already registered candidates, separating the routed
+command/completion feedback path from bank decode, lane priority and payload mux.
+
+With registered write eligibility and a completion score above six, completion
+metadata also crosses those existing write boundaries. Each port captures
+whether its candidate exhausts its unissued lanes. Command capture combines
+these bits into a valid final-command tag; that tag retires the packet only on
+physical issue. The physical commit mask assertion remains unchanged. This
+removes the wide physical-mask reduction from head lookahead, without adding
+another data-latency cycle. Metadata reports `registered_write_completion`.
+
+Commands retain source slot, logical lane, address and data; physical port is
+their static vector index. In-flight lanes remain uncommitted and are excluded
+from successor arbitration. Only actual enabled RAM writes update `committed`
+and remaining masks. A head may retire on its final physical commit edge;
+lookahead can prepare the next queued packet on that edge. RAM accepts every
+enabled command, so there is no internal command backpressure. Queued commands
+are cancelled by reset/restart. Buffer ownership remains fenced by the original
+write reservations through physical commit.
+
+Registered responses retain the entire data/mask/tag payload under stall. The
+original request slot remains reserved until external response consumption;
+next-head replacement supports consecutive completed responses and same-edge
+slot retirement/reacceptance. No traversal or Conv cache timing assumption is
+used to infer acceptance. Reset/restart cancels the output register as well.
+
+Metadata reports each selected boundary, separate additional read/write
+latencies, `stage_count` (number of boundaries) and `depth` (maximum added
+latency on either direction). With all boundaries selected, these are three read
+cycles, two write cycles, five boundaries and depth three. Arbitration conflicts
+and backpressure can add further latency. These are added boundaries for
+RAM-backed transactions; all-padding requests complete without RAM service and
+need not wait for classification/candidate preparation.
+
+See [timing-closure work](automatic-memory-pipelining-timing-closure.md) for
+current validation and measured costs. The following sections retain the
+**version 2** investigation and measurements; they do not validate version 7.
+
+## Retained selection strategy, version 2
 
 The initial supported pattern registers per-slot bank eligibility, selected
 address and duplicate broadcast mask, before circular slot arbitration. Only

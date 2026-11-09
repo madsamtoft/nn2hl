@@ -47,8 +47,10 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   private def exercise(clock: Clock, io: ModelExecutionIO, model: QuantizedModel, p: Int,
-                       metrics: Option[ParallelExecutionMetrics], pool: Boolean, stalls: Boolean): Unit = {
-    val plan = ExecutionPlan.build(model)
+                       metrics: Option[ParallelExecutionMetrics], pool: Boolean, stalls: Boolean,
+                       chainOperators: Boolean = ExecutionPlan.chainingEnabled,
+                       eliminateViews: Boolean = ExecutionPlan.viewsEnabled): Unit = {
+    val plan = ExecutionPlan.build(model, chainOperators, eliminateViews)
     clock.setTimeout(0)
     io.in.valid.poke(false.B); io.out.ready.poke(false.B); clock.step()
     for (run <- 0 until 2) {
@@ -152,6 +154,74 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
             exercise(dut.clock, dut.io, model, p, dut.metrics, pool, stalls)
           }
         }
+      }
+    }
+  }
+  for (dual <- Seq(false, true); pool <- Seq(false, true)) {
+    it should s"preserve registered stage control across stalls and repeated models at P=32 dual=$dual pool=$pool" in {
+      val model = fixture(pool)
+      test(Verification.withEnabled(true) {
+        Profiling.withEnabled(true) {
+          new BankedModelExecutor(model, 32, NumericalPrecision.fromSystemProperties,
+            chainOperators = false, eliminateViews = false, dualPortActivation = dual, pipelining = true)
+        }
+      }).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        assert(dut.stageControlPlan.registered)
+        for (stalls <- Seq(false, true)) {
+          dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B)
+          dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+          exercise(dut.clock, dut.io, model, 32, dut.metrics, pool, stalls,
+            chainOperators = false, eliminateViews = false)
+        }
+      }
+    }
+  }
+  it should "cancel registered stage control on reset at launch read and held final output" in {
+    val model = fixture(pool = false)
+    class ObservedControls extends BankedModelExecutor(model, 32, NumericalPrecision.fromSystemProperties,
+      chainOperators = false, eliminateViews = false, dualPortActivation = true, pipelining = true) {
+      val acceptedRead = IO(Output(Bool()))
+      val stageStarts = IO(Output(Vec(stages.size, Bool())))
+      acceptedRead := fabric.io.read.fire
+      stageStarts := VecInit(stages.map(_.io.start))
+    }
+    test(Verification.withEnabled(true) {
+      Profiling.withEnabled(true) {
+        new ObservedControls
+      }
+    }).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+      assert(dut.stageControlPlan.registered)
+      dut.clock.setTimeout(0)
+      for (abort <- Seq("launch", "read", "output")) {
+        dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B)
+        dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+        sendTensor(dut.clock, dut.io.in, Vector.tabulate(257)(i => BigInt(i * 17 % 256 - 128)))
+        def reached: Boolean = abort match {
+          case "launch" => dut.io.status.stageStarted.peek().litToBoolean
+          case "read" => dut.acceptedRead.peek().litToBoolean
+          case _ => dut.io.out.valid.peek().litToBoolean
+        }
+        var waited = 0
+        while (!reached && waited < 10000) { dut.clock.step(); waited += 1 }
+        assert(reached, s"Did not reach $abort reset point")
+        if (abort == "output") {
+          val data = dut.io.out.bits.data.map(_.peek().litValue)
+          val mask = dut.io.out.bits.laneValid.map(_.peek().litToBoolean)
+          val last = dut.io.out.bits.last.peek().litToBoolean
+          for (_ <- 0 until 32) {
+            dut.clock.step()
+            dut.io.out.valid.expect(true.B)
+            assert(dut.io.out.bits.data.map(_.peek().litValue) == data)
+            assert(dut.io.out.bits.laneValid.map(_.peek().litToBoolean) == mask)
+            assert(dut.io.out.bits.last.peek().litToBoolean == last)
+          }
+        } else dut.clock.step() // Capture the accepted launch/read before cancelling it.
+        dut.reset.poke(true.B); dut.clock.step(2)
+        dut.io.out.valid.expect(false.B)
+        dut.stageStarts.foreach(_.expect(false.B))
+        dut.reset.poke(false.B)
+        exercise(dut.clock, dut.io, model, 32, dut.metrics, pool = false, stalls = true,
+          chainOperators = false, eliminateViews = false)
       }
     }
   }

@@ -11,7 +11,13 @@ workload-specific behavior in artifacts, never hardcode models.
 - Under `src/main/scala/`: `model/` loads data, `generator/` plans/schedules,
   `control/` traverses, `memory/` owns storage, `operators/` owns scalar arithmetic,
   `interfaces/` and `stream/` transport. Before changing ownership, consult
-  relevant [architecture](docs/architecture.md) sections.
+  relevant [architecture](docs/architecture.md) s
+  
+  
+  
+  
+  
+  ections.
 - Preserve two-buffer ownership, RAM response/commit semantics, valid/ready
   acceptance, stable stalled payload, masks/last, integer-exact arithmetic,
   quantization, rounding and saturation.

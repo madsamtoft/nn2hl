@@ -16,13 +16,56 @@ def pipeline_identity(directory, enabled):
     if not path.exists() and not enabled:
         return {}  # Existing disabled artifacts remain readable.
     plan = read_json(path)
-    if plan.get('enabled') is not enabled or plan.get('version') != 2:
+    if plan.get('enabled') is not enabled or plan.get('version') != 8:
         raise ValueError('Memory pipeline selection differs from requested configuration')
-    if (plan.get('additional_read_latency') != plan.get('depth') or
-            plan.get('depth') not in (0, 1) or
-            plan.get('boundaries') != ([] if plan.get('depth') == 0 else ['bank-eligibility']) or
-            (not enabled and plan['depth'] != 0)):
+    boundaries = plan.get('boundaries')
+    supported = ['read-classification', 'bank-eligibility', 'write-eligibility', 'write-command', 'ram-response', 'response-delivery']
+    if (not isinstance(boundaries, list) or
+            any(b not in supported for b in boundaries) or
+            boundaries != [b for b in supported if b in boundaries]):
         raise ValueError('Invalid memory pipeline boundaries')
+    read_latency = (int('read-classification' in boundaries) + int('bank-eligibility' in boundaries) +
+                    int('ram-response' in boundaries) + int('response-delivery' in boundaries))
+    write_latency = int('write-command' in boundaries) + int('write-eligibility' in boundaries)
+    completion = plan.get('registered_write_completion')
+    classification = plan.get('read_classification_format')
+    groups = plan.get('ram_response_data_groups')
+    slots = plan.get('slots')
+    width = plan.get('data_width')
+    connections = plan.get('estimated_response_connections')
+    if (plan.get('additional_read_latency') != read_latency or
+            plan.get('additional_write_latency') != write_latency or
+            plan.get('depth') != max(read_latency, write_latency) or
+            plan.get('stage_count') != len(boundaries) or
+            ('write-eligibility' in boundaries and 'write-command' not in boundaries) or
+            ('read-classification' in boundaries and 'bank-eligibility' not in boundaries) or
+            classification not in ('none', 'row-relations', 'port-lanes') or
+            (('read-classification' in boundaries) != (classification != 'none')) or
+            type(width) is not int or width <= 0 or
+            type(connections) is not int or connections < 0 or
+            type(groups) is not int or
+            ('ram-response' in boundaries and (type(slots) is not int or slots <= 1 or groups != slots)) or
+            ('ram-response' not in boundaries and groups != 0) or
+            type(completion) is not bool or (completion and 'write-eligibility' not in boundaries) or
+            (not enabled and boundaries)):
+        raise ValueError('Invalid memory pipeline boundaries')
+    control = plan.get('stage_control')
+    if not isinstance(control, dict):
+        raise ValueError('Missing stage control pipeline identity')
+    instances = control.get('scalar_instances')
+    boundaries = control.get('boundaries')
+    registered = boundaries == ['stage-control']
+    if (not isinstance(instances, list) or
+            any(type(n) is not int or n <= 0 for n in instances) or
+            type(control.get('total_scalar_instances')) is not int or
+            control['total_scalar_instances'] != sum(instances) or
+            boundaries not in ([], ['stage-control']) or
+            type(control.get('registered_start')) is not bool or
+            control['registered_start'] is not registered or
+            type(control.get('additional_launch_latency')) is not int or
+            control['additional_launch_latency'] != int(registered) or
+            (registered and (not enabled or len(instances) <= 1))):
+        raise ValueError('Invalid stage control pipeline identity')
     return {'memory_pipeline': plan}
 
 
