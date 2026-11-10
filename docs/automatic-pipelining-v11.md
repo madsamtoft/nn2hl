@@ -94,6 +94,21 @@ remain explicit rather than being assigned to one of the ten originally
 reported paths; their normalized endpoint/source groups are retained in the
 evidence for follow-up.
 
+The 4,811-row remainder is further classified by endpoint owner below. These
+are disjoint subdivisions of the last row, not additional endpoints. Full
+startpoint names and locations remain available for every pin.
+
+| Endpoint owner within the remainder | Pins | Worst slack (ns) |
+| --- | ---: | ---: |
+| Saved request capture | 1,300 | −3.216 |
+| Conv cache, operands and parameters | 985 | −3.277 |
+| Read candidates and arbitration control | 846 | −3.207 |
+| Write reservations and commands | 693 | −2.671 |
+| Dispatcher queues and credits | 374 | −1.750 |
+| Physical RAM command interface | 359 | −2.679 |
+| Other stage arithmetic/result queues | 208 | −2.194 |
+| Other fabric state/response delivery | 46 | −2.021 |
+
 ## 3. Routing, fanout and physical locality
 
 ### Request address → candidate broadcast mask
@@ -177,6 +192,24 @@ These findings explain why another address-data stage alone cannot establish
 closure. V10 already uses 110,127 routed LUTs, with previously reported
 level-5 east/west congestion. No register-count or fanout heuristic predicts
 the resulting placement or routing.
+
+Additional worst representatives make the remaining physical spans explicit:
+
+| Register dependency | Source LOC | Destination LOC |
+| --- | --- | --- |
+| `state[0]` → `needed_1_6/D` | `SLICE_X77Y124` | `SLICE_X50Y49` |
+| `mask_66_14` → `mask_66_11/D` | `SLICE_X70Y56` | `SLICE_X75Y55` |
+| `stageRunning_6_rep__1` → `requests_2_address_20[3]/D` | `SLICE_X9Y79` | `SLICE_X119Y42` |
+| Conv stage-2 `tap[4]_rep` → lane-12 `operands_endGroup/D` | `SLICE_X46Y24` | `SLICE_X147Y27` |
+
+The nearby candidate-feedback FFs still have 11.950 ns routing delay; their
+intervening selection/equality network must also be considered. The tap-driven
+Conv representative, part of the remainder rather than replay-entry attribution,
+has 0.931 ns logic / 12.266 ns routing and a largest sampled data fanout of 72.
+
+High fanout alone is insufficient evidence: stage-2 `windows/responseEntry`
+has 1,154 loads but worst reported slack **+1.796 ns**. It is not selected for
+another register boundary in this iteration.
 
 ## 4. Alternatives evaluated and the one selected change
 
@@ -275,9 +308,23 @@ Scala selection heuristic. No new state or logic is elaborated when disabled.
 The expected benefit is removal of roughly 500 mask-reset loads from each
 1,060-load admission net. Request capture still requires its 546 CE loads;
 V11 does not eliminate admission distribution. Data masks remain the same width.
+The direct queue-pointer→replacement-decode→mask-R dependency becomes admission
+to the existing candidate-valid register, followed by valid-Q→local exclusion
+logic→mask-D. Reusing that ownership boundary requires no extra transaction cycle.
 It adds only candidate-local validity qualification to the exclusion network,
 with at most the eligible lane count of new qualifiers per owner. It introduces
 no new global initialization or control signal and no duplicated address array.
+
+The emitted P32 dual-port board fabric confirms the structural change. These
+are RTL counts, excluding simulation-only `_RAND_` variables, not mapped
+Vivado resource counts:
+
+| Fabric RTL structure | V10 | V11 |
+| --- | ---: | ---: |
+| Declared hardware register bits | 21,160 | 21,160 |
+| Existing candidate-valid registers | 128 | 128 |
+| Admission-driven mask-clear assignments | 2,048 | 0 |
+| Local valid-and-mask qualifier expressions | 0 | 2,048 |
 
 The cost is an extra local Boolean dependency before priority/membership. The
 already failing candidate-feedback family can become worse, and a local signal
@@ -290,14 +337,89 @@ helps admission.
 
 ## 7. Software verification
 
-Verification is in progress; results will be filled from the retained command
-logs before this iteration is handed back. Saved references are used throughout;
-no retraining or reference regeneration is authorized or performed.
+Saved references were used throughout; no retraining or reference regeneration
+was performed. Commands, complete logs, exit statuses and detailed result
+audits are under the V11 evidence root.
+
+| Check | Result |
+| --- | --- |
+| Production `sbt compile` | PASS, exit 0 |
+| Planner/structure and focused memory protocols | 8 cases PASS: five planner/structure cases, including 40 CHIRRTL elaborations, plus three strengthened initialization/cancellation cases |
+| Memory/controller/generator/execution regressions | 289 case successes across the 12 intended suites; interruption/resumption audited as described below |
+| `make test-operators` | 95 cases PASS across 14 suites, exit 0 |
+| Strict saved MNIST | Six configurations PASS, one preserved integer vector each, exit 0 |
+| `.venv` Python suite | FAIL, exit 1: 201/203 cases pass; missing PyYAML import and unchanged cleanup timeout |
+| Isolated board Chisel RTL emission | Nine configurations PASS, exit 0; no vendor implementation |
+| Pipeline metadata and RTL connectivity | All nine version-11 plans validate; P32 scalar/dual local ownership matches emitted logic |
+| Disabled RTL structural equivalence | P1/P4 scalar, P16 scalar/dual and P32 dual PASS against V10 |
+| Unchanged enabled P16 RTL | Scalar and dual PASS against V10 |
+| Final result/source/evidence audit | PASS, exit 0 |
+
+The initial regression process was externally interrupted after 217 success
+events. Four complete suites had already produced passing XML: activation
+memory (99), dispatcher (10), parallel execution (37) and parallel Linear (34).
+Its log also records the first 37 Conv successes. The original command has no
+successful exit status and is not reported as a completed run.
+
+The exact 26 remaining Conv test names were resumed and passed, exit 0. The
+seven not-yet-run suites then passed all 46 cases, exit 0. The coverage audit
+checks all 63 distinct Conv names, no duplicates between the two parts, and
+`180 + 63 + 46 = 289`. The initial log and four suite reports are preserved in
+`regression-interrupted.log` and `regression-before-interruption/`.
+`verify.sh` records the original full command; `resume-verification.sh` records
+the commands actually used to finish. Counts overlap between focused,
+regression and operator commands and are not summed as unique tests.
+
+The regression set includes `memory.BankedActivationMemorySpec`,
+`generator.BankedReadDispatcherSpec`, parallel execution/Linear/Conv,
+`model.SequentialExecutionSpec`, execution planning, direct reads, parameter
+addressing, tensor memory, pool addressing and read layouts. It covers multiple
+slots, duplicates, conflicting rows, ordered delivery, backpressure, reset,
+restart and actual write-commit barriers. Cancellation coverage now includes
+post-preparation and partially serviced candidates carrying nonzero mask data.
+The P32 dual-port emission confirms no admission clears and the existing 128
+local owners. P32 scalar similarly replaces 4,096 clears with local qualifiers
+and retains 26,280 declared fabric register bits. Every emitted banked fabric
+retains its V10 declared register-bit count.
+
+The seven equivalence configurations compare **all active RTL files and RAM
+initialization data**, not just a selection of signals. Only source-location
+comments and line numbers in assertion diagnostics are normalized. Hardware
+statements, widths, constants and initialization data are unchanged. This is
+generated structural equivalence, not a formal proof over every geometry.
+The nine plans differ from V10 only in the version and new candidate-mask
+control metadata; selected transaction boundaries, stage/result plans and
+latencies remain unchanged.
+
+`scala-results.json`, `model-results.json`, `rtl-equivalence.json`,
+`rtl-inspection.json`, `protected-integrity.json` and `final-audit.log` contain
+the final audit results. All 74 V10-protected files still match, including the
+saved model/parameter/vector files, operators, constraints and cleanup/build
+sources. The checkpoint digest also remains unchanged. The complete software
+gate is nevertheless **incomplete** because of the Python failures below.
 
 ## 8. V10 versus V11 inference cycles
 
-Exact model results and physical transaction comparisons will be recorded here
-after the strict saved-reference matrix completes.
+All six newly executed strict-reference configurations match V10 outputs,
+inference/transaction cycles, every stage's cycles/stalls/conflicts, and all
+memory traffic-counter records exactly.
+
+| Configuration | V10 inference cycles | V11 inference cycles | Overhead | Stage physical reads in both | Stage physical writes in both |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| P32 dual | 154,753 | 154,753 | 0 (0.000%) | 69,934 | 47,188 |
+| P16 dual | 295,326 | 295,326 | 0 (0.000%) | 95,150 | 47,188 |
+| P16 scalar | 306,946 | 306,946 | 0 (0.000%) | 69,934 | 47,188 |
+
+These are sums of the seven execution-stage physical command counters. Each
+also has 784 initial loading writes, unchanged, for 47,972 writes including
+loading; output draining is outside these stage totals. The corresponding V11
+transaction cycles are 154,794, 295,388 and 307,009, also unchanged.
+
+The scalar P1/P2/P4 regression configurations pass at respectively 4,701,000,
+2,351,700 and 1,174,308 inference cycles, identical to V10. The P1 stage traffic
+counters are not instrumented. Measurements are tensor-level simulation, not
+UART or physical-board execution. One saved vector per configuration does not
+establish exhaustive numerical equivalence or physical timing support.
 
 ## 9. Separate Python cleanup investigation
 
@@ -336,6 +458,7 @@ export XILINXD_LICENSE_FILE=/home/mads/.Xilinx/Xilinx.lic
 export PATH="/home/mads/.sdkman/candidates/sbt/current/bin:$PATH"
 v11_manual_root="build/automatic-pipelining-v11-manual-$(date -u +%Y%m%dT%H%M%S)-$$"
 make fpga-build MODEL=mnist PARALLELISM=32 DUALPORT=true PIPELINING=1 \
+  FPGA_RUNTIME=native \
   FPGA_VIVADO_LINUX=/mnt/games/Xilinx/2026.1/Vivado/bin/vivado \
   FPGA_THREADS=8 FPGA_SYNTH_THREADS=8 FPGA_IMPL_THREADS=8 \
   FPGA_RTL_DIR="$v11_manual_root/rtl" \
