@@ -93,6 +93,12 @@ by the activation fabric and, in one northern short-wire region, Conv2 cache.
 Its placer-final/initial-router tables are historical estimates inside the
 routed checkpoint, not final routing utilization percentages.
 
+The failing reset/control cones already existed in V11. This run demonstrates
+a change in the worst physical paths, not that replay capture created new reset
+logic. A single V11/V12 placement pair cannot attribute the 0.196 ns regression
+specifically to token clock load, capture fanout or one placer decision. Resource
+percentages above use the original final-route report's availability denominator.
+
 The former Conv2 family still has little margin:
 
 | Snapshot-selection representative | V11 | V12 |
@@ -236,7 +242,13 @@ then `io.response.fire`, next-head lookahead, completion selection and the
 and the final enable has 256 loads. This is a combinational acceptance/enable
 cone as well as a distribution problem. Adding a valid register without
 preserving head ownership and same-edge response replacement would change
-memory semantics. By contrast, actual **response assembly into `results`** has
+memory semantics. V11's saved top-1,000 census contains the same
+`delivery_data_6_reg[6]/CE` endpoint at **+0.374 ns**, from registered
+`stageRunning_6`, with 9.288 ns data delay and capture at `SLICE_X92Y157`.
+V12's worst source at that endpoint is root reset, with 9.708 ns data delay
+and capture at `SLICE_X61Y126`. This is a changed worst fanin and physical
+implementation of an existing acceptance cone.
+By contrast, actual **response assembly into `results`** has
 no endpoint below +0.200 ns; a targeted query finds **+0.829 ns** worst,
 0.853 / 7.929 ns logic/route, four levels, from captured RAM response validity.
 V11's +0.163 ns initialization/assembly family should not be conflated with
@@ -298,15 +310,88 @@ metadata stays version 12 because selection rules and transaction boundaries
 are unchanged. RTL/source identities distinguish this physical preservation
 candidate from the original V12 build.
 
+During software verification, HEAD advanced outside this investigation's actions
+from `f423c4e` (`V12`) to `abf12ef` (`V13`). That commit already contains this
+operand attribute and an earlier draft of this report. The hardware file remains
+identical to the tested candidate; only the report was subsequently completed.
+No commit or push command was issued here, and the external commit was left intact.
+
 ## Software verification
 
-Verification is being completed in the evidence directory using `verify.sh`.
-The finished results and cycle comparison will be recorded here before handoff.
-Trusted references are reused without regeneration. The Python suite has already
-completed with **210/211 passing, exit 1**: the existing
-`test_clean.CleanTest.test_path_overrides_cannot_redirect_deletion` exceeds its
-unchanged 30-second subprocess timeout. This remains a separate incomplete
-software gate; no test or timeout is weakened.
+`verify.sh` and `collect-results.py` in the evidence directory completed the
+checks below. Every selected Scala suite ran nonzero cases; none failed,
+aborted, canceled, was ignored or remained pending. Trusted references were
+reused without regeneration. No dependency was installed.
+The initial sandboxed sbt launch exited 1 because its existing cache lock was
+read-only; the permitted rerun completed compilation and the software runner
+with exit 0. `launch-errors.json` records that launcher failure separately.
+
+| Executed check | Result |
+| --- | --- |
+| `sbt compile` | **PASS**, exit 0 |
+| Planner/structure and independent-lane Conv stall/reset tests | **8 PASS across 2 suites**, exit 0 |
+| Memory/controller/generator/execution regression | **255 PASS across 11 suites**, exit 0 |
+| `make test-operators` | **95 PASS across 14 suites**, exit 0 |
+| Strict saved-reference MNIST | **9 configurations PASS**, one unchanged integer vector each; legacy references off, assertions enabled |
+| Isolated Mini board RTL elaboration | **9 configurations PASS**, no vendor implementation |
+| Disabled RTL equivalence | **PASS**: P1/P4 scalar, P16 scalar/dual, P32 dual |
+| Enabled unselected P16 RTL equivalence | **PASS**: scalar and dual layouts |
+| Enabled selected P32 RTL comparison | **PASS**: scalar and dual layouts differ only by the one replay-operand attribute |
+| Pipeline metadata / RAM initialization comparison | **PASS**, identical to V12 in all nine emissions |
+| Protected source/artifact hash audit | **PASS**, all 74 unchanged |
+| Full Python suite | **210/211 PASS, exit 1**, existing cleanup timeout |
+
+The 11 regression suites are `memory.BankedActivationMemorySpec`,
+`generator.BankedReadDispatcherSpec`, `model.ParallelExecutionSpec`,
+`model.ParallelConvSpec`, `model.SequentialExecutionSpec`,
+`generator.ExecutionPlanSpec`, `generator.DirectMemoryReadSpec`,
+`operators.ParameterAddressSpec`, `memory.TensorMemoryTest`,
+`controller.PoolAddressSpec` and `controller.ReadLayoutSpec`. Focused cases
+include the selected P32 partial channel-group fixture, independent lane
+backpressure, stable pending replay, output stalls and cancellation/restart.
+Focused tests overlap regression coverage; counts are not summed as unique tests.
+
+RTL comparison normalizes only source-location comments and assertion diagnostic
+line numbers. Seven configurations are otherwise identical. In the two selected
+P32 emissions, removing the single `dont_touch` annotation makes every active RTL
+file identical to the frozen V12 emission. Hardware expressions, reset/enables,
+assertion conditions/messages and RAM initialization remain compared. The selected
+token still has 27 declared bits; the attribute is attached only to its 8-bit
+operand in these emissions. This is finite structural equivalence plus simulation,
+not a formal proof over all geometries or a mapped-register guarantee.
+
+### Cycles against the confirmed V12 baseline
+
+| Configuration | V12 inference cycles | Preservation candidate | Delta |
+| --- | ---: | ---: | ---: |
+| P32 dual, enabled | 154,754 | **154,754** | **0** |
+| P16 dual, enabled | 295,326 | 295,326 | 0 |
+| P16 scalar-bank, enabled | 306,946 | 306,946 | 0 |
+| P1, enabled | 4,701,000 | 4,701,000 | 0 |
+| P2 scalar-bank, enabled | 2,351,700 | 2,351,700 | 0 |
+| P4 scalar-bank, enabled | 1,174,308 | 1,174,308 | 0 |
+| P32 dual, disabled | 153,153 | 153,153 | 0 |
+| P16 dual, disabled | 294,210 | 294,210 | 0 |
+| P16 scalar-bank, disabled | 305,161 | 305,161 | 0 |
+
+**P32 dual enabled remains 154,754 inference cycles: delta 0 (0%).** Its
+transaction count remains 154,795. All nine configurations also retain their
+V12 transaction cycles, per-stage cycle/stall counters, lane acceptance counts,
+parameter/delivery traffic, physical read/write counts, slot occupancy and
+commit-latency measurements exactly. The P32 model retains 69,934 stage physical
+reads and 47,188 stage physical writes, plus 784 initial loading writes.
+These are tensor-interface simulation measurements, not UART latency or FPGA
+execution measurements. `model-results.json`, `scala-results.json`,
+`rtl-inspection.json` and `protected-integrity.json` contain the checked records.
+
+The separate Python error is
+`test_clean.CleanTest.test_path_overrides_cannot_redirect_deletion`: its
+unchanged subprocess limit expires after 30 seconds. Pipeline-metadata tests
+in that same official run pass. Existing system PyYAML was exposed through
+`PYTHONPATH`; nothing was installed. The cleanup error and exit 1 are preserved
+in `python-all.log` / `python-all.exit`; no test, assertion or timeout was weakened
+and no alternative rerun was substituted. The complete software gate therefore
+remains incomplete despite passing the hardware/model/RTL checks.
 
 ## Expected benefit, limits and next manual build
 
