@@ -5,7 +5,7 @@ package config
   * has an explicit reservation/commit protocol; this is not arbitrary retiming.
   */
 object MemoryPipelining {
-  val version = 10
+  val version = 11
   case class ResultPlan(registered: Boolean, instances: Int, dataWidth: Int) {
     val outputBits: Long = instances.toLong * dataWidth
     def latency: Int = if (registered) 1 else 0
@@ -60,6 +60,16 @@ object MemoryPipelining {
                   responseConnections: Long = 0L, ramResponseGroups: Int = 0,
                   registerReadInitialization: Boolean = false, readInitializationTerms: Long = 0L) {
     def registerRamResponse: Boolean = ramResponseGroups > 0
+    // Port-lane classification already provides independent registered candidate
+    // ownership. Reuse it instead of clearing each candidate mask on admission.
+    def localCandidateMaskOwnership: Boolean = registerReadPortEligibility
+    def candidateMaskControlMetadata(lanes: Int, banks: Int, slots: Int): String = {
+      val groups = if (localCandidateMaskOwnership) lanes.toLong * slots else 0L
+      val exclusionLanes = if (localCandidateMaskOwnership) banks else 0
+      val ownership = if (localCandidateMaskOwnership) "local-valid"
+        else if (registerEligibility) "slot-prepared" else "none"
+      s"""{"ownership":"$ownership","local_groups":$groups,"exclusion_lanes_per_group":$exclusionLanes,"reused_valid_bits":$groups,"additional_register_bits":0,"additional_latency":0}"""
+    }
     def readClassificationFormat: String = if (!registerReadClassification) "none"
       else if (registerReadPortEligibility) "port-lanes" else "row-relations"
     def additionalReadLatency: Int = (if (registerReadInitialization) 1 else 0) +
@@ -77,7 +87,7 @@ object MemoryPipelining {
       Option.when(registerRamResponse)("ram-response"),
       Option.when(registerResponse)("response-delivery")).flatten
     override def toString: String =
-      s"automatic-memory-pipeline-v$version depth=$depth additional-read-latency=$additionalReadLatency additional-write-latency=$additionalWriteLatency boundaries=${boundaries.mkString(",")} registered-write-completion=$registerWriteCompletion read-classification=$readClassificationFormat estimated-classification-terms=$classificationTerms estimated-selection-levels=$estimatedLevels estimated-completion-levels=$completionLevels ram-response-groups=$ramResponseGroups estimated-response-connections=$responseConnections estimated-read-initialization-terms=$readInitializationTerms"
+      s"automatic-memory-pipeline-v$version depth=$depth additional-read-latency=$additionalReadLatency additional-write-latency=$additionalWriteLatency boundaries=${boundaries.mkString(",")} registered-write-completion=$registerWriteCompletion read-classification=$readClassificationFormat estimated-classification-terms=$classificationTerms estimated-selection-levels=$estimatedLevels estimated-completion-levels=$completionLevels ram-response-groups=$ramResponseGroups estimated-response-connections=$responseConnections estimated-read-initialization-terms=$readInitializationTerms local-candidate-mask-ownership=$localCandidateMaskOwnership"
   }
   private def bits(n: Int): Int = if (n <= 1) 0 else 32 - Integer.numberOfLeadingZeros(n - 1)
   def plan(enable: Boolean, lanes: Int, banks: Int, slots: Int, capacity: Int,
@@ -138,7 +148,7 @@ object MemoryPipelining {
     val selected = if (parallelism == 1) Plan(false, 0) else plan(enabled, parallelism, banks, 4, capacity, dataWidth)
     val boundaries = selected.boundaries.map(b => s"\"$b\"").mkString("[", ",", "]")
     val control = stageControlPlan(enabled && parallelism > 1, stageInstances)
-    s"""{"version":$version,"enabled":$enabled,"lanes":$parallelism,"banks":$banks,"slots":${if (parallelism == 1) 0 else 4},"capacity":$capacity,"data_width":$dataWidth,"depth":${selected.depth},"stage_count":${selected.boundaries.size},"additional_read_latency":${selected.additionalReadLatency},"additional_write_latency":${selected.additionalWriteLatency},"boundaries":$boundaries,"estimated_read_initialization_terms":${selected.readInitializationTerms},"registered_write_completion":${selected.registerWriteCompletion},"read_classification_format":"${selected.readClassificationFormat}","estimated_classification_terms":${selected.classificationTerms},"estimated_levels":${selected.estimatedLevels},"estimated_completion_levels":${selected.completionLevels},"ram_response_data_groups":${selected.ramResponseGroups},"estimated_response_connections":${selected.responseConnections},"stage_control":${control.metadata},"result_delivery":${resultStages.map(_.metadata).mkString("[", ",", "]")}}"""
+    s"""{"version":$version,"enabled":$enabled,"lanes":$parallelism,"banks":$banks,"slots":${if (parallelism == 1) 0 else 4},"capacity":$capacity,"data_width":$dataWidth,"depth":${selected.depth},"stage_count":${selected.boundaries.size},"additional_read_latency":${selected.additionalReadLatency},"additional_write_latency":${selected.additionalWriteLatency},"boundaries":$boundaries,"estimated_read_initialization_terms":${selected.readInitializationTerms},"registered_write_completion":${selected.registerWriteCompletion},"read_classification_format":"${selected.readClassificationFormat}","candidate_mask_control":${selected.candidateMaskControlMetadata(parallelism, banks, 4)},"estimated_classification_terms":${selected.classificationTerms},"estimated_levels":${selected.estimatedLevels},"estimated_completion_levels":${selected.completionLevels},"ram_response_data_groups":${selected.ramResponseGroups},"estimated_response_connections":${selected.responseConnections},"stage_control":${control.metadata},"result_delivery":${resultStages.map(_.metadata).mkString("[", ",", "]")}}"""
   }
 
 }

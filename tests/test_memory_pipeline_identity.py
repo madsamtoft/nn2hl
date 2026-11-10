@@ -7,10 +7,17 @@ from scripts.fpga_identity import pipeline_identity, receipt_hashes
 
 class MemoryPipelineIdentityTest(unittest.TestCase):
     @staticmethod
+    def mask_control(local=True, eligibility=True):
+        return dict(ownership='local-valid' if local else ('slot-prepared' if eligibility else 'none'),
+                    local_groups=128 if local else 0, exclusion_lanes_per_group=16 if local else 0,
+                    reused_valid_bits=128 if local else 0, additional_register_bits=0, additional_latency=0)
+
+    @staticmethod
     def plan():
-        plan = dict(version=10, enabled=True, depth=5, stage_count=7, registered_write_completion=True, read_classification_format="port-lanes",
+        plan = dict(version=11, enabled=True, depth=5, stage_count=7, registered_write_completion=True, read_classification_format="port-lanes",
                     additional_read_latency=5, additional_write_latency=2, estimated_read_initialization_terms=1920,
-                    slots=4, data_width=8, ram_response_data_groups=4, estimated_response_connections=16384,
+                    lanes=32, banks=16, slots=4, data_width=8, ram_response_data_groups=4, estimated_response_connections=16384,
+                    candidate_mask_control=MemoryPipelineIdentityTest.mask_control(),
                     boundaries=['read-initialization', 'read-classification', 'bank-eligibility', 'write-eligibility', 'write-command', 'ram-response', 'response-delivery'],
                     stage_control=dict(scalar_instances=[32]*5+[10, 1], total_scalar_instances=171,
                                        boundaries=['stage-control'], additional_launch_latency=1,
@@ -31,10 +38,11 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pipeline_identity(root, False)
             for fmt in ("port-lanes", "row-relations"):
-                variant = plan | dict(read_classification_format=fmt)
+                variant = plan | dict(read_classification_format=fmt,
+                                      candidate_mask_control=self.mask_control(local=fmt == 'port-lanes'))
                 (root / 'memory-pipeline.json').write_text(json.dumps(variant))
                 self.assertEqual(pipeline_identity(root, True), {'memory_pipeline': variant})
-            for patch in (dict(version=9), dict(version=8), dict(version=7), dict(version=6), dict(depth=1), dict(enabled=False),
+            for patch in (dict(version=10), dict(version=9), dict(version=8), dict(version=7), dict(version=6), dict(depth=1), dict(enabled=False),
                           dict(additional_write_latency=0), dict(additional_read_latency=1),
                           dict(stage_count=2), dict(boundaries=['write-command', 'write-command']),
                           dict(boundaries=['unknown']), dict(boundaries=None),
@@ -54,6 +62,7 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
                 write_latency = int('write-command' in boundaries)
                 selected = plan | dict(boundaries=boundaries, stage_count=len(boundaries),
                                        registered_write_completion=False, read_classification_format="none",
+                                       candidate_mask_control=self.mask_control(local=False, eligibility='bank-eligibility' in boundaries),
                                        ram_response_data_groups=0,
                                        additional_read_latency=read_latency,
                                        additional_write_latency=write_latency,
@@ -90,6 +99,23 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
                           for i, n in enumerate(instances)]
                 (root / 'memory-pipeline.json').write_text(json.dumps(plan | dict(stage_control=control, result_delivery=stages)))
                 self.assertEqual(pipeline_identity(root, True)['memory_pipeline']['stage_control'], control)
+
+    def test_candidate_mask_ownership_preserves_local_geometry_and_zero_latency(self):
+        plan = self.plan()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for patch in (dict(ownership='slot-prepared'), dict(local_groups=127),
+                          dict(exclusion_lanes_per_group=32), dict(reused_valid_bits=0),
+                          dict(additional_register_bits=1), dict(additional_latency=1),
+                          dict(additional_register_bits=False)):
+                (root / 'memory-pipeline.json').write_text(json.dumps(
+                    plan | dict(candidate_mask_control=plan['candidate_mask_control'] | patch)))
+                with self.assertRaises(ValueError):
+                    pipeline_identity(root, True)
+            for value in (None, {}, self.mask_control(local=False)):
+                (root / 'memory-pipeline.json').write_text(json.dumps(plan | dict(candidate_mask_control=value)))
+                with self.assertRaises(ValueError):
+                    pipeline_identity(root, True)
 
     def test_result_delivery_tracks_geometry_boundaries_and_latency(self):
         original = pipeline_identity

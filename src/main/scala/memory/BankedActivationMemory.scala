@@ -220,7 +220,11 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
             // The first candidate uses all needed lanes; successor preparation
             // excludes the current mask without putting arbitration in its cone.
             if (pipelinePlan.registerReadPortEligibility) {
-              readPortEligible.get(bank)(slot)(lane) && !mask(lane)
+              // The candidate's own valid register owns the exclusion mask.
+              // On slot replacement valid is cleared, so stale mask data cannot
+              // exclude the new occupant. This avoids distributing admission to
+              // every mask bit's reset pin; valid only qualifies this port/slot.
+              readPortEligible.get(bank)(slot)(lane) && !(valid && mask(lane))
             } else needed(slot)(lane) && !(prepared.get(slot) && mask(lane)) &&
               (if (pipelinePlan.registerReadClassification) {
                 classifiedBanks.get(slot)(lane) === (if (dualPortActivation) bank / 2 else bank).U &&
@@ -253,10 +257,8 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
           }
           when(replacing) {
             valid := false.B
-            // The new entry starts with no excluded candidate. This reset of
-            // entry metadata removes a live first/successor mux from its data
-            // cone; no incoming request bypasses classification/preparation.
-            if (pipelinePlan.registerReadPortEligibility) { mask.foreach(_ := false.B) }
+            // Mask data is unowned until a new candidate is prepared. Keeping
+            // its initialization local avoids a global admission/reset load.
           }
           Verification {
             when(valid && running) {

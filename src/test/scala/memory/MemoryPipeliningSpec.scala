@@ -88,7 +88,7 @@ class MemoryPipeliningSpec extends AnyFlatSpec {
       val selected = MemoryPipelining.plan(enable, lanes, banks, slots, capacity)
       val circuit = (new ChiselStage).emitChirrtl(config.Verification.withEnabled(false) {
         new BankedActivationMemory(capacity, lanes, 8, slots, dualPortActivation=dual, pipelining=enable)
-      }, Array("--target-dir", s"build/automatic-pipelining-v10-structure/p$lanes-s$slots-dual$dual-enabled$enable-capacity$capacity"))
+      }, Array("--target-dir", s"build/automatic-pipelining-v11-structure/p$lanes-s$slots-dual$dual-enabled$enable-capacity$capacity"))
       val candidates = "(?m)^\\s*reg valid(?:_[0-9]+)? :".r.findAllIn(circuit).size
       assert(candidates == (if (selected.registerEligibility) lanes * slots else 0),
         s"Emitted candidate register count disagrees with $selected")

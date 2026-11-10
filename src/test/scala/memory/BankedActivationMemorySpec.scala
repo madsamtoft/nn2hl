@@ -357,8 +357,11 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
           }
           d.reads(requests, values, stall = true)
           d.reads(requests.reverse, values, stall = false)
-          for (reset <- Seq(false, true); delay <- Seq(0, 1)) {
-            d.present(requests(2)); dut.io.read.valid.poke(true.B)
+          // Cancel before initialization, after preparation, and during conflict
+          // service. Prepared masks can remain nonzero across cancellation;
+          // reused candidate validity must prevent exclusion in the next epoch.
+          for (reset <- Seq(false, true); delay <- Seq(0, 1, 3, 4, 5)) {
+            d.present(requests(3)); dut.io.read.valid.poke(true.B)
             dut.io.read.ready.expect(true.B); d.step(); dut.io.read.valid.poke(false.B)
             d.present(requests(1))
             for (_ <- 0 until delay) d.step()

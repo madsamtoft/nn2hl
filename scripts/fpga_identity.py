@@ -16,7 +16,7 @@ def pipeline_identity(directory, enabled):
     if not path.exists() and not enabled:
         return {}  # Existing disabled artifacts remain readable.
     plan = read_json(path)
-    if plan.get('enabled') is not enabled or plan.get('version') != 10:
+    if plan.get('enabled') is not enabled or plan.get('version') != 11:
         raise ValueError('Memory pipeline selection differs from requested configuration')
     boundaries = plan.get('boundaries')
     supported = ['read-initialization', 'read-classification', 'bank-eligibility', 'write-eligibility', 'write-command', 'ram-response', 'response-delivery']
@@ -35,6 +35,19 @@ def pipeline_identity(directory, enabled):
     width = plan.get('data_width')
     connections = plan.get('estimated_response_connections')
     initialization_terms = plan.get('estimated_read_initialization_terms')
+    mask_control = plan.get('candidate_mask_control')
+    local_mask = classification == 'port-lanes'
+    lanes, banks = plan.get('lanes'), plan.get('banks')
+    if local_mask and any(type(n) is not int or n <= 0 for n in (lanes, banks, slots)):
+        raise ValueError('Invalid candidate mask ownership geometry')
+    local_groups = lanes * slots if local_mask else 0
+    expected_control = dict(
+        ownership='local-valid' if local_mask else ('slot-prepared' if 'bank-eligibility' in boundaries else 'none'),
+        local_groups=local_groups, exclusion_lanes_per_group=banks if local_mask else 0,
+        reused_valid_bits=local_groups, additional_register_bits=0, additional_latency=0)
+    if (not isinstance(mask_control, dict) or mask_control != expected_control or
+            any(type(mask_control.get(k)) is not int for k in expected_control if k != 'ownership')):
+        raise ValueError('Invalid candidate mask ownership identity')
     if (plan.get('additional_read_latency') != read_latency or
             plan.get('additional_write_latency') != write_latency or
             plan.get('depth') != max(read_latency, write_latency) or
