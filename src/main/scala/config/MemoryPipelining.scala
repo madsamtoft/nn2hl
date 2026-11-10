@@ -5,7 +5,22 @@ package config
   * has an explicit reservation/commit protocol; this is not arbitrary retiming.
   */
 object MemoryPipelining {
-  val version = 11
+  val version = 12
+  case class ReplayPlan(registered: Boolean, instances: Int, taps: Int, dataWidth: Int) {
+    def latency: Int = if (registered) 1 else 0
+    def metadata: String = {
+      val boundaries = if (registered) "[\"conv-replay\"]" else "[]"
+      s"""{"scalar_instances":$instances,"taps":$taps,"data_width":$dataWidth,"snapshot_bits":${taps.toLong * dataWidth},"broadcast_bits":${instances.toLong * dataWidth},"boundaries":$boundaries,"additional_latency":$latency}"""
+    }
+  }
+  def replayPlan(enable: Boolean, instances: Int, taps: Int, dataWidth: Int): ReplayPlan = {
+    require(instances > 0 && taps > 0 && dataWidth > 0)
+    // Reuse the delivery wiring budget for both snapshot selection and its
+    // replicated consumers. Capture one complete replay token before broadcast;
+    // per-lane copies would leave the measured selection -> long-wire path.
+    ReplayPlan(resultPlan(enable, instances, dataWidth).registered &&
+      resultPlan(enable, taps, dataWidth).registered, instances, taps, dataWidth)
+  }
   case class ResultPlan(registered: Boolean, instances: Int, dataWidth: Int) {
     val outputBits: Long = instances.toLong * dataWidth
     def latency: Int = if (registered) 1 else 0
@@ -143,12 +158,16 @@ object MemoryPipelining {
   def metadata(parallelism: Int, capacity: Int, dual: Boolean,
                dataWidth: Int = HardwareConfig.activationBitWidth,
                stageInstances: Seq[Int] = Seq.empty,
-               resultStages: Seq[StageResultPlan] = Seq.empty): String = {
+               resultStages: Seq[StageResultPlan] = Seq.empty,
+               replayStages: Seq[(Int, ReplayPlan)] = Seq.empty): String = {
     val banks = if (dual) parallelism / 2 else parallelism
     val selected = if (parallelism == 1) Plan(false, 0) else plan(enabled, parallelism, banks, 4, capacity, dataWidth)
     val boundaries = selected.boundaries.map(b => s"\"$b\"").mkString("[", ",", "]")
     val control = stageControlPlan(enabled && parallelism > 1, stageInstances)
-    s"""{"version":$version,"enabled":$enabled,"lanes":$parallelism,"banks":$banks,"slots":${if (parallelism == 1) 0 else 4},"capacity":$capacity,"data_width":$dataWidth,"depth":${selected.depth},"stage_count":${selected.boundaries.size},"additional_read_latency":${selected.additionalReadLatency},"additional_write_latency":${selected.additionalWriteLatency},"boundaries":$boundaries,"estimated_read_initialization_terms":${selected.readInitializationTerms},"registered_write_completion":${selected.registerWriteCompletion},"read_classification_format":"${selected.readClassificationFormat}","candidate_mask_control":${selected.candidateMaskControlMetadata(parallelism, banks, 4)},"estimated_classification_terms":${selected.classificationTerms},"estimated_levels":${selected.estimatedLevels},"estimated_completion_levels":${selected.completionLevels},"ram_response_data_groups":${selected.ramResponseGroups},"estimated_response_connections":${selected.responseConnections},"stage_control":${control.metadata},"result_delivery":${resultStages.map(_.metadata).mkString("[", ",", "]")}}"""
+    val replay = replayStages.map { case (stage, plan) =>
+      s"""{"stage":$stage,"pipeline":${plan.metadata}}"""
+    }.mkString("[", ",", "]")
+    s"""{"version":$version,"enabled":$enabled,"lanes":$parallelism,"banks":$banks,"slots":${if (parallelism == 1) 0 else 4},"capacity":$capacity,"data_width":$dataWidth,"depth":${selected.depth},"stage_count":${selected.boundaries.size},"additional_read_latency":${selected.additionalReadLatency},"additional_write_latency":${selected.additionalWriteLatency},"boundaries":$boundaries,"estimated_read_initialization_terms":${selected.readInitializationTerms},"registered_write_completion":${selected.registerWriteCompletion},"read_classification_format":"${selected.readClassificationFormat}","candidate_mask_control":${selected.candidateMaskControlMetadata(parallelism, banks, 4)},"estimated_classification_terms":${selected.classificationTerms},"estimated_levels":${selected.estimatedLevels},"estimated_completion_levels":${selected.completionLevels},"ram_response_data_groups":${selected.ramResponseGroups},"estimated_response_connections":${selected.responseConnections},"stage_control":${control.metadata},"result_delivery":${resultStages.map(_.metadata).mkString("[", ",", "]")},"replay_delivery":$replay}"""
   }
 
 }

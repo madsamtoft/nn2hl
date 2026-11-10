@@ -54,9 +54,11 @@ class ConvOverlapHarness(p: Window, lanes: Int)
 /** Gate a lane before it offers its first operand; all production acceptance
   * bookkeeping remains in BufferedConvStage. Used only by the stall test. */
 class ConvLanePauseHarness(m: QuantizedModel, plan: StagePlan, lanes: Int, capacity: Int)
-  extends BufferedConvStage(m, plan, lanes, capacity, 32, NumericalPrecision.fromSystemProperties) {
+  extends BufferedConvStage(m, plan, lanes, capacity, 32, NumericalPrecision.fromSystemProperties, pipelining = true) {
   val pause = IO(Input(Bool()))
-  cores(0).io.in.valid := windows.io.valid && enabled(0) && !accepted(0) && !pause
+  cores(0).io.in.valid := currentValid && enabled(0) && !accepted(0) && !pause
+  val replayPending = IO(Output(Bool()))
+  replayPending := replayValid.getOrElse(false.B)
 }
 
 class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
@@ -414,7 +416,9 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
 
   for ((lanes, tail) <- Seq(4 -> false, 32 -> true)) {
   it should s"retain a partial lane broadcast across an independent lane stall P=$lanes tail=$tail" in {
-    val p = Window(1, lanes + 1, 3, 5, 2, 1, 0)
+    // P32 exercises a selected snapshot-selection/broadcast boundary, including
+    // a partial final channel group. P4 retains the direct delivery path.
+    val p = Window(if (lanes == 32) 5 else 1, lanes + 1, 3, 5, 2, 1, 0)
     val m = fixture(p, tail); val execution = ExecutionPlan.build(m); val plan = execution.stages.head
     test(Verification.withEnabled(true) { new ConvLanePauseHarness(m, plan, lanes, 256 max execution.capacity) })
       .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
@@ -455,6 +459,7 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
           if (tick < 100) {
             dut.io.laneInput(0).expect(false.B)
             partial += dut.io.laneInput.drop(1).count(_.peek().litToBoolean)
+            if (lanes == 32 && partial > 0) dut.replayPending.expect(true.B)
           }
           if (dut.io.write.valid.peek().litToBoolean && dut.io.write.ready.peek().litToBoolean) {
             for (l <- 0 until lanes if dut.io.write.bits.enable(l).peek().litToBoolean) {

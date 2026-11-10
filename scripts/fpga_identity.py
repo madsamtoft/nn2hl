@@ -16,7 +16,7 @@ def pipeline_identity(directory, enabled):
     if not path.exists() and not enabled:
         return {}  # Existing disabled artifacts remain readable.
     plan = read_json(path)
-    if plan.get('enabled') is not enabled or plan.get('version') != 11:
+    if plan.get('enabled') is not enabled or plan.get('version') != 12:
         raise ValueError('Memory pipeline selection differs from requested configuration')
     boundaries = plan.get('boundaries')
     supported = ['read-initialization', 'read-classification', 'bank-eligibility', 'write-eligibility', 'write-command', 'ram-response', 'response-delivery']
@@ -116,6 +116,29 @@ def pipeline_identity(directory, enabled):
             latency += result['additional_latency']
         if type(stage.get('additional_latency')) is not int or stage['additional_latency'] != latency:
             raise ValueError('Invalid result delivery pipeline identity')
+    replay = plan.get('replay_delivery')
+    if not isinstance(replay, list):
+        raise ValueError('Invalid replay delivery pipeline identity')
+    previous = -1
+    for stage in replay:
+        if (not isinstance(stage, dict) or type(stage.get('stage')) is not int or
+                not previous < stage['stage'] < len(instances) or
+                not isinstance(stage.get('pipeline'), dict)):
+            raise ValueError('Invalid replay delivery pipeline identity')
+        previous = stage['stage']
+        entry = stage['pipeline']
+        count, taps, width = (entry.get(k) for k in ('scalar_instances', 'taps', 'data_width'))
+        selected = entry.get('boundaries') == ['conv-replay']
+        # Check emitted transaction geometry; do not duplicate Scala selection.
+        if (any(type(n) is not int or n <= 0 for n in (count, taps, width)) or
+                count != instances[previous] or
+                type(entry.get('snapshot_bits')) is not int or entry['snapshot_bits'] != taps * width or
+                type(entry.get('broadcast_bits')) is not int or entry['broadcast_bits'] != count * width or
+                entry.get('boundaries') not in ([], ['conv-replay']) or
+                type(entry.get('additional_latency')) is not int or
+                entry['additional_latency'] != int(selected) or
+                (selected and (not enabled or count <= 1))):
+            raise ValueError('Invalid replay delivery pipeline identity')
     return {'memory_pipeline': plan}
 
 

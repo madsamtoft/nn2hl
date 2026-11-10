@@ -47,7 +47,12 @@ object ShengtengMiniTop extends App {
     sys.props.get("nn2hl.dualPortActivation").exists(_.toBoolean), executionPlan.storageWidth,
     executionPlan.stages.map(generator.BankedExecutionStage.lanes(_, parallelism)),
     executionPlan.stages.map(stage => generator.ExecutionStage.resultPipelinePlan(stage,
-      generator.BankedExecutionStage.lanes(stage, parallelism), config.MemoryPipelining.enabled)))
+      generator.BankedExecutionStage.lanes(stage, parallelism), config.MemoryPipelining.enabled)),
+    executionPlan.stages.collect { case stage if stage.accessPattern.isInstanceOf[control.Window] =>
+      val p = stage.accessPattern.asInstanceOf[control.Window]
+      stage.index -> config.MemoryPipelining.replayPlan(config.MemoryPipelining.enabled && parallelism > 1,
+        generator.BankedExecutionStage.lanes(stage, parallelism), p.taps, stage.input.bitWidth)
+    })
   println(s"Model: $modelName parallelism: $parallelism memory pipeline: $pipelineMetadata")
   Files.write(Paths.get(targetDir, "memory-pipeline.json"), pipelineMetadata.getBytes(StandardCharsets.UTF_8))
   // Direct Vivado builds must reject RTL with a stale UART clock divisor.

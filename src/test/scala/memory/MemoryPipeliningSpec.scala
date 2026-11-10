@@ -5,6 +5,15 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 class MemoryPipeliningSpec extends AnyFlatSpec {
   behavior of "structural memory pipeline selection"
+  it should "separate large snapshot selection from replicated replay delivery" in {
+    assert(MemoryPipelining.replayPlan(true, 32, 288, 8).registered)
+    assert(MemoryPipelining.replayPlan(true, 8, 9, 32).registered)
+    assert(!MemoryPipelining.replayPlan(false, 32, 288, 8).registered)
+    assert(!MemoryPipelining.replayPlan(true, 16, 288, 8).registered)
+    assert(!MemoryPipelining.replayPlan(true, 32, 9, 8).registered)
+    assert(!MemoryPipelining.replayPlan(true, 1, 288, 256).registered)
+    assert(MemoryPipelining.replayPlan(true, 32, 288, 8).latency == 1)
+  }
   it should "cut replicated non-power-of-two request initialization after reservation" in {
     assert(MemoryPipelining.plan(true, 32, 16, 4, 25088).registerReadInitialization)
     assert(MemoryPipelining.plan(true, 32, 32, 4, 25088).registerReadInitialization)

@@ -214,7 +214,12 @@ accepts. Absent channels, including C_out<P, are masked; zero-work MAC chains ar
 omitted. Results retain destination addresses through lane queues and commit barriers.
 
 Preparation can overlap replay of the other entry. Release requires accepted final
-tap of the final group. Registered entry ownership prevents MAC-ready feedback
+tap of the final group. When automatic pipelining selects replay delivery, a
+shared elastic register accepts the complete operand/tap/group/position before
+lane broadcast; this capture transfers ownership out of the snapshot. Each lane
+still accepts the registered token independently, and parameter reads follow that
+lane's acceptance. A pending token prevents stage drain. Registered entry
+ownership prevents MAC-ready feedback
 into cache addressing; a release on the final-capture edge still takes `waitFree`.
 P=1 retains `StoredConv`/`WindowControl`; `ConvLaneTraversal`/`ConvParameterDelivery`
 retain direct-window component coverage. The [snapshot](buffered-conv-snapshot-optimization.md),

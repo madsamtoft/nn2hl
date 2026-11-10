@@ -30,12 +30,50 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
   windows.io.start := io.start
   io.read <> windows.io.read
   windows.io.response <> io.response
+  val replayPlan = config.MemoryPipelining.replayPlan(pipelining, activeLaneIds.size, p.taps, plan.input.bitWidth)
+  // A shared elastic token separates snapshot selection from distributed lane
+  // acceptance/parameter delivery. Snapshot ownership may advance only after
+  // the whole operand and its identity have been captured here.
+  val replay = if (replayPlan.registered) Some(Reg(new Bundle {
+    val operand = chiselTypeOf(windows.io.operand)
+    val tap = chiselTypeOf(windows.io.tap)
+    val group = chiselTypeOf(windows.io.group)
+    val position = chiselTypeOf(windows.io.position)
+  })) else None
+  val replayValid = if (replayPlan.registered) Some(RegInit(false.B)) else None
+  val currentValid = replayValid.map(_ && !reset.asBool).getOrElse(windows.io.valid)
+  val currentOperand = replay.map(_.operand).getOrElse(windows.io.operand)
+  val currentTap = replay.map(_.tap).getOrElse(windows.io.tap)
+  val currentGroup = replay.map(_.group).getOrElse(windows.io.group)
+  val currentPosition = replay.map(_.position).getOrElse(windows.io.position)
   val accepted = RegInit(VecInit(activeLaneIds.map(_ => false.B)))
   val fires = WireDefault(VecInit(Seq.fill(lanes)(false.B)))
-  val enabled = VecInit(activeLaneIds.map(l => windows.io.group * lanes.U + l.U < p.outChannels.U))
-  windows.io.advance := activeLaneIds.indices.map(i => !enabled(i) || accepted(i) || fires(activeLaneIds(i))).reduce(_ && _)
+  val enabled = VecInit(activeLaneIds.map(l => currentGroup * lanes.U + l.U < p.outChannels.U))
+  val allAccepted = if (replayPlan.registered)
+    activeLaneIds.indices.map(i => !enabled(i) || accepted(i) || fires(activeLaneIds(i))).reduce(_ && _)
+    else windows.io.advance
+  if (replayPlan.registered) {
+    val replace = !replayValid.get || allAccepted
+    windows.io.advance := replace && !reset.asBool
+    when(replace) {
+      replayValid.get := windows.io.valid
+      when(windows.io.valid) {
+        replay.get.operand := windows.io.operand
+        replay.get.tap := windows.io.tap
+        replay.get.group := windows.io.group
+        replay.get.position := windows.io.position
+      }
+    }
+    val delivery = Wire(new StreamPort(chiselTypeOf(replay.get)))
+    delivery.valid := currentValid
+    delivery.bits := replay.get
+    delivery.ready := allAccepted
+    StreamChecks.assertStable(delivery)
+  } else {
+    windows.io.advance := activeLaneIds.indices.map(i => !enabled(i) || accepted(i) || fires(activeLaneIds(i))).reduce(_ && _)
+  }
   for (i <- activeLaneIds.indices) {
-    when(windows.io.valid && windows.io.advance) { accepted(i) := false.B }
+    when(currentValid && allAccepted) { accepted(i) := false.B }
       .elsewhen(fires(activeLaneIds(i))) { accepted(i) := true.B }
   }
   io.laneInput := VecInit(Seq.fill(lanes)(false.B))
@@ -56,13 +94,13 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
       resultInstances = activeLaneIds.size, pipelining = pipelining))
     core.suggestName(s"lane_$l")
     core.io.control.start := io.start && (laneGroups > 0).B
-    core.io.in.valid := windows.io.valid && enabled(i) && !accepted(i)
-    core.io.in.bits.data(0) := windows.io.operand
+    core.io.in.valid := currentValid && enabled(i) && !accepted(i)
+    core.io.in.bits.data(0) := currentOperand
     core.io.in.bits.laneValid(0) := true.B
-    core.io.in.bits.first := windows.io.tap === 0.U
-    core.io.in.bits.endGroup := windows.io.tap === (p.taps - 1).U
-    core.io.in.bits.last := windows.io.position === (plane - 1).U &&
-      windows.io.group === (laneGroups - 1 max 0).U && core.io.in.bits.endGroup
+    core.io.in.bits.first := currentTap === 0.U
+    core.io.in.bits.endGroup := currentTap === (p.taps - 1).U
+    core.io.in.bits.last := currentPosition === (plane - 1).U &&
+      currentGroup === (laneGroups - 1 max 0).U && core.io.in.bits.endGroup
     fires(l) := core.io.in.fire
     core.convParameters.get := 0.U.asTypeOf(core.convParameters.get)
     if (laneGroups > 0) {
@@ -72,12 +110,16 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
         LinearParameterBanks.file(biases(l), biasBitWidth, ConvParameterBanks.directory)))
       weight.io.clock := clock; bias.io.clock := clock
       weight.io.enable := fires(l)
-      weight.io.address := windows.io.group * p.taps.U + windows.io.tap
+      weight.io.address := currentGroup * p.taps.U + currentTap
       bias.io.enable := fires(l) && core.io.in.bits.first
-      bias.io.address := windows.io.group
+      bias.io.address := currentGroup
       core.convParameters.get.weight := weight.io.data.asSInt
       core.convParameters.get.bias := bias.io.data.asSInt
-      when(fires(l)) { assert(windows.io.group < laneGroups.U) }
+      if (replayPlan.registered) {
+        when(fires(l)) { assert(currentGroup < laneGroups.U) }
+      } else {
+        when(fires(l)) { assert(windows.io.group < laneGroups.U) }
+      }
     }
     val spatial = RegInit(0.U(bits(plane).W))
     val channelGroup = RegInit(0.U(bits(laneGroups).W))
@@ -108,7 +150,7 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
   }
   parameterTraffic.foreach { t =>
     t.weights := PopCount(fires)
-    t.biases := Mux(windows.io.tap === 0.U, PopCount(fires), 0.U)
+    t.biases := Mux(currentTap === 0.U, PopCount(fires), 0.U)
     t.broadcasts := 0.U
     // Dedicated channel banks never arbitrate parameters; output backpressure
     // is accounted by result waits rather than parameter contention.
@@ -138,7 +180,8 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
   results.foreach(_.io.deq.ready := replace && !reset.asBool)
   io.write.valid := packetValid && !reset.asBool
   io.write.bits := packet
-  io.drained := windows.io.drained && packed === plan.output.elements.U && !packetValid &&
+  val windowsDrained = replayValid.map(v => windows.io.drained && !v).getOrElse(windows.io.drained)
+  io.drained := windowsDrained && packed === plan.output.elements.U && !packetValid &&
     !mask.asUInt.orR && !cores.map(_.io.control.busy).reduce(_ || _)
   StreamChecks.assertStable(io.write)
 }
