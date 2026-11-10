@@ -8,10 +8,10 @@ from scripts.fpga_identity import pipeline_identity, receipt_hashes
 class MemoryPipelineIdentityTest(unittest.TestCase):
     @staticmethod
     def plan():
-        plan = dict(version=9, enabled=True, depth=4, stage_count=6, registered_write_completion=True, read_classification_format="port-lanes",
-                    additional_read_latency=4, additional_write_latency=2,
+        plan = dict(version=10, enabled=True, depth=5, stage_count=7, registered_write_completion=True, read_classification_format="port-lanes",
+                    additional_read_latency=5, additional_write_latency=2, estimated_read_initialization_terms=1920,
                     slots=4, data_width=8, ram_response_data_groups=4, estimated_response_connections=16384,
-                    boundaries=['read-classification', 'bank-eligibility', 'write-eligibility', 'write-command', 'ram-response', 'response-delivery'],
+                    boundaries=['read-initialization', 'read-classification', 'bank-eligibility', 'write-eligibility', 'write-command', 'ram-response', 'response-delivery'],
                     stage_control=dict(scalar_instances=[32]*5+[10, 1], total_scalar_instances=171,
                                        boundaries=['stage-control'], additional_launch_latency=1,
                                        registered_start=True))
@@ -34,7 +34,7 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
                 variant = plan | dict(read_classification_format=fmt)
                 (root / 'memory-pipeline.json').write_text(json.dumps(variant))
                 self.assertEqual(pipeline_identity(root, True), {'memory_pipeline': variant})
-            for patch in (dict(version=8), dict(version=7), dict(version=6), dict(depth=1), dict(enabled=False),
+            for patch in (dict(version=9), dict(version=8), dict(version=7), dict(version=6), dict(depth=1), dict(enabled=False),
                           dict(additional_write_latency=0), dict(additional_read_latency=1),
                           dict(stage_count=2), dict(boundaries=['write-command', 'write-command']),
                           dict(boundaries=['unknown']), dict(boundaries=None),
@@ -43,7 +43,9 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
                           dict(read_classification_format="none"),
                           dict(ram_response_data_groups=0), dict(ram_response_data_groups=2),
                           dict(ram_response_data_groups=True), dict(slots=1),
-                          dict(data_width=0), dict(data_width=True), dict(estimated_response_connections=-1)):
+                          dict(data_width=0), dict(data_width=True), dict(estimated_response_connections=-1),
+                          dict(estimated_read_initialization_terms=-1), dict(estimated_read_initialization_terms=True),
+                          dict(estimated_read_initialization_terms=None), dict(estimated_read_initialization_terms=0)):
                 (root / 'memory-pipeline.json').write_text(json.dumps(plan | patch))
                 with self.assertRaises(ValueError):
                     pipeline_identity(root, True)
@@ -63,6 +65,11 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
                                            depth=1, ram_response_data_groups=4)
             (root / 'memory-pipeline.json').write_text(json.dumps(capture_only))
             self.assertEqual(pipeline_identity(root, True), {'memory_pipeline': capture_only})
+            initialization_only = selected | dict(boundaries=['read-initialization'], stage_count=1,
+                                                   additional_read_latency=1, additional_write_latency=0, depth=1)
+            (root / 'memory-pipeline.json').write_text(json.dumps(initialization_only))
+            with self.assertRaises(ValueError):
+                pipeline_identity(root, True)
             for patch in (dict(scalar_instances=None), dict(scalar_instances=[True]),
                           dict(scalar_instances=[0]), dict(total_scalar_instances=True),
                           dict(total_scalar_instances=170), dict(boundaries=['unknown']),

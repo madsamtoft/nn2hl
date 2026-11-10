@@ -81,6 +81,13 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
     val needed = RegInit(VecInit(Seq.fill(slots)(VecInit(Seq.fill(parallelism)(false.B)))))
     val arrived = RegInit(VecInit(Seq.fill(slots)(VecInit(Seq.fill(parallelism)(false.B)))))
     val results = Reg(Vec(slots, Vec(parallelism, SInt(dataWidth.W))))
+    // Reserve the full request first, then initialize its lane state from that
+    // immutable payload. Uninitialized reservations cannot issue or deliver,
+    // including all-padding packets and a same-edge FIFO slot replacement.
+    val readInitialized = if (pipelinePlan.registerReadInitialization)
+      Some(RegInit(VecInit(Seq.fill(slots)(false.B))).suggestName("readInitialized")) else None
+    def afterInitialization(slot: UInt, available: Bool): Bool =
+      readInitialized.map(r => r(slot) && available).getOrElse(available)
     io.readBusy := readCount =/= 0.U
     if (pipelinePlan.registerResponse) {
       // Keep the reservation until external consumption, including while this
@@ -89,8 +96,9 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
       val deliveryValid = RegInit(false.B)
       val delivery = Reg(new BankedReadResponse(parallelism, dataWidth, tagWidth))
       val deliveryHead = Mux(io.response.fire, next(readHead), readHead)
-      val available = readUsed(deliveryHead) && arrived(deliveryHead).asUInt.andR &&
-        !(io.response.fire && (slots == 1).B)
+      val available = afterInitialization(deliveryHead,
+        readUsed(deliveryHead) && arrived(deliveryHead).asUInt.andR &&
+          !(io.response.fire && (slots == 1).B))
       when(!deliveryValid || io.response.fire) {
         deliveryValid := available
         when(available) {
@@ -102,7 +110,8 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
       io.response.valid := running && deliveryValid
       io.response.bits := delivery
     } else {
-      io.response.valid := running && readUsed(readHead) && arrived(readHead).asUInt.andR
+      io.response.valid := afterInitialization(readHead,
+        running && readUsed(readHead) && arrived(readHead).asUInt.andR)
       io.response.bits.data := results(readHead)
       io.response.bits.laneValid := requests(readHead).laneValid
       io.response.bits.tag := requests(readHead).tag
@@ -118,7 +127,8 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
     // the selected-address -> row-comparison chain from candidate feedback.
     val classified = if (pipelinePlan.registerReadClassification)
       Some(RegInit(VecInit(Seq.fill(slots)(false.B))).suggestName("classified")) else None
-    val classifying = classified.map(c => VecInit((0 until slots).map(s => readUsed(s) && !c(s))))
+    val classifying = classified.map(c => VecInit((0 until slots).map(s =>
+      afterInitialization(s.U, readUsed(s) && !c(s)))))
     classified.foreach { c =>
       for (s <- 0 until slots) { when(classifying.get(s)) { c(s) := true.B } }
       when(io.read.fire) { c(readTail) := false.B }
@@ -162,7 +172,7 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
     val prepared = if (pipelinePlan.registerEligibility)
       Some(RegInit(VecInit(Seq.fill(slots)(false.B))).suggestName("prepared")) else None
     val preparing = prepared.map(p => VecInit((0 until slots).map(s =>
-      readUsed(s) && !p(s) && classified.map(_(s)).getOrElse(true.B))))
+      afterInitialization(s.U, readUsed(s) && !p(s) && classified.map(_(s)).getOrElse(true.B)))))
     prepared.foreach { p =>
       for (s <- 0 until slots) { when(preparing.get(s)) { p(s) := true.B } }
       // Acceptance wins over preparation when an all-padding slot is recycled.
@@ -251,6 +261,7 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
           Verification {
             when(valid && running) {
               assert(readUsed(slot), "Pipeline candidate lost transaction ownership")
+              readInitialized.foreach(r => assert(r(slot), "Pipeline issued an uninitialized request"))
               assert(prepared.get(slot), "Pipeline issued an unprepared request")
               classified.foreach(c => assert(c(slot), "Pipeline issued an unclassified request"))
               assert(mask.asUInt.orR, "Valid pipeline candidate must own lanes")
@@ -356,6 +367,27 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
       readUsed(readHead) := false.B
       readHead := next(readHead)
     }
+    readInitialized.foreach { ready =>
+      for (slot <- 0 until slots) {
+        when(readUsed(slot) && !ready(slot)) {
+          ready(slot) := true.B
+          for (lane <- 0 until parallelism) {
+            val request = requests(slot)
+            val enabled = request.enable(lane) && request.laneValid(lane)
+            needed(slot)(lane) := enabled && request.address(lane) < capacity.U
+            arrived(slot)(lane) := !enabled
+            results(slot)(lane) := Mux(request.laneValid(lane), request.padding(lane), 0.S)
+          }
+        }
+      }
+      // Acceptance wins if a consumed slot is replaced on this edge.
+      when(io.read.fire) { ready(readTail) := false.B }
+      Verification {
+        when(io.response.fire) {
+          assert(ready(readHead), "Response from an uninitialized request")
+        }
+      }
+    }
     when(io.read.fire) {
       requests(readTail) := io.read.bits
       readUsed(readTail) := true.B
@@ -363,9 +395,11 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
         val enabled = io.read.bits.enable(lane) && io.read.bits.laneValid(lane)
         assert(!io.read.bits.enable(lane) || io.read.bits.laneValid(lane), "Inactive lane cannot enable RAM")
         when(enabled) { assert(io.read.bits.address(lane) < capacity.U, "Read address exceeds capacity") }
-        needed(readTail)(lane) := enabled && io.read.bits.address(lane) < capacity.U
-        arrived(readTail)(lane) := !enabled
-        results(readTail)(lane) := Mux(io.read.bits.laneValid(lane), io.read.bits.padding(lane), 0.S)
+        if (!pipelinePlan.registerReadInitialization) {
+          needed(readTail)(lane) := enabled && io.read.bits.address(lane) < capacity.U
+          arrived(readTail)(lane) := !enabled
+          results(readTail)(lane) := Mux(io.read.bits.laneValid(lane), io.read.bits.padding(lane), 0.S)
+        }
       }
       readTail := next(readTail)
     }

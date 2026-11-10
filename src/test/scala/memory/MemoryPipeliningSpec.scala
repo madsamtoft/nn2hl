@@ -5,6 +5,19 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 class MemoryPipeliningSpec extends AnyFlatSpec {
   behavior of "structural memory pipeline selection"
+  it should "cut replicated non-power-of-two request initialization after reservation" in {
+    assert(MemoryPipelining.plan(true, 32, 16, 4, 25088).registerReadInitialization)
+    assert(MemoryPipelining.plan(true, 32, 32, 4, 25088).registerReadInitialization)
+    assert(!MemoryPipelining.plan(true, 16, 8, 4, 25088).registerReadInitialization)
+    assert(MemoryPipelining.plan(true, 16, 8, 8, 25088).registerReadInitialization)
+    assert(!MemoryPipelining.plan(true, 32, 16, 4, 32768).registerReadInitialization)
+    assert(!MemoryPipelining.plan(true, 32, 16, 4, 17).registerReadInitialization)
+    assert(!MemoryPipelining.plan(false, 32, 16, 4, 25088).registerReadInitialization)
+    val selected = MemoryPipelining.plan(true, 32, 16, 4, 25088)
+    assert(selected.readInitializationTerms == 1920L)
+    assert(selected.additionalReadLatency == 5 && selected.additionalWriteLatency == 2)
+    assert(selected.boundaries.head == "read-initialization")
+  }
   it should "select result delivery from active output geometry rather than requested P" in {
     assert(!MemoryPipelining.resultPlan(false, 32, 8).registered)
     assert(!MemoryPipelining.resultPlan(true, 16, 8).registered)
@@ -40,6 +53,7 @@ class MemoryPipeliningSpec extends AnyFlatSpec {
         assert(!enabled.registerReadPortEligibility || enabled.registerReadClassification)
         assert(!disabled.registerReadPortEligibility)
         assert(!disabled.registerRamResponse)
+        assert(!disabled.registerReadInitialization)
         assert(enabled.ramResponseGroups == (if (enabled.registerRamResponse) slots else 0))
         assert(enabled.registerResponse == (slots > 1 && enabled.completionLevels > 6))
         assert(enabled.depth == enabled.additionalReadLatency.max(enabled.additionalWriteLatency))
@@ -69,12 +83,12 @@ class MemoryPipeliningSpec extends AnyFlatSpec {
     import chisel3.stage.ChiselStage
     for ((lanes, slots, dual) <- Seq((1, 4, false), (2, 2, false), (4, 4, false),
       (16, 4, false), (16, 8, false), (32, 4, false), (2, 4, true), (8, 4, true),
-      (16, 4, true), (32, 4, true)); enable <- Seq(false, true)) {
+      (16, 4, true), (32, 4, true)); enable <- Seq(false, true); capacity <- Seq(17, 25088)) {
       val banks = if (dual) lanes / 2 else lanes
-      val selected = MemoryPipelining.plan(enable, lanes, banks, slots, 17)
+      val selected = MemoryPipelining.plan(enable, lanes, banks, slots, capacity)
       val circuit = (new ChiselStage).emitChirrtl(config.Verification.withEnabled(false) {
-        new BankedActivationMemory(17, lanes, 8, slots, dualPortActivation=dual, pipelining=enable)
-      }, Array("--target-dir", s"build/automatic-memory-pipeline/structure/p$lanes-s$slots-dual$dual-enabled$enable"))
+        new BankedActivationMemory(capacity, lanes, 8, slots, dualPortActivation=dual, pipelining=enable)
+      }, Array("--target-dir", s"build/automatic-pipelining-v10-structure/p$lanes-s$slots-dual$dual-enabled$enable-capacity$capacity"))
       val candidates = "(?m)^\\s*reg valid(?:_[0-9]+)? :".r.findAllIn(circuit).size
       assert(candidates == (if (selected.registerEligibility) lanes * slots else 0),
         s"Emitted candidate register count disagrees with $selected")
@@ -88,6 +102,7 @@ class MemoryPipeliningSpec extends AnyFlatSpec {
       assert(circuit.contains("reg readPortEligible :") == selected.registerReadPortEligibility)
       assert(circuit.contains("reg responseCaptureValid :") == selected.registerRamResponse)
       assert(circuit.contains("reg responseCaptureData :") == selected.registerRamResponse)
+      assert(circuit.contains("reg readInitialized :") == selected.registerReadInitialization)
     }
   }
 

@@ -16,15 +16,16 @@ def pipeline_identity(directory, enabled):
     if not path.exists() and not enabled:
         return {}  # Existing disabled artifacts remain readable.
     plan = read_json(path)
-    if plan.get('enabled') is not enabled or plan.get('version') != 9:
+    if plan.get('enabled') is not enabled or plan.get('version') != 10:
         raise ValueError('Memory pipeline selection differs from requested configuration')
     boundaries = plan.get('boundaries')
-    supported = ['read-classification', 'bank-eligibility', 'write-eligibility', 'write-command', 'ram-response', 'response-delivery']
+    supported = ['read-initialization', 'read-classification', 'bank-eligibility', 'write-eligibility', 'write-command', 'ram-response', 'response-delivery']
     if (not isinstance(boundaries, list) or
             any(b not in supported for b in boundaries) or
             boundaries != [b for b in supported if b in boundaries]):
         raise ValueError('Invalid memory pipeline boundaries')
-    read_latency = (int('read-classification' in boundaries) + int('bank-eligibility' in boundaries) +
+    read_latency = (int('read-initialization' in boundaries) +
+                    int('read-classification' in boundaries) + int('bank-eligibility' in boundaries) +
                     int('ram-response' in boundaries) + int('response-delivery' in boundaries))
     write_latency = int('write-command' in boundaries) + int('write-eligibility' in boundaries)
     completion = plan.get('registered_write_completion')
@@ -33,12 +34,16 @@ def pipeline_identity(directory, enabled):
     slots = plan.get('slots')
     width = plan.get('data_width')
     connections = plan.get('estimated_response_connections')
+    initialization_terms = plan.get('estimated_read_initialization_terms')
     if (plan.get('additional_read_latency') != read_latency or
             plan.get('additional_write_latency') != write_latency or
             plan.get('depth') != max(read_latency, write_latency) or
             plan.get('stage_count') != len(boundaries) or
             ('write-eligibility' in boundaries and 'write-command' not in boundaries) or
             ('read-classification' in boundaries and 'bank-eligibility' not in boundaries) or
+            ('read-initialization' in boundaries and 'bank-eligibility' not in boundaries) or
+            type(initialization_terms) is not int or initialization_terms < 0 or
+            ('read-initialization' in boundaries and initialization_terms == 0) or
             classification not in ('none', 'row-relations', 'port-lanes') or
             (('read-classification' in boundaries) != (classification != 'none')) or
             type(width) is not int or width <= 0 or

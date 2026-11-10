@@ -334,6 +334,46 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
       .digest(trace.getBytes(java.nio.charset.StandardCharsets.UTF_8)).map(b => f"${b & 255}%02x").mkString
   }
 
+  for ((p, slots, dual) <- Seq((32, 4, false), (32, 4, true), (16, 8, true))) {
+    it should s"initialize reserved requests before padding delivery or issue at P=$p slots=$slots dual=$dual" in {
+      val capacity = 1025
+      assert(config.MemoryPipelining.plan(true, p, if (dual) p / 2 else p, slots, capacity)
+        .registerReadInitialization)
+      test(Verification.withEnabled(true) { new ObservedBankedMemory(capacity, p, slots, dual, pipeline = true) })
+        .withAnnotations(testutil.SimulationBackend.select(Seq.empty, "verilator")) { dut =>
+          val d = new Driver(dut, capacity, p)
+          d.initialize()
+          val values = (0 until capacity).map(i => i -> (i * 3 - 1200)).toMap
+          d.fill(values.toSeq.sortBy(_._1), load = true)
+          // Recycle every slot repeatedly between inactive, all-padding, mixed
+          // and conflicting RAM packets. Disabled lanes carry invalid addresses;
+          // live request changes after acceptance must not affect initialization.
+          val requests = Vector.tabulate(4 * slots + 3) { i =>
+            val active = Vector.tabulate(p)(l => i % 4 != 0 && (i % 4 != 2 || l % 3 != 0))
+            val enabled = Vector.tabulate(p)(l => active(l) && i % 4 != 1 && l % 3 != 1)
+            val addresses = Vector.tabulate(p)(l =>
+              if (!enabled(l)) capacity else if (i % 4 == 2) 7 else (l * p + i) % capacity)
+            Read(addresses, active, enabled, Vector.tabulate(p)(l => i * 17 - l * 11), i)
+          }
+          d.reads(requests, values, stall = true)
+          d.reads(requests.reverse, values, stall = false)
+          for (reset <- Seq(false, true); delay <- Seq(0, 1)) {
+            d.present(requests(2)); dut.io.read.valid.poke(true.B)
+            dut.io.read.ready.expect(true.B); d.step(); dut.io.read.valid.poke(false.B)
+            d.present(requests(1))
+            for (_ <- 0 until delay) d.step()
+            if (reset) dut.reset.poke(true.B) else dut.io.restart.poke(true.B)
+            dut.io.response.valid.expect(false.B); d.step()
+            dut.reset.poke(false.B); dut.io.restart.poke(false.B)
+            dut.io.readBusy.expect(false.B)
+            for (_ <- 0 until 10) { dut.io.response.valid.expect(false.B); d.step() }
+            d.fill(values.toSeq.sortBy(_._1), load = true)
+            d.reads(requests.take(3), values, stall = false)
+          }
+        }
+    }
+  }
+
   for ((p, dual) <- Seq(1 -> false, 2 -> false, 4 -> false, 8 -> false, 16 -> false, 32 -> false,
     2 -> true, 4 -> true, 8 -> true, 16 -> true, 32 -> true)) {
     it should s"preserve capacity, mapping, conflicts, broadcast and FIFO delivery at P=$p dual=$dual" in {

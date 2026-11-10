@@ -5,7 +5,7 @@ package config
   * has an explicit reservation/commit protocol; this is not arbitrary retiming.
   */
 object MemoryPipelining {
-  val version = 9
+  val version = 10
   case class ResultPlan(registered: Boolean, instances: Int, dataWidth: Int) {
     val outputBits: Long = instances.toLong * dataWidth
     def latency: Int = if (registered) 1 else 0
@@ -57,16 +57,19 @@ object MemoryPipelining {
                   registerWriteCompletion: Boolean = false,
                   registerReadClassification: Boolean = false,
                   classificationTerms: Long = 0L, registerReadPortEligibility: Boolean = false,
-                  responseConnections: Long = 0L, ramResponseGroups: Int = 0) {
+                  responseConnections: Long = 0L, ramResponseGroups: Int = 0,
+                  registerReadInitialization: Boolean = false, readInitializationTerms: Long = 0L) {
     def registerRamResponse: Boolean = ramResponseGroups > 0
     def readClassificationFormat: String = if (!registerReadClassification) "none"
       else if (registerReadPortEligibility) "port-lanes" else "row-relations"
-    def additionalReadLatency: Int = (if (registerReadClassification) 1 else 0) +
+    def additionalReadLatency: Int = (if (registerReadInitialization) 1 else 0) +
+      (if (registerReadClassification) 1 else 0) +
       (if (registerEligibility) 1 else 0) + (if (registerRamResponse) 1 else 0) +
       (if (registerResponse) 1 else 0)
     def additionalWriteLatency: Int = (if (registerWriteCommand) 1 else 0) + (if (registerWriteEligibility) 1 else 0)
     def depth: Int = additionalReadLatency max additionalWriteLatency
     def boundaries: Seq[String] = Seq(
+      Option.when(registerReadInitialization)("read-initialization"),
       Option.when(registerReadClassification)("read-classification"),
       Option.when(registerEligibility)("bank-eligibility"),
       Option.when(registerWriteEligibility)("write-eligibility"),
@@ -74,7 +77,7 @@ object MemoryPipelining {
       Option.when(registerRamResponse)("ram-response"),
       Option.when(registerResponse)("response-delivery")).flatten
     override def toString: String =
-      s"automatic-memory-pipeline-v$version depth=$depth additional-read-latency=$additionalReadLatency additional-write-latency=$additionalWriteLatency boundaries=${boundaries.mkString(",")} registered-write-completion=$registerWriteCompletion read-classification=$readClassificationFormat estimated-classification-terms=$classificationTerms estimated-selection-levels=$estimatedLevels estimated-completion-levels=$completionLevels ram-response-groups=$ramResponseGroups estimated-response-connections=$responseConnections"
+      s"automatic-memory-pipeline-v$version depth=$depth additional-read-latency=$additionalReadLatency additional-write-latency=$additionalWriteLatency boundaries=${boundaries.mkString(",")} registered-write-completion=$registerWriteCompletion read-classification=$readClassificationFormat estimated-classification-terms=$classificationTerms estimated-selection-levels=$estimatedLevels estimated-completion-levels=$completionLevels ram-response-groups=$ramResponseGroups estimated-response-connections=$responseConnections estimated-read-initialization-terms=$readInitializationTerms"
   }
   private def bits(n: Int): Int = if (n <= 1) 0 else 32 - Integer.numberOfLeadingZeros(n - 1)
   def plan(enable: Boolean, lanes: Int, banks: Int, slots: Int, capacity: Int,
@@ -108,6 +111,12 @@ object MemoryPipelining {
     // per port. These are wiring estimates, not predictions of routed timing.
     val responseConnections = lanes.toLong * banks * slots * dataWidth
     val captureReturn = selection && capacity > banks && responseConnections > 8192L
+    // The measured traversal -> needed path combines address generation with
+    // a non-power-of-two range check and distributed slot initialization.
+    // Use the reserved request register as the cut at larger replicated range
+    // decode footprints. This budget is structural, not a slack prediction.
+    val readInitializationTerms = lanes.toLong * slots * bits(capacity)
+    val initializeRead = selection && (capacity & (capacity - 1)) != 0 && readInitializationTerms > 1024L
     Plan(selection, levels, registerWriteCommand = selection,
       registerResponse = enable && slots > 1 && completion > 6,
       completionLevels = completion, registerWriteEligibility = selection && levels > 10,
@@ -117,7 +126,8 @@ object MemoryPipelining {
       // before that candidate stage at the larger structural selector depths.
       registerReadClassification = classify, classificationTerms = classificationTerms,
       registerReadPortEligibility = classify && classificationTerms > 16384L,
-      responseConnections = responseConnections, ramResponseGroups = if (captureReturn) slots else 0)
+      responseConnections = responseConnections, ramResponseGroups = if (captureReturn) slots else 0,
+      registerReadInitialization = initializeRead, readInitializationTerms = readInitializationTerms)
   }
   /** Board sidecar uses the same planner and execution geometry as the fabric. */
   def metadata(parallelism: Int, capacity: Int, dual: Boolean,
@@ -128,7 +138,7 @@ object MemoryPipelining {
     val selected = if (parallelism == 1) Plan(false, 0) else plan(enabled, parallelism, banks, 4, capacity, dataWidth)
     val boundaries = selected.boundaries.map(b => s"\"$b\"").mkString("[", ",", "]")
     val control = stageControlPlan(enabled && parallelism > 1, stageInstances)
-    s"""{"version":$version,"enabled":$enabled,"lanes":$parallelism,"banks":$banks,"slots":${if (parallelism == 1) 0 else 4},"capacity":$capacity,"data_width":$dataWidth,"depth":${selected.depth},"stage_count":${selected.boundaries.size},"additional_read_latency":${selected.additionalReadLatency},"additional_write_latency":${selected.additionalWriteLatency},"boundaries":$boundaries,"registered_write_completion":${selected.registerWriteCompletion},"read_classification_format":"${selected.readClassificationFormat}","estimated_classification_terms":${selected.classificationTerms},"estimated_levels":${selected.estimatedLevels},"estimated_completion_levels":${selected.completionLevels},"ram_response_data_groups":${selected.ramResponseGroups},"estimated_response_connections":${selected.responseConnections},"stage_control":${control.metadata},"result_delivery":${resultStages.map(_.metadata).mkString("[", ",", "]")}}"""
+    s"""{"version":$version,"enabled":$enabled,"lanes":$parallelism,"banks":$banks,"slots":${if (parallelism == 1) 0 else 4},"capacity":$capacity,"data_width":$dataWidth,"depth":${selected.depth},"stage_count":${selected.boundaries.size},"additional_read_latency":${selected.additionalReadLatency},"additional_write_latency":${selected.additionalWriteLatency},"boundaries":$boundaries,"estimated_read_initialization_terms":${selected.readInitializationTerms},"registered_write_completion":${selected.registerWriteCompletion},"read_classification_format":"${selected.readClassificationFormat}","estimated_classification_terms":${selected.classificationTerms},"estimated_levels":${selected.estimatedLevels},"estimated_completion_levels":${selected.completionLevels},"ram_response_data_groups":${selected.ramResponseGroups},"estimated_response_connections":${selected.responseConnections},"stage_control":${control.metadata},"result_delivery":${resultStages.map(_.metadata).mkString("[", ",", "]")}}"""
   }
 
 }
