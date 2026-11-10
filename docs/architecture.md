@@ -180,11 +180,13 @@ proceed each cycle. Reset cancels requests, metadata and reservations.
 
 The fabric owner passes its read reservation capacity through the stage to the
 dispatcher. Metadata enqueues on read acceptance and dequeues on response
-acceptance, so its occupancy cannot exceed that capacity. Its depth is the
-smallest power of two strictly greater than the reservation capacity. This
-headroom preserves simultaneous full-fabric retirement/refill with the metadata
-queue's non-pipelined full behavior. The packing queue and lane operand queues
-lie outside this interval and retain their separate capacity/credit rules.
+acceptance, so its occupancy cannot exceed that capacity. Oversized metadata
+queues shrink to the smallest power of two strictly greater than the reservation
+capacity. This headroom preserves simultaneous full-fabric retirement/refill
+with the metadata queue's non-pipelined full behavior. Smaller queues retain
+their existing capacity: enlarging them would change reachable full-queue
+backpressure and throughput. The packing queue and lane operand queues lie
+outside this interval and retain their separate capacity/credit rules.
 
 ### Scalar cores and parameter delivery
 

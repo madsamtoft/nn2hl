@@ -68,7 +68,18 @@ VERIFICATION_DIR := verification/vectors
 # Tools
 # ============================================================================
 
-SBT = sbt \
+# Verilator native simulation toolchain
+VERILATOR_BIN_DIR := $(HOME)/.local/verilator-5.044/bin
+
+VERILATOR_ENV = env \
+    PATH="$(VERILATOR_BIN_DIR):$(PATH)" \
+    CC=clang \
+    CXX=clang++ \
+    CXXFLAGS="-Wno-unused-command-line-argument" \
+    MAKEFLAGS="CXX=clang++ CFG_CXXFLAGS_PCH_I=-include-pch CFG_GCH_IF_CLANG=.gch"
+
+
+SBT = $(VERILATOR_ENV) sbt \
 	-Dmodel=$(QUANT_MODEL) \
 	-Dtests=$(TEST_VECTORS) \
 	-Dparallelism=$(PARALLELISM) \
