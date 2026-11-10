@@ -242,9 +242,9 @@ records verify these loads rather than inferring locality from hierarchy names.
 
 Source ownership is:
 
-* `control/BufferedConvControl.scala:50` owns accepted tap traversal;
-  lines 137–143 connect replay entry, snapshot data and tap to the cache;
-  lines 182–205 expose/advance the replay identity.
+* `control/BufferedConvControl.scala:47` owns accepted tap traversal;
+  lines 125–134 connect replay entry, snapshot data and tap to the cache;
+  lines 172–188 expose/advance the replay identity.
 * `memory/ConvWindowStorage.scala:57–63` owns the two snapshots and dynamic
   `snapshots(entry)(tap)` selection. The exact board RTL locator at line 207276
   points to this mux. A chain in emitted RTL is not its physical logic depth:
@@ -349,16 +349,103 @@ must show whether parameter routing and the other small margins also suffice.
 
 ## 6. Software verification and cycle measurements
 
-Verification results are filled from the isolated completed logs and emitted
-RTL audits below. The required software runner is `verify.sh` in the evidence
-root; it executes tests and Chisel elaboration only. Trusted saved references
-are not regenerated. Current verification is still in progress.
+The completed software runners are `verify.sh` and `verify-final.sh` in the
+evidence root. They execute tests and Chisel elaboration only. Trusted saved
+references were not regenerated. `collect-results.py` checks completed logs,
+cycle/traffic results, generated RTL and preserved-source/evidence hashes;
+`final-audit.log` exits zero.
+
+| Executed check | Result |
+| --- | --- |
+| Production `sbt compile`, initial and final | PASS, exit 0 |
+| Focused planner/structure and lane broadcast/reset tests | **8 PASS**: six planner cases, including 40 CHIRRTL elaborations, and two independent-lane broadcast cases |
+| Final repeat of independent-lane broadcast/reset tests | **2 PASS**, exit 0; includes selected P32, partial last group, output stalls and cancellation/restart |
+| Memory/controller/generator/execution regression | **255 PASS across 11 suites**, exit 0 |
+| `make test-operators` | **95 PASS across 14 suites**, exit 0 |
+| Strict saved-reference MNIST | **9 configurations PASS**, one unchanged integer vector each, legacy mode off, assertions enabled, precision 32/24 |
+| Isolated Mini board RTL elaboration | **9 configurations PASS**, exit 0; no vendor implementation |
+| Version-12 metadata, register/connectivity and initialization audit | **PASS** for all nine emissions |
+| Disabled RTL equivalence | **PASS** at P1/P4 scalar, P16 scalar/dual and P32 dual |
+| Enabled unselected P16 RTL equivalence | **PASS** for scalar and dual layouts |
+| Disabled cycle equivalence | **PASS** at P32 dual and P16 scalar/dual |
+| Protected source/artifact audit | **PASS**: all 74 previously protected files and unrelated production sources remain unchanged; preserved text snapshots retain their original hashes |
+
+The 11 regression suites are `memory.BankedActivationMemorySpec`,
+`generator.BankedReadDispatcherSpec`, `model.ParallelExecutionSpec`,
+`model.ParallelConvSpec`, `model.SequentialExecutionSpec`,
+`generator.ExecutionPlanSpec`, `generator.DirectMemoryReadSpec`,
+`operators.ParameterAddressSpec`, `memory.TensorMemoryTest`,
+`controller.PoolAddressSpec` and `controller.ReadLayoutSpec`. All suites ran
+nonzero tests, with no failures, cancellations, ignored or pending cases.
+Focused repeats overlap this coverage; counts are not summed as unique tests.
+The regression command completed normally in 47 minutes, 9 seconds.
+
+The strengthened P32 independent-lane fixture has 20 taps and 33 output channels,
+so the new boundary is actually selected and its last channel group is partial.
+It holds lane zero while the other lanes accept exactly once, stalls result
+writes, cancels a partial broadcast, changes input values and restarts. A
+test-only probe confirms a pending replay token during the selected stall.
+The P4 counterpart retains direct delivery. Existing snapshot/reset, delayed
+response, parameter-response holding, final acceptance, physical commit and
+registered-stage-control tests retain their assertions. No trusted model,
+operator arithmetic, constraint, cleanup implementation or timeout was changed.
+
+The full active RTL/initialization comparison removes **only source-location
+comments and line numbers in assertion diagnostics**. Hardware expressions,
+assertion conditions/messages and RAM initialization remain compared. Seven
+configurations are identical. In each enabled P32 layout the **only changed
+module body is `BufferedConvStage_1`**, the Conv2 stage; all other modules,
+including the activation fabric and arithmetic, compare equal. This is finite
+generated structural equivalence, not a formal proof over all geometries.
+
+Each selected P32 emission contains exactly **27 new declared token bits**:
+8 operand, 9 tap, 1 group, 8 position and 1 valid. Only valid resets; the 26
+payload bits are owned by validity. This is pre-synthesis storage, not a mapped
+FF count. All 32 Conv2 core inputs use the registered operand, first/endGroup
+use registered tap, and all four payload fields capture from the same window
+token. There is no operand forward bypass. Metadata selects only stage 2, adds
+one Conv delivery cycle and leaves every memory/stage-control/result plan
+otherwise unchanged. Unselected emissions contain zero replay register bits.
+
+### Measured cycles and physical transactions
+
+| Configuration | V11/baseline inference cycles | V12 inference cycles | Delta | V12 transaction cycles |
+| --- | ---: | ---: | ---: | ---: |
+| P32 dual, enabled | 154,753 | **154,754** | **+1 (+0.000646191%)** | 154,795 |
+| P16 dual, enabled | 295,326 | 295,326 | 0 (0%) | 295,388 |
+| P16 scalar-bank, enabled | 306,946 | 306,946 | 0 (0%) | 307,009 |
+| P1, enabled | 4,701,000 | 4,701,000 | 0 (0%) | 4,701,797 |
+| P2 scalar-bank, enabled | 2,351,700 | 2,351,700 | 0 (0%) | 2,352,108 |
+| P4 scalar-bank, enabled | 1,174,308 | 1,174,308 | 0 (0%) | 1,174,517 |
+| P32 dual, disabled | 153,153 | 153,153 | 0 (0%) | 153,187 |
+| P16 dual, disabled | 294,210 | 294,210 | 0 (0%) | 294,268 |
+| P16 scalar-bank, disabled | 305,161 | 305,161 | 0 (0%) | 305,219 |
+
+V11 supplies the six enabled baselines. Disabled baselines are retained V10
+results, whose disabled RTL also matched V11. The P32 enabled transaction count
+also increases by one, from 154,794. Conv2 alone increases from **113,354 to
+113,355 stage cycles**; the other six stage cycle counts are unchanged. There
+is no per-tap bubble: the model accepts 112,896 Conv2 inputs per lane with just
+the one initial additional stage cycle.
+
+Every recorded memory measurement, including physical reads/writes, peak slot
+occupancy and final enqueue→complete latency, equals its baseline in all nine
+configurations. P32's seven execution stages retain **69,934 physical reads and
+47,188 physical writes**, plus 784 unchanged initial loading writes. Stage
+read/write/stall/conflict counters are unchanged apart from Conv2's one cycle.
+`model-results.json`, `scala-results.json`, `rtl-inspection.json` and
+`protected-integrity.json` contain the complete checked records. Measurements
+are tensor-level simulation, not UART/board latency or achieved clock frequency;
+one saved vector per configuration is not exhaustive numerical equivalence.
 
 The Python suite has completed: **210/211 pass, exit 1**. The sole failure is
 the unchanged `test_clean.CleanTest.test_path_overrides_cannot_redirect_deletion`
 30-second timeout. Existing system PyYAML is exposed through `PYTHONPATH`;
 no package was installed. This failure remains a separate incomplete software
 gate, regardless of the Scala/model results. The focused identity tests pass.
+Consequently the **complete software gate remains incomplete**, despite passing
+all listed hardware/model/RTL checks. No longer cleanup timeout or diagnostic
+rerun has been substituted for the official failing test.
 
 ## 7. Expected benefit, uncertainty and next manual build
 
