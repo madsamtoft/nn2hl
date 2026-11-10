@@ -178,6 +178,14 @@ moves to the response FIFO only when the fabric accepts the request. A full queu
 resumes reservation one cycle after a slot frees; otherwise enqueue/dequeue can
 proceed each cycle. Reset cancels requests, metadata and reservations.
 
+The fabric owner passes its read reservation capacity through the stage to the
+dispatcher. Metadata enqueues on read acceptance and dequeues on response
+acceptance, so its occupancy cannot exceed that capacity. Its depth is the
+smallest power of two strictly greater than the reservation capacity. This
+headroom preserves simultaneous full-fabric retirement/refill with the metadata
+queue's non-pipelined full behavior. The packing queue and lane operand queues
+lie outside this interval and retain their separate capacity/credit rules.
+
 ### Scalar cores and parameter delivery
 
 `operators.Conv(taps)`/`Linear(inFeatures)` take external `ScalarParameterResponse`.
