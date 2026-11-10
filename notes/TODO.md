@@ -1,5 +1,11 @@
 # Development roadmap
 
+#### Quick note
+Run:
+- make fpga-build MODEL=mnist PARALLELISM=32 DUALPORT=true PIPELINING=1 FPGA_THREADS=8 FPGA_SYNTH_THREADS=8 FPGA_IMPL_THREADS=8
+- make test-model   MODEL=simple_mnist   PARALLELISM=32   DUALPORT=true   PIPELINING=1
+- start codex again after verifying new hardware impl.
+
 ## Current status
 
 - MNIST, simple-MNIST, MLP and GAN verified on FPGA at P=1/2/4/8.

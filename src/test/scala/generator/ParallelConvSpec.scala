@@ -627,7 +627,7 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
       val plan=ExecutionPlan.build(m).stages.head.copy(inputStorage=StorageLayout.ChannelSpaced(15,21))
       val input=values(p.elements); val expected=golden(m,p,input,false)
       val capacity=plan.output.elements max 80
-      test(new BankedExecutionStage(m,plan,lanes,capacity,32,NumericalPrecision.fromSystemProperties))
+      test(new BankedExecutionStage(m,plan,lanes,capacity,32,NumericalPrecision.fromSystemProperties, readReservations = 8))
         .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         case class Reply(data:Vector[BigInt],mask:Vector[Boolean],due:Int)
         dut.clock.setTimeout(0)
@@ -747,7 +747,7 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
       // crossbar. Existing small-P checks retain both complete fabric variants.
       val rtl=(new ChiselStage).emitChirrtl(Verification.withEnabled(false){
         if(p<=8) new BankedModelExecutor(m,p,NumericalPrecision.fromSystemProperties,dualPortActivation=dual)
-        else new BankedExecutionStage(m,plan.stages.head,p,plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties)
+        else new BankedExecutionStage(m,plan.stages.head,p,plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties, readReservations = 8)
       },
         Array("--target-dir",s"build/parallel-conv/structure/p${p}c${channels}dual$dual"))
       def count(name:String)=rtl.linesIterator.map(_.trim.split("\\s+")).count(f =>
@@ -802,7 +802,7 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
           }
           val plan=ExecutionPlan.build(model)
           val circuit=(new ChiselStage).emitChirrtl(new BankedExecutionStage(model,plan.stages.head,p,
-            plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties),
+            plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties, readReservations = 8),
             Array("--target-dir",s"build/adaptive-parallelism-phase-b/structure/mnist-counts-p$p-stage$index"))
           val count=circuit.linesIterator.map(_.trim.split("\\s+")).count(f =>
             f.length>=4 && f(0)=="inst" && f(2)=="of" && f(3).matches(kind+"(?:_[0-9]+)?"))

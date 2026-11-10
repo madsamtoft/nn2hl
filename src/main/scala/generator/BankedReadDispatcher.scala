@@ -6,12 +6,23 @@ import control.TraversalRequest
 import interfaces._
 import memory._
 
+object BankedReadDispatcher {
+  /** Strict headroom keeps a non-pipelined metadata Queue from becoming full
+    * at the fabric's reservation limit, including full retirement/refill.
+    */
+  def metadataDepth(readReservations: Int): Int = {
+    require(readReservations > 0 && readReservations < (1 << 30),
+      "Read reservation capacity must be positive and permit power-of-two headroom")
+    1 << log2Ceil(readReservations + 1)
+  }
+}
+
 /** Registered request packing and reserved, independent scalar operand FIFOs.
   * A lane credit is held from request reservation until operator acceptance.
   * Thus every physical response already owns a FIFO entry, even if that lane
   * stalls while other lanes continue. The fabric returns transactions in order.
   */
-class BankedReadDispatcher(capacity: Int, lanes: Int, width: Int, depth: Int = 8) extends Module {
+class BankedReadDispatcher(capacity: Int, lanes: Int, width: Int, readReservations: Int, depth: Int = 8) extends Module {
   require(lanes > 0 && isPow2(lanes) && depth > 0)
   class Metadata extends Bundle {
     val active = Vec(lanes, Bool())
@@ -37,7 +48,23 @@ class BankedReadDispatcher(capacity: Int, lanes: Int, width: Int, depth: Int = 8
   // occupancy, never on fabric.ready. Two slots retain one request per cycle
   // in steady state while cutting the fabric -> reservation -> address path.
   val requests = Module(new Queue(new Request, 2, pipe = false, flow = false))
-  val metadata = Module(new Queue(new Metadata, math.max(4, 2 * lanes)))
+  // Enqueue/dequeue coincide with fabric read/response acceptance. Metadata
+  // therefore occupies at most readReservations entries; packing requests and
+  // delivered operands lie outside that interval. Shrink unreachable capacity
+  // with strict headroom for full retirement/refill. Do not enlarge a smaller
+  // queue: its reachable full condition is part of existing admission behavior.
+  val metadataDepth = math.min(math.max(4, 2 * lanes),
+    BankedReadDispatcher.metadataDepth(readReservations))
+  val metadata = Module(new Queue(new Metadata, metadataDepth, pipe = false, flow = false))
+  config.Verification {
+    assert(metadata.io.count <= readReservations.U, "Traversal metadata exceeded fabric reservations")
+    if (metadataDepth > readReservations) {
+      assert(metadata.io.enq.ready, "Traversal metadata headroom was lost")
+    }
+    when(io.read.fire && !io.response.fire) {
+      assert(metadata.io.count < readReservations.U, "Read accepted without a free fabric reservation")
+    }
+  }
   val queues = Seq.fill(lanes)(Module(new Queue(new TraversalBeat(1, width), depth)))
   io.read.valid := requests.io.deq.valid && metadata.io.enq.ready && !reset.asBool
   io.read.bits := requests.io.deq.bits.packet

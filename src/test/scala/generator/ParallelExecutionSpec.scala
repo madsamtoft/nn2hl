@@ -365,7 +365,7 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
       val model = fixture(pool = false)
       val plan = ExecutionPlan.build(model)
       test(Verification.withEnabled(true) {
-        new BankedExecutionStage(model, plan.stages.head, p, plan.capacity, plan.storageWidth, NumericalPrecision.fromSystemProperties)
+        new BankedExecutionStage(model, plan.stages.head, p, plan.capacity, plan.storageWidth, NumericalPrecision.fromSystemProperties, readReservations = 8)
       }).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         val input = Vector.tabulate(257)(i => BigInt(i * 29 % 256 - 128))
         val golden = expected(input, pool = false)
@@ -554,7 +554,7 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
         val active = if (node.isInstanceOf[SoftmaxNode]) 1 else n min 16
         assert(BankedExecutionStage.activeLaneIds(plan.stages.head,16) == (0 until active))
         val circuit = (new ChiselStage).emitChirrtl(new BankedExecutionStage(model,plan.stages.head,16,
-          plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties),
+          plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties, readReservations = 8),
           Array("--target-dir",s"build/adaptive-parallelism-phase-b/structure/${node.nodeType}-$n"))
         val ids = "inst lane_([0-9]+) of ExecutionStage".r.findAllMatchIn(circuit).map(_.group(1).toInt).toVector
         assert(ids == (0 until active))

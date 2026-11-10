@@ -221,7 +221,7 @@ class ParallelLinearSpec extends AnyFlatSpec with ChiselScalatestTester {
       val base=ExecutionPlan.build(m)
       val plan=base.stages.head.copy(inputStorage=StorageLayout.ChannelSpaced(5,8))
       val input=values(15); val expected=golden(m,input,tail)
-      test(new BankedExecutionStage(m,plan,p,24 max base.capacity,32,NumericalPrecision.fromSystemProperties))
+      test(new BankedExecutionStage(m,plan,p,24 max base.capacity,32,NumericalPrecision.fromSystemProperties, readReservations = 8))
         .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         case class Reply(data:Vector[BigInt], mask:Vector[Boolean], due:Int)
         dut.clock.setTimeout(0)
@@ -291,7 +291,7 @@ class ParallelLinearSpec extends AnyFlatSpec with ChiselScalatestTester {
       val plan=ExecutionPlan.build(m)
       val rtl=(new ChiselStage).emitChirrtl(Verification.withEnabled(false){
         if(p<=8) new ModelExecutor(m,p)
-        else new BankedExecutionStage(m,plan.stages.head,p,plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties)
+        else new BankedExecutionStage(m,plan.stages.head,p,plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties, readReservations = 8)
       },
         Array("--target-dir",s"build/parallel-linear/structure/p${p}n$n"))
       def count(name:String)=rtl.linesIterator.map(_.trim.split("\\s+")).count(f =>

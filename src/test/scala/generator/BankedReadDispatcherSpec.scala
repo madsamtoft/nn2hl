@@ -12,7 +12,7 @@ import memory._
 
 class BankedLaneDeliveryHarness(p: Int) extends Module {
   val fabric = Module(Profiling.withEnabled(true) { new BankedActivationMemory(17, p, 8, 4) })
-  val dispatcher = Module(new BankedReadDispatcher(17, p, 8))
+  val dispatcher = Module(new BankedReadDispatcher(17, p, 8, readReservations = fabric.slots))
   val io = IO(new Bundle {
     val configure = Input(Bool())
     val configureReady = Output(Bool())
@@ -44,7 +44,7 @@ class BankedReadDispatcherSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "reserved independent lane delivery"
   for (p <- Seq(1, 2, 4, 8)) {
     it should s"hold a stalled lane without blocking other lanes or changing accepted metadata at P=$p" in {
-      test(new BankedReadDispatcher(17, p, 8, 4)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+      test(new BankedReadDispatcher(17, p, 8, readReservations = 4, depth = 4)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         val assigned = Array.fill(p)(0)
         val consumed = Array.fill(p)(0)
         case class Reply(values: Vector[Int], mask: Vector[Boolean], due: Int)
@@ -126,7 +126,7 @@ class BankedReadDispatcherSpec extends AnyFlatSpec with ChiselScalatestTester {
 
   for (p <- Seq(2, 4, 8)) {
     it should s"isolate request reservation from fabric ready and cancel queued work on reset at P=$p" in {
-      test(new BankedReadDispatcher(17, p, 8, 8))
+      test(new BankedReadDispatcher(17, p, 8, readReservations = 4, depth = 8))
         .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
           def request(address: Int, valid: Boolean): Unit = {
             for (l <- 0 until p) {
