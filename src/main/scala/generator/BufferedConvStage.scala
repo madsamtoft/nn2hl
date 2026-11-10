@@ -1,7 +1,9 @@
 package generator
 
 import chisel3._
+import chisel3.experimental.{ChiselAnnotation, annotate}
 import chisel3.util._
+import firrtl.AttributeAnnotation
 import config.{NumericalPrecision, Profiling}
 import config.HardwareConfig._
 import control._
@@ -40,6 +42,13 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
     val group = chiselTypeOf(windows.io.group)
     val position = chiselTypeOf(windows.io.position)
   })) else None
+  replay.foreach { token =>
+    // Keep the selected shared operand cut in fabric. Otherwise synthesis can
+    // absorb it into every lane's DSP A1 register, leaving snapshot selection
+    // and the distributed operand route in the same timing interval again.
+    annotate(new ChiselAnnotation { override def toFirrtl: AttributeAnnotation =
+      AttributeAnnotation(token.operand.toTarget, "dont_touch = \"yes\"") })
+  }
   val replayValid = if (replayPlan.registered) Some(RegInit(false.B)) else None
   val currentValid = replayValid.map(_ && !reset.asBool).getOrElse(windows.io.valid)
   val currentOperand = replay.map(_.operand).getOrElse(windows.io.operand)
