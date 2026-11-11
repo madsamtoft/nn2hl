@@ -361,7 +361,29 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
       when(issued) { needed(slot)(lane) := false.B }
       when(returned.reduce(_ || _)) {
         assert(!arrived(slot)(lane), "Duplicate RAM response")
-        results(slot)(lane) := Mux1H(returned, responseCapture.map(_._4(slot)).getOrElse(responseData))
+        if (pipelinePlan.registerRamResponse) {
+          // A reserved lane has one immutable physical port. Select only within
+          // its static lane half; transaction qualification remains on the enable.
+          val bank = banking.bank(requests(slot).address(lane))
+          val ports = (0 until bankCount).map { b =>
+            if (dualPortActivation) 2 * b + lane / bankCount else b
+          }
+          val captured = responseCapture.get._4(slot)
+          val indexed = VecInit(ports.map(captured(_)))(bank)
+          results(slot)(lane) := indexed
+          Verification {
+            for (port <- 0 until parallelism) {
+              when(returned(port)) {
+                assert(matchesPort(requests(slot).address(lane), lane, port),
+                  "Returned lane must match its immutable physical port")
+              }
+            }
+            assert(Mux1H(returned, captured) === indexed,
+              "Indexed captured response must equal qualified one-hot response")
+          }
+        } else {
+          results(slot)(lane) := Mux1H(returned, responseData)
+        }
         arrived(slot)(lane) := true.B
       }
     }

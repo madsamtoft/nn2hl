@@ -142,7 +142,19 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
     var writeOps = Vector.empty[(Int, Int, Int)]
     var writeCycles = Vector.empty[String]
     private var queuedWrites = Vector.empty[Vector[(Int, Int, Int)]]
+    private var protocolCycles = Vector.empty[String]
     def step(): Unit = {
+      // Include every clock, including stalled valid payloads and idle ready
+      // changes, so baseline/candidate traces detect latency or handshake drift.
+      val response = if (dut.io.response.valid.peek().litToBoolean)
+        s"${dut.io.response.bits.tag.peek().litValue}:${dut.io.response.bits.laneValid.map(_.peek().litValue).mkString(",")}:${dut.io.response.bits.data.map(_.peek().litValue).mkString(",")}" else "-"
+      protocolCycles :+= Seq(cycle.toString, dut.reset.peek().litValue.toString,
+        dut.io.restart.peek().litValue.toString,
+        dut.io.read.valid.peek().litValue.toString, dut.io.read.ready.peek().litValue.toString,
+        dut.io.response.valid.peek().litValue.toString, dut.io.response.ready.peek().litValue.toString,
+        response, dut.io.write.valid.peek().litValue.toString, dut.io.write.ready.peek().litValue.toString,
+        dut.io.committed.peek().litValue.toString, dut.io.completed.peek().litValue.toString,
+        dut.io.sourceIsB.peek().litValue.toString, dut.io.readBusy.peek().litValue.toString).mkString(":")
       val reset = dut.reset.peek().litValue != 0 || dut.io.restart.peek().litToBoolean
       val oldCommitted = dut.io.committed.peek().litValue
       val configure = dut.io.configure.valid.peek().litToBoolean && dut.io.configure.ready.peek().litToBoolean
@@ -275,6 +287,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
     }
     def reads(requests: Vector[Read], values: Map[Int, Int], stall: Boolean): Unit = {
       val startReads = readOps.size
+      val startProtocol = protocolCycles.size
       var sent = 0
       var received = 0
       var ticks = 0
@@ -329,6 +342,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
         .digest(trace.getBytes(java.nio.charset.StandardCharsets.UTF_8)).map(b => f"${b & 255}%02x").mkString
       info(s"READTRACE P=$lanes transactions=$received sha256=$fingerprint")
       info(s"RESPONSETRACE P=$lanes transactions=$received sha256=${traceFingerprint(responses.mkString("|"))}")
+      info(s"PROTOCOLTRACE P=$lanes dual=${dut.dual} transactions=$received sha256=${traceFingerprint(protocolCycles.drop(startProtocol).mkString("|"))}")
     }
     private def traceFingerprint(trace: String): String = java.security.MessageDigest.getInstance("SHA-256")
       .digest(trace.getBytes(java.nio.charset.StandardCharsets.UTF_8)).map(b => f"${b & 255}%02x").mkString
@@ -373,6 +387,32 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
             d.fill(values.toSeq.sortBy(_._1), load = true)
             d.reads(requests.take(3), values, stall = false)
           }
+        }
+    }
+  }
+
+  for (dual <- Seq(false, true); pipeline <- Seq(false, true)) {
+    it should s"select every captured bank with distinct physical-port data dual=$dual pipeline=$pipeline" in {
+      val p = 32
+      val capacity = 2 * p + 1
+      test(Verification.withEnabled(true) { new ObservedBankedMemory(capacity, p, 4, dual, pipeline) })
+        .withAnnotations(testutil.SimulationBackend.select(Seq.empty, "verilator")) { dut =>
+          assert(dut.pipelinePlan.registerRamResponse == pipeline)
+          val d = new Driver(dut, capacity, p)
+          d.initialize()
+          val values = (0 until capacity).map(a => a -> (a * 251 - 8192)).toMap
+          d.fill(values.toSeq.sortBy(_._1), load = true)
+          // Rotate each lane through every bank. Upper-half lanes use a
+          // different row, giving every physical port a distinct return value.
+          val requests = Vector.tabulate(dut.bankCount * 2 + 3) { i =>
+            val addresses = Vector.tabulate(p) { l =>
+              if (i >= dut.bankCount * 2) (l % 3) * dut.bankCount
+              else (l + i) % dut.bankCount + (l / dut.bankCount) * dut.bankCount
+            }
+            Read(addresses, Vector.fill(p)(true), Vector.fill(p)(true), Vector.fill(p)(0), i)
+          }
+          d.reads(requests, values, stall = true)
+          d.reads(requests.reverse, values, stall = false)
         }
     }
   }
