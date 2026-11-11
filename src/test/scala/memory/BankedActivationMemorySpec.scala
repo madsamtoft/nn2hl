@@ -148,7 +148,9 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
       // changes, so baseline/candidate traces detect latency or handshake drift.
       val response = if (dut.io.response.valid.peek().litToBoolean)
         s"${dut.io.response.bits.tag.peek().litValue}:${dut.io.response.bits.laneValid.map(_.peek().litValue).mkString(",")}:${dut.io.response.bits.data.map(_.peek().litValue).mkString(",")}" else "-"
-      protocolCycles :+= Seq(cycle.toString, dut.reset.peek().litValue.toString,
+      val request = if (dut.io.read.valid.peek().litToBoolean)
+        s"${dut.io.read.bits.tag.peek().litValue}:${dut.io.read.bits.address.map(_.peek().litValue).mkString(",")}:${dut.io.read.bits.laneValid.map(_.peek().litValue).mkString(",")}:${dut.io.read.bits.enable.map(_.peek().litValue).mkString(",")}:${dut.io.read.bits.padding.map(_.peek().litValue).mkString(",")}" else "-"
+      protocolCycles :+= Seq(request, cycle.toString, dut.reset.peek().litValue.toString,
         dut.io.restart.peek().litValue.toString,
         dut.io.read.valid.peek().litValue.toString, dut.io.read.ready.peek().litValue.toString,
         dut.io.response.valid.peek().litValue.toString, dut.io.response.ready.peek().litValue.toString,
