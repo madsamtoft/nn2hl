@@ -37,6 +37,8 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
                           pipelining: Boolean = config.MemoryPipelining.enabled) extends Module {
   require(parallelism > 0 && isPow2(parallelism))
   val plan = ExecutionPlan.build(model, chainOperators, eliminateViews)
+  require(!plan.stages.exists(s => s.readSkip || s.saveToSkip || s.skipOnly),
+    "Residual plans are unsupported on the banked path; use P=1")
   val stageControlPlan = config.MemoryPipelining.stageControlPlan(pipelining,
     plan.stages.map(BankedExecutionStage.lanes(_, parallelism)))
   val io = IO(new ModelExecutionIO(parallelism, plan.input.bitWidth, plan.output.bitWidth, plan.stages.size))

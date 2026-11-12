@@ -20,7 +20,9 @@ class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int, skipCapacit
     val resetTensor = Input(Bool())
     // Skip memory handling
     val saveToSkip = Input(Bool()) // Sampled on writeConfig.start
+    val skipOnly = Input(Bool())   // Preserve A/B ownership and contents
     val readSkip = Input(Bool())   // Sampled on read.start
+    val skipReadAddress = Flipped(Valid(UInt(math.max(1, log2Ceil(capacity)).W)))
     val skipData = Output(SInt(dataWidth.W))
   })
   private val memoryA = Module(new TensorMemory(capacity, 1, dataWidth, addressedWrites = true))
@@ -29,7 +31,7 @@ class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int, skipCapacit
 
   if (skipCapacity.isEmpty) {
     when(io.writeConfig.start) {
-      assert(!io.saveToSkip, "Cannot save without Skip memory")
+      assert(!io.saveToSkip && !io.skipOnly, "Cannot save without Skip memory")
     }
     when(io.read.start) {
       assert(!io.readSkip, "Cannot read without Skip memory")
@@ -37,10 +39,15 @@ class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int, skipCapacit
   }
 
   private val saveSkip = RegInit(false.B)
+  private val onlySkip = RegInit(false.B)
   private val useSkip = RegInit(false.B)
   private val startSkipSave = io.writeConfig.start && io.saveToSkip
 
   when(io.writeConfig.start) { saveSkip := io.saveToSkip }
+  when(io.writeConfig.start) {
+    onlySkip := io.skipOnly
+    assert(!io.skipOnly || io.saveToSkip, "Skip-only writes require a Skip destination")
+  }
   when(io.read.start) { useSkip := io.readSkip }
 
   private val mirrorWrite = Mux(io.load.active, saveInputToSkip.B, saveSkip)
@@ -57,7 +64,7 @@ class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int, skipCapacit
   private val canWriteNormal = !mirrorWrite || skipWriteReady
 
   io.load.stream.ready := io.load.active && normalWriteReady && canWriteNormal
-  io.write.stream.ready := !io.load.active && normalWriteReady && canWriteNormal
+  io.write.stream.ready := !io.load.active && Mux(onlySkip, skipWriteReady, normalWriteReady && canWriteNormal)
 
   io.write.completed := io.write.stream.fire && io.write.stream.bits.last
 
@@ -105,16 +112,16 @@ class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int, skipCapacit
   for ((memory, index) <- Seq(memoryA, memoryB).zipWithIndex) {
     val source = sourceIsB === (index == 1).B
     memory.io.length.foreach(_ := lengths(index))
-    memory.io.clear := io.resetTensor || (io.writeConfig.start && !source)
+    memory.io.clear := io.resetTensor || (io.writeConfig.start && !source && !io.skipOnly)
     memory.io.writeLayout.get.enabled := addressed(index)
     memory.io.writeLayout.get.address := io.write.address
-    memory.io.write.valid := io.write.stream.valid && !io.load.active && !source && canWriteNormal
+    memory.io.write.valid := io.write.stream.valid && !io.load.active && !source && canWriteNormal && !onlySkip
     memory.io.write.bits := io.write.stream.bits
     memory.io.read.request := issueRead && source
     memory.io.read.address := io.read.request.address
     memory.io.read.enable := io.read.request.enable
     memory.io.read.release := false.B
-    when(io.writeConfig.start && !source) {
+    when(io.writeConfig.start && !source && !io.skipOnly) {
       lengths(index) := io.writeConfig.length
       addressed(index) := io.writeConfig.addressed
     }
@@ -129,12 +136,12 @@ class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int, skipCapacit
     skip.io.length.foreach(_ := skipLength)
     skip.io.writeLayout.get.enabled := skipAddressed && !io.load.active
     skip.io.writeLayout.get.address := io.write.address
-    skip.io.write.valid := mirrorWrite && normalWriteReady &&
+    skip.io.write.valid := mirrorWrite && (normalWriteReady || (onlySkip && !io.load.active)) &&
       Mux(io.load.active, io.load.stream.valid, io.write.stream.valid)
     skip.io.write.bits := Mux(io.load.active, io.load.stream.bits, io.write.stream.bits)
 
     skip.io.read.request := accepted && useSkip
-    skip.io.read.address := io.read.request.address
+    skip.io.read.address(0) := Mux(io.skipReadAddress.valid, io.skipReadAddress.bits, io.read.request.address(0))
     skip.io.read.enable := io.read.request.enable
     skip.io.read.release := false.B
 
@@ -171,7 +178,7 @@ class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int, skipCapacit
   when(io.write.completed) {
     assert(!io.read.busy || (io.read.out.fire && io.read.out.bits.last),
       "Final write before final input consumption")
-    sourceIsB := !sourceIsB
+    when(!onlySkip) { sourceIsB := !sourceIsB }
   }
   when(io.resetTensor) {
     sourceIsB := false.B
@@ -181,6 +188,7 @@ class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int, skipCapacit
     fetching := false.B
     held := false.B
     saveSkip := false.B
+    onlySkip := false.B
     useSkip := false.B
   }
   StreamChecks.assertStable(io.read.out)

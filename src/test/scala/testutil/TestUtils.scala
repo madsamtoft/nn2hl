@@ -234,6 +234,7 @@ object TestUtils {
       case node: ReshapeNode => TensorInfo(node.outputShape, input.bits, input.signed)
       case node: SoftmaxNode => TensorInfo(node.outputShape, node.output.bits, node.output.signed)
       case node: TanhNode => TensorInfo(node.outputShape, node.output.bits, node.output.signed)
+      case node: AddNode => TensorInfo(node.outputShape, node.output.bits, node.output.signed)
       case other => throw new IllegalArgumentException(s"Unsupported node type '${other.nodeType}'")
     }
   }

@@ -11,7 +11,9 @@ def order_nodes(model_json):
     available = {model_input["name"] for model_input in model_json["inputs"]}
     ordered = []
     while remaining:
-        ready = [node for node in remaining if get_node_tensor(node, "input") in available]
+        ready = [node for node in remaining if all(t in available for t in
+                 ([v["tensor"] for v in node["inputs"]] if node["type"] == "Add"
+                  else [get_node_tensor(node, "input")]))]
         if not ready:
             raise ValueError("Could not resolve source model graph")
         for node in ready:
@@ -24,6 +26,11 @@ def expand_nodes(model_json):
     nodes = []
     for node in model_json["nodes"]:
         name = node["name"]
+        if node["type"] == "Add":
+            nodes.append({"name": name, "type": "Add", "input_tensor": node["inputs"][0]["tensor"],
+                          "skip_tensor": node["inputs"][1]["tensor"],
+                          "output_tensor": get_node_tensor(node, "output"), "source": node})
+            continue
         input_tensor = get_node_tensor(node, "input",)
         output_tensor = get_node_tensor(node, "output",)
         if node["type"] == "Requantize":
@@ -79,16 +86,18 @@ def strip_batch(values):
     else: return values
 
 def generate_node_references(model_json, parameters, quantized_tensors, output_directory, test_index, config):
-    from .operators import NODE_HANDLERS
+    from .operators import NODE_HANDLERS, add_reference
     input_name = model_json["inputs"][0]["name"]
     values = {input_name: strip_batch(quantized_tensors[input_name])}
 
-    for node in expand_nodes(model_json):
+    for node in expand_nodes({**model_json, "nodes": order_nodes(model_json)}):
         input_tensor = node["input_tensor"]
         if input_tensor not in values:
             raise ValueError(f"No value available for node '{node['name']}' ", f"input tensor '{input_tensor}'")
 
         handler = NODE_HANDLERS.get(node["type"].lower())
+        if node["type"] == "Add":
+            handler = lambda inputs, n, params, cfg: add_reference(inputs, values[n["skip_tensor"]], n, cfg)
         if handler is None: raise ValueError(f"Unsupported node type: {node['type']}")
 
         input_values = values[input_tensor]

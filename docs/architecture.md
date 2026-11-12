@@ -33,8 +33,11 @@ parsing, `NodeSemantics`, `NodeBuilder` and references; change only required lay
 
 ## Current execution constraints
 
-- `ExecutionPlan` requires one input/output, batch size 1 and one live tensor
-  chain. Branches/skip connections need lifetime allocation beyond two buffers.
+- `ExecutionPlan` requires one input/output and batch size 1. P=1 supports a
+  live A/B chain plus one nonoverlapping residual Skip tensor. Projection
+  branches must fit one stored stage (one head plus activation/requantization
+  and views). Other branch graphs require a tensor-lifetime allocator.
+- Residual plans are rejected on the banked P>1 path until it supports Skip routing.
 - P is a positive power of two and bounds compute replication. `config.mk`
   defaults to P=1, retaining its scheduler/cycles. Banked P=2/4/8 uses scalar
   Conv/Linear/MaxPool/sequential chains with partitioned banks. Zero-work lanes
@@ -70,6 +73,14 @@ reset operators while inactive and wait for pipeline drain/final-write acceptanc
 The banked path retains whole-buffer ownership with the physical commit barrier
 in [activation banking and completion](#activation-banking-and-completion).
 
+For residual Add, the planner materializes the named identity tensor and mirrors
+its committed writes into an optional Skip bank. A projection writes only Skip,
+including its final quantization, leaving A/B ownership and layout intact for
+the main branch. Both destinations complete on the final accepted write. Add
+reads A/B and Skip in one transaction; their traversals advance together but use
+separate physical addresses when channel spacing differs. Held RAM responses
+retain both operands under backpressure. Skip lifetimes cannot overlap.
+
 Direct `TensorStreamPort` connections retain each operator's registers,
 backpressure and numerical operations. Grouping never fuses rounding, saturation
 or zero-point conversions. Conv's destination counter advances on final-stream
@@ -81,7 +92,7 @@ accepted writes, preserving channel spacing through element-wise tails.
 
 | Capability | Operators | Planning rule |
 | --- | --- | --- |
-| Memory-backed | Conv, Linear, MaxPool, Softmax | Start a stage with matching traversal; Softmax uses three source passes |
+| Memory-backed | Conv, Linear, MaxPool, Softmax, Add | Start a stage with matching traversal; Softmax uses three source passes; scalar Add pairs A/B and Skip |
 | Element-wise | ReLU, Requantize, Tanh | Append to a non-layout stage or start a sequential-only stage; preserve row-major order, shape, `laneValid` and `last`; width may change |
 | Logical view | Flatten, Reshape | Preserve order/storage; retain stored compaction when the consumer cannot traverse the layout |
 
@@ -256,6 +267,7 @@ activation or parameter-lane banking.
 | Conv/Linear | Signed INT8 operands, INT32 bias/accumulation; direct quantized multiplication assumes symmetric QAT. Arbitrary asymmetric input/weight zero points are not established |
 | ReLU / MaxPool / views | Clamp at zero / select integer values / preserve order |
 | Requantize | Subtract input zero point, fixed-point multiply, nearest/ties-even runtime rounding, add output zero point, saturate |
+| Add (P=1) | Center both signed INT8/16/32 operands, multiply by their own scale/output-scale ratios, widen and sum, round once ties-even, add output zero point and saturate; fused ReLU clamps at output zero point |
 | Softmax / Tanh | Full-group quantized exponentials and rounded integer normalization / hardware lookup table |
 
 Software Conv/Linear accumulates in INT64 then casts to INT32; hardware has finite

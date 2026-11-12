@@ -9,6 +9,11 @@ import interfaces._
 /** Test wiring around the actual shared memory handler, never a mock read wrapper. */
 object HandlerHarness {
   def defaults(handler: MemoryHandler): Unit = {
+    handler.io.saveToSkip := false.B
+    handler.io.skipOnly := false.B
+    handler.io.readSkip := false.B
+    handler.io.skipReadAddress.valid := false.B
+    handler.io.skipReadAddress.bits := 0.U
     handler.io.load.active := false.B
     handler.io.load.stream.valid := false.B
     handler.io.load.stream.bits := 0.U.asTypeOf(handler.io.load.stream.bits)
@@ -70,8 +75,6 @@ class OperatorStorage(pattern: AccessPattern, outputElements: Int,
   val state = RegInit(load)
   val handler = Module(new MemoryHandler(capacity, storageWidth, pattern.elements))
   HandlerHarness.defaults(handler)
-  handler.io.saveToSkip := false.B
-  handler.io.readSkip := false.B
   handler.io.load.active := state === load
   handler.io.load.stream.valid := io.in.valid
   handler.io.load.stream.bits := io.in.bits

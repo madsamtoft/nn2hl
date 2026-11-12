@@ -3,7 +3,7 @@ package generator
 import chisel3._
 import config.{MemoryPipelining, NumericalPrecision}
 import interfaces._
-import model.QuantizedModel
+import model.{AddNode, QuantizedModel}
 import stream.TensorStream
 
 object ExecutionStage {
@@ -26,6 +26,10 @@ class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
   })
   val convParameters = if (externalConv) Some(IO(Input(new ScalarParameterResponse(
     config.HardwareConfig.weightBitWidth, config.HardwareConfig.biasBitWidth)))) else None
+  val skipData = plan.head.node match {
+    case n: AddNode => Some(IO(Input(SInt(n.input2.bits.W))))
+    case _ => None
+  }
   private val active = RegInit(false.B)
   io.control.busy := active
   io.control.done := active && io.out.fire && io.out.bits.last
@@ -48,7 +52,18 @@ class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
     inputPort.bits := io.in.bits
     io.in.ready := inputPort.ready && active
     val input = TraversalTensor(inputPort, plan.head.input.shape, plan.input.bitWidth, parallelism)
-    val first = if (plan.hasMemoryOperator) {
+    val first = if (skipData.isDefined) {
+      require(parallelism == 1, "Residual Add is supported only at P=1")
+      val node = plan.head.node.asInstanceOf[AddNode]
+      val add = Module(new operators.QuantizedAdd(node, precision.requantizeFractionalBits))
+      add.skip := skipData.get
+      add.io.in.valid := inputPort.valid
+      inputPort.ready := add.io.in.ready
+      add.io.in.bits.data := inputPort.bits.data
+      add.io.in.bits.laneValid := inputPort.bits.laneValid
+      add.io.in.bits.last := inputPort.bits.last
+      StreamTensor(add.io.out, node.outputShape, node.output.bits, 1)
+    } else if (plan.hasMemoryOperator) {
       NodeBuilder.buildTraversalNode(model, plan.head.node, input, parallelism, precision, linearLane, convParameters)
     } else {
       val port = Wire(new TensorStreamPort(parallelism, plan.input.bitWidth))

@@ -91,7 +91,7 @@ class ResidualExecutionPlanSpec extends AnyFlatSpec {
     assert(error.getMessage.contains("Skip tensor 'skip' must have the same shape as the A/B tensor"))
   }
 
-  it should "reject equal-shaped Skip operands with different physical read addresses" in {
+  it should "retain separate address mappings for equal-shaped Skip operands" in {
     val conv = base.nodes.collectFirst { case n: ConvNode => n }.get
     val prefix = fixture(Seq(conv, ReLUNode("main", conv.outputTensor, "main")),
       input = base.inputs.head.shape.tail, bits = 32)
@@ -100,12 +100,10 @@ class ResidualExecutionPlanSpec extends AnyFlatSpec {
     assert(prefixPlan.stages.head.outputStorage == StorageLayout.ChannelSpaced(9, 16))
     assert(prefixPlan.stages.last.outputStorage == StorageLayout.Packed)
     val node = add("main", conv.outputTensor, bits = 32)
-    val error = intercept[IllegalArgumentException] {
-      ExecutionPlan.build(fixture(prefix.nodes :+ node, input = prefix.inputs.head.shape.tail, bits = 32),
-        chainOperators = false)
-    }
-    assert(error.getMessage.contains(s"Skip tensor '${conv.outputTensor}' storage must match A/B input storage"))
-    assert(error.getMessage.contains("both operands share a physical read address"))
+    val plan = ExecutionPlan.build(fixture(prefix.nodes :+ node, input = prefix.inputs.head.shape.tail, bits = 32),
+      chainOperators = false)
+    assert(plan.stages.last.inputStorage == StorageLayout.Packed)
+    assert(plan.stages.last.skipStorage.contains(StorageLayout.ChannelSpaced(9, 16)))
   }
 
   it should "reject a second Skip saved before the first Add consumes its tensor" in {
@@ -115,6 +113,27 @@ class ResidualExecutionPlanSpec extends AnyFlatSpec {
     // The first residual is valid; appending the second Add introduces only the lifetime overlap.
     val first = ExecutionPlan.build(fixture(nodes.init), chainOperators = false)
     assert(first.stages.count(_.saveToSkip) == 1 && first.stages.count(_.readSkip) == 1)
+    val error = intercept[IllegalArgumentException] {
+      ExecutionPlan.build(fixture(nodes), chainOperators = false)
+    }
+    assert(error.getMessage.contains("Skip lifetime for 'skip2' overlaps the preceding Skip lifetime"))
+  }
+
+  it should "materialize a saved view even when view elimination and chaining are enabled" in {
+    val flat = Seq(shape.product)
+    val nodes = Seq(ReLUNode("seed", "input", "seed"),
+      FlattenNode("saved_view", "seed", "skip", flat, FlattenAttributes(1)),
+      ReLUNode("main", "skip", "main"), add("main", "skip", outputShape = flat))
+    val plan = ExecutionPlan.build(fixture(nodes, output = flat), chainOperators = true, eliminateViews = true)
+    val saved = plan.stages.filter(_.saveToSkip)
+    assert(saved.size == 1 && saved.head.nodes.last.node.outputTensor == "skip")
+    assert(plan.stages.last.readSkip)
+  }
+
+  it should "reject a projection overwriting a still-live identity Skip" in {
+    val nodes = Seq(ReLUNode("save1", "input", "skip1"),
+      ReLUNode("projection", "skip1", "skip2"), ReLUNode("main", "skip1", "main"),
+      add("main", "skip1", "sum1"), add("sum1", "skip2", "sum2").copy(name = "/Add_1"))
     val error = intercept[IllegalArgumentException] {
       ExecutionPlan.build(fixture(nodes), chainOperators = false)
     }

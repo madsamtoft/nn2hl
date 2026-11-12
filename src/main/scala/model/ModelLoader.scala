@@ -17,7 +17,8 @@ object ModelLoader {
       if (remaining.isEmpty) {
         ordered
       } else {
-        val ready = remaining.filter(node => available.contains(node.inputTensor))
+        // Retain each producer's lowering before another ready branch head.
+        val ready = remaining.filter(node => node.inputTensors.forall(available.contains)).take(1)
         require(ready.nonEmpty, s"Could not resolve model graph. Remaining nodes: ${
           remaining.map(node => s"${node.name} <- ${node.inputTensor}").mkString(", ")
         }")
@@ -75,13 +76,27 @@ object ModelLoader {
     var remaining = jsonNodes.toVector
 
     while (remaining.nonEmpty) {
-      val ready = remaining.filter { json => tensorShapes.contains(nodeTensor(json, "input")) }
+      val ready = remaining.filter { json =>
+        if (string(json, "type") == "Add") {
+          val operands = array(json, "inputs")
+          require(operands.size == 2, "Add requires exactly two operands")
+          operands.forall(v => tensorShapes.contains(string(v, "tensor")))
+        }
+        else tensorShapes.contains(nodeTensor(json, "input"))
+      }
       require(ready.nonEmpty, s"Could not resolve node shapes. Remaining nodes: ${remaining.map(json => string(json, "name")).mkString(", ")}")
 
       ready.foreach { json =>
-        val inputTensor = nodeTensor(json, "input")
+        val inputTensor = if (string(json, "type") == "Add") string(array(json, "inputs").head, "tensor")
+          else nodeTensor(json, "input")
         val inputShape = tensorShapes(inputTensor)
-        val nodes = parseNode(json, inputShape)
+        val nodes = if (string(json, "type") == "Add") {
+          val operands = array(json, "inputs").map(parseQuantizedTensor)
+          require(operands.size == 2, "Add requires exactly two operands")
+          require(tensorShapes(operands(1).tensor) == inputShape, s"${string(json, "name")}: Add operands must have equal shapes")
+          Seq(AddNode(string(json, "name"), operands.head, operands(1), parseQuantizedTensor(json \ "output"),
+            inputShape, optionalString(json, "activation")))
+        } else parseNode(json, inputShape)
         var currentShape = inputShape
 
         nodes.foreach { node =>
@@ -93,6 +108,7 @@ object ModelLoader {
             case node: ReshapeNode => node.outputShape
             case node: SoftmaxNode => node.outputShape
             case node: TanhNode => node.outputShape
+            case node: AddNode => node.outputShape
             case _: ReLUNode => currentShape
             case _: RequantizeNode => currentShape
             case other => throw new IllegalArgumentException(s"Unsupported node type '${other.nodeType}'")

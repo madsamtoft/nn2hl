@@ -9,6 +9,11 @@ class MemoryHandlerSpec extends AnyFlatSpec with ChiselScalatestTester {
 
   it should "route all operations, swap only on final writes and reuse both memories" in {
     test(new MemoryHandler(32, 16, 4)).withAnnotations(testutil.SimulationBackend.select(Seq(WriteVcdAnnotation))) { dut =>
+      dut.io.saveToSkip.poke(false.B)
+      dut.io.skipOnly.poke(false.B)
+      dut.io.readSkip.poke(false.B)
+      dut.io.skipReadAddress.valid.poke(false.B)
+      dut.io.skipReadAddress.bits.poke(0.U)
       dut.io.load.active.poke(true.B)
       dut.io.load.stream.valid.poke(false.B)
       dut.io.load.stream.bits.laneValid(0).poke(true.B)
