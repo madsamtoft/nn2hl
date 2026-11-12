@@ -46,3 +46,8 @@ def extract_layer(node, context):
         "output": output_quant,
         "attributes": extract_attributes(node),
     }
+
+def extract_matmul(node, context):
+    if len(node.input) != 2:
+        raise ValueError(f"MatMul at '{node.name}' requires exactly two operands")
+    return extract_layer(node, context)

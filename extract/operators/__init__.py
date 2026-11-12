@@ -3,7 +3,7 @@
 from .activations import ACTIVATION_TYPES, extract_activation
 from .context import ExtractionContext
 from .elementwise import extract_add
-from .layers import extract_layer
+from .layers import extract_layer, extract_matmul
 from .pooling import extract_max_pool
 from .shapes import extract_flatten, extract_reshape
 from ..graph import extract_inputs, get_consumer_map, get_producer_map, resolve_hardware_source
@@ -19,6 +19,7 @@ OPERATOR_EXTRACTORS = {
     "Gemm": extract_layer,
     "MaxPool": extract_max_pool,
     "Reshape": extract_reshape,
+    "MatMul": extract_matmul,
 }
 
 def _tensor_name(value):

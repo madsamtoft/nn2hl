@@ -9,6 +9,7 @@ from .mnist import MNISTCNN
 from .small_resnet import SmallResNet
 from .denoising_cnn import DenoisingCNN
 from .gan import GAN, Generator, Discriminator
+from .simple_tensor import SimpleTensor
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,7 @@ MODEL_SPECS = {
     "denoising_cnn": ModelSpec(DenoisingCNN, ("mnist",)),
     "gan_generator": ModelSpec(Generator, ("mnist",)),
     "gan_discriminator": ModelSpec(Discriminator, ("mnist",)),
+    "simple_tensor" : ModelSpec(SimpleTensor, ("mnist",))
 }
 
 
