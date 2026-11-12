@@ -3,10 +3,12 @@
 from .activations import ACTIVATION_TYPES, extract_activation
 from .context import ExtractionContext
 from .elementwise import extract_add
-from .layers import extract_layer, extract_matmul
+from .layers import extract_layer
+from .matmul import extract_matmul, projection_bias
+from .attention import extract_layer_norm, extract_mul, extract_transpose
 from .pooling import extract_max_pool
 from .shapes import extract_flatten, extract_reshape
-from ..graph import extract_inputs, get_consumer_map, get_producer_map, resolve_hardware_source
+from ..graph import extract_inputs, get_consumer_map, get_producer_map, get_initializer_map, resolve_hardware_source
 from ..quantization import make_quantization_description, quantization_parameters
 
 IGNORED_OPERATOR_TYPES = {"Identity", "Constant", "QuantizeLinear", "DequantizeLinear"}
@@ -20,6 +22,9 @@ OPERATOR_EXTRACTORS = {
     "MaxPool": extract_max_pool,
     "Reshape": extract_reshape,
     "MatMul": extract_matmul,
+    "Transpose": extract_transpose,
+    "Mul": extract_mul,
+    "LayerNormalization": extract_layer_norm,
 }
 
 def _tensor_name(value):
@@ -49,6 +54,10 @@ def extract_hardware_nodes(model, quantization, parameters, output_aliases=None)
     producers = get_producer_map(model)
     consumers = get_consumer_map(model)
     context = ExtractionContext(model, producers, consumers, quantization, parameters)
+    initializers = get_initializer_map(model)
+    fused_biases = {terminal.output[0] for node in model.graph.node if node.op_type == "MatMul"
+                    for terminal, bias in [projection_bias(node, producers, consumers, initializers)]
+                    if bias is not None}
     fused_relus = {
         consumers[node.output[0]][0].output[0]
         for node in model.graph.node
@@ -91,6 +100,8 @@ def extract_hardware_nodes(model, quantization, parameters, output_aliases=None)
             continue
         if node.op_type == "Relu" and node.output[0] in fused_relus:
             continue
+        if node.op_type == "Add" and node.output[0] in fused_biases:
+            continue
 
         extractor = OPERATOR_EXTRACTORS.get(node.op_type)
         if extractor is None:
@@ -98,6 +109,8 @@ def extract_hardware_nodes(model, quantization, parameters, output_aliases=None)
 
         description = extractor(node, context)
         input_alias = aliases.get(node.input[0])
+        if node.op_type == "Mul":
+            input_alias = next(aliases[name] for name in node.input if name in aliases)
         if "inputs" in description:
             description["inputs"] = [make_quantization_description(aliases[name], formats)
                                      for name in node.input]
@@ -105,7 +118,7 @@ def extract_hardware_nodes(model, quantization, parameters, output_aliases=None)
             description["input"] = (make_quantization_description(input_alias, formats)
                                     if isinstance(description["input"], dict) else input_alias)
         output = _tensor_name(description["output"])
-        if node.op_type in {"Flatten", "Reshape", "MaxPool", "Relu"}:
+        if node.op_type in {"Flatten", "Reshape", "MaxPool", "Relu", "Transpose"}:
             formats[output] = dict(formats[input_alias])
             if isinstance(description["output"], dict):
                 description["output"] = make_quantization_description(output, formats)

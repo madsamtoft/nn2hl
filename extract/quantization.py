@@ -8,6 +8,7 @@ from .graph import (
     resolve_initializer,
     resolve_quantized_source,
     scalar_value,
+    extract_attributes,
 )
 
 def quantization_parameters(node, model):
@@ -37,11 +38,15 @@ def extract_quantization(model):
         if scale_array is None or zero_point_array is None:
             continue
 
+        if not np.all(np.isfinite(scale_array)) or not np.all(scale_array > 0):
+            raise ValueError(f"Quantizer '{node.name}' requires positive finite scales")
         quantization[data_name] = {
-            "scale": scalar_value(scale_array),
-            "zero_point": scalar_value(zero_point_array),
+            "scale": scalar_value(scale_array) if scale_array.size == 1 else scale_array.tolist(),
+            "zero_point": scalar_value(zero_point_array) if zero_point_array.size == 1 else zero_point_array.tolist(),
             "type": str(zero_point_array.dtype),
         }
+        if scale_array.size > 1:
+            quantization[data_name]["axis"] = extract_attributes(node).get("axis", 1)
     return quantization
 
 def make_quantization_description(tensor_name, quantization):
@@ -57,6 +62,7 @@ def make_quantization_description(tensor_name, quantization):
         "signed": np.issubdtype(dtype, np.signedinteger),
         "scale": q["scale"],
         "zero_point": q["zero_point"],
+        **({"axis": q["axis"]} if "axis" in q else {}),
     }
 
 def make_input_quantization_description(tensor_name, producers, quantization):

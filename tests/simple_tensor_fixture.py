@@ -1,4 +1,4 @@
-"""Disposable SimpleTensor QAT/export/extraction and integer-oracle fixture."""
+"""Disposable SimpleTensor QAT/export/extraction fixture with native MatMul layout."""
 import contextlib
 import io
 import json
@@ -15,10 +15,21 @@ import torch
 from extract.graph import get_producer_map, resolve_quantized_source
 from extract.pipeline import extract_model
 from training.export import save_artifacts
-from training.models.simple_tensor import SimpleTensor
 from training.quantization import prepare_qat
-from verification.reference.graph import generate_node_references
 from verification.reference.io import read_hex
+from torch import nn
+
+
+class SimpleTensor(nn.Module):
+    """Small constant-weight MatMul fixture, independent of registered models."""
+
+    def __init__(self):
+        super().__init__()
+        self.weight = nn.Parameter(torch.empty(784, 10))
+        nn.init.xavier_uniform_(self.weight)
+
+    def forward(self, x):
+        return torch.flatten(x, 1) @ self.weight
 
 
 def generate(destination):
@@ -55,36 +66,32 @@ def generate(destination):
                    for n in graph.graph.node)
         directory = destination / "simple_tensor_int8"
         description = extract_model(path, directory)
-        assert [n["type"] for n in description["nodes"]] == ["Flatten", "Linear"]
-        linear = description["nodes"][1]
-        assert linear["weight"]["shape"] == [10, 784]
-        assert linear["attributes"] == {"alpha": 1., "beta": 1., "transB": 1}
+        assert [n["type"] for n in description["nodes"]] == ["Flatten", "MatMul"]
+        multiply = description["nodes"][1]
+        assert multiply["weight"]["shape"] == [784, 10]
+        assert multiply["weight"]["name"] == "weight"
+        assert multiply["attributes"] == {}
+        assert "bias" not in multiply
+        assert set(description["parameters"]) == {"weight"}
         parameters = {name: read_hex(directory / p["file"], p["bits"], p["signed"]).reshape(p["shape"])
                       for name, p in description["parameters"].items()}
         q = description["quantization"]["weight"]
         onnx_weight = onnx.numpy_helper.to_array(next(i for i in graph.graph.initializer if i.name == "weight"))
         weight_if_of = np.clip(np.round(onnx_weight.astype(np.float64) / q["scale"]) + q["zero_point"],
                                -128, 127).astype(np.int64)
-        np.testing.assert_array_equal(parameters[linear["weight"]["name"]], weight_if_of.T)
-        assert linear["weight"]["scale"] == q["scale"]
-        assert linear["weight"]["zero_point"] == q["zero_point"]
-        assert not parameters[linear["bias"]["name"]].any()
+        np.testing.assert_array_equal(parameters["weight"], weight_if_of)
+        assert multiply["weight"]["scale"] == q["scale"]
+        assert multiply["weight"]["zero_point"] == q["zero_point"]
         cases = []
-        for index, positions in enumerate(([0, 17, 783], [1, 392, 781])):
+        for positions in ([0, 17, 783], [1, 392, 781]):
             values = np.zeros(784, dtype=np.int8)
             values[list(positions)] = [13, -7, 3]
             expected_accumulator = values.astype(np.int64) @ weight_if_of
-            # The common reshape-without-transpose bug must give a different answer.
+            # Check native serialized layout against the original ONNX initializer.
+            np.testing.assert_array_equal(values.astype(np.int64) @ parameters["weight"], expected_accumulator)
             assert not np.array_equal(expected_accumulator,
                                       weight_if_of.reshape(10, 784) @ values.astype(np.int64))
-            tensors = generate_node_references(description, parameters,
-                {"input": values.reshape(1, 1, 28, 28)}, destination / "references", index,
-                {"requantize_fractional_bits": 32, "softmax_fractional_bits": 24})
-            np.testing.assert_array_equal(tensors["/MatMul_accumulator"], expected_accumulator)
-            expected = tensors[description["outputs"][0]["tensor"]].reshape(-1)
-            assert len(set(expected.tolist())) >= 3
-            cases.append({"input": values.tolist(), "expected": expected.tolist(),
-                          "accumulator": expected_accumulator.tolist()})
+            cases.append({"input": values.tolist(), "accumulator": expected_accumulator.tolist()})
         result = {"model": str(directory / "model.json"), "cases": cases}
         (destination / "fixture.json").write_text(json.dumps(result, indent=2) + "\n")
         return result

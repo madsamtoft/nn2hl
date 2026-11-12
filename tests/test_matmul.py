@@ -10,8 +10,7 @@ from torch.ao.quantization import FakeQuantize
 
 from ci.generate_models import Graph
 from extract.pipeline import extract_model
-from simple_tensor_fixture import generate
-from training.models.simple_tensor import SimpleTensor
+from simple_tensor_fixture import SimpleTensor, generate
 from training.quantization import prepare_qat
 from verification.reference.io import read_hex
 
@@ -28,12 +27,12 @@ class ConstantMatMulTest(unittest.TestCase):
         self.assertIsInstance(prepared.get_submodule(output_quant.target), FakeQuantize)
         self.assertEqual(list(dict(prepared.named_parameters())), ["weight"])
 
-    def test_simple_tensor_qat_export_extraction_and_integer_reference(self):
+    def test_simple_tensor_qat_export_and_native_matmul_extraction(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = generate(tmp)
             self.assertEqual(len(result["cases"]), 2)
 
-    def test_runtime_rhs_and_non_matrix_weights_are_rejected(self):
+    def test_runtime_rhs_is_retained_and_non_matrix_constant_is_rejected(self):
         for runtime in (True, False):
             with self.subTest(runtime=runtime), tempfile.TemporaryDirectory() as tmp:
                 graph = Graph([1, 3])
@@ -49,8 +48,14 @@ class ConstantMatMulTest(unittest.TestCase):
                     model.graph.initializer.remove(initializer)
                     model.graph.input.append(onnx.helper.make_tensor_value_info("weight", onnx.TensorProto.FLOAT, [3, 2]))
                     onnx.save(model, path)
-                with self.assertRaisesRegex(ValueError, "constant initializer.*runtime" if runtime else "rank-2"):
-                    extract_model(path, Path(tmp) / "extracted")
+                    description = extract_model(path, Path(tmp) / "extracted")
+                    multiply, = description["nodes"]
+                    self.assertEqual([x["tensor"] for x in multiply["inputs"]], ["input", "weight"])
+                    self.assertNotIn("weight", multiply)
+                    self.assertEqual(description["parameters"], {})
+                else:
+                    with self.assertRaisesRegex(ValueError, "rank-2"):
+                        extract_model(path, Path(tmp) / "extracted")
 
     def test_conv_gemm_weights_and_bias_remain_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -89,10 +94,13 @@ class ConstantMatMulTest(unittest.TestCase):
             graph.save(path, [1, 3])
             description = extract_model(path, root / "extracted")
             matmul, gemm = description["nodes"]
-            self.assertEqual([matmul["type"], gemm["type"]], ["Linear", "Linear"])
+            self.assertEqual([matmul["type"], gemm["type"]], ["MatMul", "Linear"])
             self.assertEqual(matmul["activation"], "relu")
+            self.assertEqual(matmul["weight"]["name"], "shared_weight")
+            self.assertNotIn("bias", matmul)
+            self.assertEqual(matmul["attributes"], {})
             self.assertEqual(gemm["weight"]["name"], "shared_weight")
-            for node, expected in ((matmul, original.T * 2), (gemm, original * 2)):
+            for node, expected in ((matmul, original * 2), (gemm, original * 2)):
                 p = node["weight"]
                 actual = read_hex(root / "extracted" / p["file"], p["bits"], p["signed"]).reshape(p["shape"])
                 np.testing.assert_array_equal(actual, expected)

@@ -133,7 +133,26 @@ it does not change banking or parameter storage.
 | Layer | Support |
 | --- | --- |
 | Scala model nodes | Conv, Linear (ONNX Gemm), Flatten, MaxPool, Reshape, Softmax, Tanh, explicit signed-INT8 Requantize |
-| Extraction-only node types | Add, LeakyRelu, Sigmoid, standalone Relu; extraction success does not establish hardware support |
+| Extraction-only node types | Constant-weight and runtime MatMul, Transpose, scalar Mul, LayerNormalization, Add, LeakyRelu, Sigmoid, standalone Relu; extraction success does not establish hardware support |
+
+Constant-weight MatMul retains its ONNX identity and row-major `[IF,OF]` weight
+storage. Its description carries input/weight quantization, INT32 accumulation
+and output requantization, plus a bias when ONNX emits a following constant-bias
+Add for a token-wise projection. Constant Q/DQ weight transposes are folded into
+separate parameter layouts, preserving scales, zero points and per-channel axes.
+Runtime MatMul retains both activation operands; activation Transpose retains its
+permutation. LayerNormalization retains its axis, epsilon, statistics precision
+and floating affine parameters. Dedicated Scala parsing, hardware and integer
+reference support remain to be implemented for these extraction-only operations;
+MatMul is not lowered to Linear.
+
+`simple_transformer` uses an explicit single-head, zero-dropout post-norm encoder
+so FX QAT observes Q/K/V and output projections, both attention MatMuls, scaling,
+Softmax, residual Adds and LayerNorm boundaries. Matched-weight output and input
+gradient tests compare it with `nn.TransformerEncoderLayer`; the latter exports
+packed Q/K/V slicing and shape arithmetic while leaving attention weights without
+the required QAT metadata. LayerNorm's affine parameters remain floating values;
+its activation input and output carry observed integer formats.
 
 Conv/Linear metadata expands fused ReLU/requantization into separate execution
 nodes. Changed activation Q/DQ formats become ordered Requantize nodes, including
