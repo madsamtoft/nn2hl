@@ -12,6 +12,54 @@ from .graph import (
     scalar_value,
 )
 from .serialization import sanitize_name, write_hex
+from .quantization import make_input_quantization_description
+
+def matmul_parameter_names(node):
+    # Separate storage per use: the ONNX initializer can also feed Conv/Gemm.
+    return f"{node.output[0]}__matmul_weight", f"{node.output[0]}__matmul_bias"
+
+def matmul_weight_source(node, model, producers):
+    if len(node.input) != 2:
+        raise ValueError(f"MatMul at '{node.name}' requires exactly two operands")
+    name = resolve_hardware_source(node.input[1], producers)
+    initializers = get_initializer_map(model)
+    if name not in initializers:
+        raise ValueError(
+            f"MatMul at '{node.name}' requires a constant initializer as its right operand; "
+            f"runtime or computed right operand '{name}' is unsupported"
+        )
+    if initializers[name].ndim != 2:
+        raise ValueError(f"MatMul at '{node.name}' requires a rank-2 [IF,OF] weight")
+    return name
+
+def export_matmul_parameters(model, quantization, output_dir, parameters):
+    producers = get_producer_map(model)
+    initializers = get_initializer_map(model)
+    for node in model.graph.node:
+        if node.op_type != "MatMul":
+            continue
+        source = matmul_weight_source(node, model, producers)
+        # Require the QAT format instead of inventing quantization at extraction.
+        input_quant = make_input_quantization_description(node.input[0], producers, quantization)
+        weight_quant = make_input_quantization_description(node.input[1], producers, quantization)
+        if source not in parameters:
+            raise ValueError(f"MatMul at '{node.name}' requires a quantized constant weight '{source}'")
+        weight_name, bias_name = matmul_parameter_names(node)
+        if any(name in parameters or name in initializers for name in (weight_name, bias_name)):
+            raise ValueError(f"MatMul at '{node.name}' has colliding generated parameter names")
+        metadata = parameters[source]
+        array = initializers[source].astype(np.float64)
+        limits = np.iinfo(np.dtype(metadata["type"]))
+        quantized = np.clip(np.round(array / metadata["scale"]) + metadata["zero_point"],
+                            limits.min, limits.max).astype(metadata["type"]).T.copy()
+        filename = f"{sanitize_name(weight_name)}.hex"
+        write_hex(quantized, output_dir / filename, metadata["bits"])
+        parameters[weight_name] = {**metadata, "file": filename, "shape": list(quantized.shape)}
+        # Linear model parsing, parameter banks and the integer reference require bias.
+        parameters[bias_name] = export_bias(
+            bias_name, input_quant["scale"], weight_quant["scale"],
+            {bias_name: np.zeros(quantized.shape[0])}, output_dir,
+        )
 
 def export_bias(bias_name, input_scale, weight_scale, initializers, output_dir):
     if bias_name not in initializers:

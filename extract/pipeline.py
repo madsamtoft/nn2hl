@@ -15,7 +15,7 @@ from .graph import (
     resolve_hardware_source,
 )
 from .operators import extract_hardware_nodes
-from .parameters import export_biases, export_parameters
+from .parameters import export_biases, export_matmul_parameters, export_parameters
 from .paths import validate_paths
 from .quantization import extract_quantization
 
@@ -52,6 +52,7 @@ def extract_model(onnx_path, output_dir):
 
     parameters = export_parameters(model, output_dir)
     export_biases(model, initializers, quantization, output_dir, parameters)
+    export_matmul_parameters(model, quantization, output_dir, parameters)
     output_aliases = {}
     hardware_nodes = extract_hardware_nodes(model, quantization, parameters, output_aliases)
     export_operators(hardware_nodes, output_dir)

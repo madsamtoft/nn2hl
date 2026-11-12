@@ -52,7 +52,7 @@ def extract_hardware_nodes(model, quantization, parameters, output_aliases=None)
     fused_relus = {
         consumers[node.output[0]][0].output[0]
         for node in model.graph.node
-        if node.op_type in {"Conv", "Gemm", "Add"}
+        if node.op_type in {"Conv", "Gemm", "MatMul", "Add"}
         and len(consumers.get(node.output[0], [])) == 1
         and consumers[node.output[0]][0].op_type == "Relu"
     }
