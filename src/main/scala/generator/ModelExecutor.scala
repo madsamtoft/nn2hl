@@ -38,6 +38,8 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int,
     handler.io.read.request := 0.U.asTypeOf(handler.io.read.request)
     handler.io.read.out.ready := false.B
     handler.io.resetTensor := false.B
+    handler.io.saveToSkip := false.B
+    handler.io.readSkip := false.B
 
     /** The source layout is fixed by the preceding planned stage.  Give each
       * shared-window row its physical channel stride at elaboration time, rather

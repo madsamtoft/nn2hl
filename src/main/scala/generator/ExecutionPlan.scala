@@ -14,8 +14,8 @@ case class TensorLayout(shape: Seq[Int], bitWidth: Int) {
 
 case class PlannedNode(node: ModelNode, input: TensorLayout, output: TensorLayout)
 
-case class StagePlan(index: Int, nodes: Vector[PlannedNode],
-                     inputStorage: StorageLayout = StorageLayout.Packed) {
+case class StagePlan(index: Int, nodes: Vector[PlannedNode], inputStorage: StorageLayout = StorageLayout.Packed,
+                     saveToSkip: Boolean = false, readSkip: Boolean = false) {
   require(nodes.nonEmpty, "An execution stage must contain an operation")
   nodes.filter(n => NodeBuilder.changesOnlyShape(n.node)).foreach { entry =>
     require(entry.input.elements == entry.output.elements && entry.input.bitWidth == entry.output.bitWidth,

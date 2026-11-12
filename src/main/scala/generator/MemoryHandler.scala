@@ -7,7 +7,9 @@ import interfaces._
 import memory.TensorMemory
 
 /** One shared owner of both activation memories and the read-response register. */
-class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int) extends Module {
+class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int, skipCapacity: Option[Int] = None, saveInputToSkip: Boolean = false) extends Module {
+  require(skipCapacity.forall(depth => depth > 0 && depth <= capacity))
+  require(!saveInputToSkip || skipCapacity.exists(_ >= inputLength))
   private val countWidth = math.max(1, log2Ceil(capacity + 1))
   val io = IO(new Bundle {
     val load = new ActivationLoadPort(1, dataWidth)
@@ -16,25 +18,57 @@ class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int) extends Mod
     val write = new ActivationWritePort(1, capacity, dataWidth)
     val status = new ActivationMemoryStatus
     val resetTensor = Input(Bool())
+    // Skip memory handling
+    val saveToSkip = Input(Bool()) // Sampled on writeConfig.start
+    val readSkip = Input(Bool())   // Sampled on read.start
+    val skipData = Output(SInt(dataWidth.W))
   })
-  val memoryA = Module(new TensorMemory(capacity, 1, dataWidth, addressedWrites = true))
-  val memoryB = Module(new TensorMemory(capacity, 1, dataWidth, addressedWrites = true))
+  private val memoryA = Module(new TensorMemory(capacity, 1, dataWidth, addressedWrites = true))
+  private val memoryB = Module(new TensorMemory(capacity, 1, dataWidth, addressedWrites = true))
+  private val memorySkip = skipCapacity.map { depth => Module(new TensorMemory(depth, 1, dataWidth, addressedWrites = true)) }
+
+  if (skipCapacity.isEmpty) {
+    when(io.writeConfig.start) {
+      assert(!io.saveToSkip, "Cannot save without Skip memory")
+    }
+    when(io.read.start) {
+      assert(!io.readSkip, "Cannot read without Skip memory")
+    }
+  }
+
+  private val saveSkip = RegInit(false.B)
+  private val useSkip = RegInit(false.B)
+  private val startSkipSave = io.writeConfig.start && io.saveToSkip
+
+  when(io.writeConfig.start) { saveSkip := io.saveToSkip }
+  when(io.read.start) { useSkip := io.readSkip }
+
+  private val mirrorWrite = Mux(io.load.active, saveInputToSkip.B, saveSkip)
   private val sourceIsB = RegInit(false.B)
   private val lengths = Seq(RegInit(inputLength.U(countWidth.W)), RegInit(capacity.U(countWidth.W)))
   private val addressed = Seq.fill(2)(RegInit(false.B))
   io.status.sourceIsB := sourceIsB
   io.status.sourceFull := Mux(sourceIsB, memoryB.io.full, memoryA.io.full)
   io.load.busy := memoryA.io.written =/= 0.U
-  io.load.stream.ready := io.load.active && memoryA.io.write.ready
-  io.write.stream.ready := !io.load.active && Mux(sourceIsB, memoryA.io.write.ready, memoryB.io.write.ready)
+
+  private val destinationReady = Mux(sourceIsB, memoryA.io.write.ready, memoryB.io.write.ready)
+  private val normalWriteReady = Mux(io.load.active, memoryA.io.write.ready, destinationReady)
+  private val skipWriteReady = memorySkip.map(_.io.write.ready).getOrElse(false.B)
+  private val canWriteNormal = !mirrorWrite || skipWriteReady
+
+  io.load.stream.ready := io.load.active && normalWriteReady && canWriteNormal
+  io.write.stream.ready := !io.load.active && normalWriteReady && canWriteNormal
+
   io.write.completed := io.write.stream.fire && io.write.stream.bits.last
 
   private val fetching = RegInit(false.B)
   private val held = RegInit(false.B)
   private val saved = Reg(new TraversalBeat(1, dataWidth))
   private val request = fetching && !held && (!io.read.out.valid || io.read.out.ready)
-  private val ready = Mux(sourceIsB, memoryB.io.read.ready, memoryA.io.read.ready)
-  private val accepted = request && ready
+  private val normalReadReady = Mux(sourceIsB, memoryB.io.read.ready, memoryA.io.read.ready)
+  private val skipReadReady = memorySkip.map(_.io.read.ready).getOrElse(false.B)
+  private val issueRead = request && (!useSkip || skipReadReady)
+  private val accepted = issueRead && normalReadReady
   private val pending = RegNext(accepted, false.B)
   private val metadata = RegEnable(io.read.request, accepted)
   private val response = Wire(new TraversalBeat(1, dataWidth))
@@ -56,6 +90,12 @@ class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int) extends Mod
     saved := response
     held := true.B
   }
+
+  private val skipResponse = WireDefault(0.S(dataWidth.W))
+  private val savedSkip = Reg(SInt(dataWidth.W))
+  when(pending && !io.read.out.ready) { savedSkip := skipResponse }
+  io.skipData := Mux(held, savedSkip, skipResponse)
+
   when(held && io.read.out.fire) { held := false.B }
   when(io.read.start) {
     assert(!io.read.busy, "Cannot restart a busy shared reader")
@@ -68,9 +108,9 @@ class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int) extends Mod
     memory.io.clear := io.resetTensor || (io.writeConfig.start && !source)
     memory.io.writeLayout.get.enabled := addressed(index)
     memory.io.writeLayout.get.address := io.write.address
-    memory.io.write.valid := io.write.stream.valid && !io.load.active && !source
+    memory.io.write.valid := io.write.stream.valid && !io.load.active && !source && canWriteNormal
     memory.io.write.bits := io.write.stream.bits
-    memory.io.read.request := request && source
+    memory.io.read.request := issueRead && source
     memory.io.read.address := io.read.request.address
     memory.io.read.enable := io.read.request.enable
     memory.io.read.release := false.B
@@ -79,8 +119,49 @@ class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int) extends Mod
       addressed(index) := io.writeConfig.addressed
     }
   }
+
+  memorySkip.foreach { skip =>
+    val initialSkipLength = if (saveInputToSkip) inputLength else 1
+    val skipLength = RegInit(initialSkipLength.U(countWidth.W))
+    val skipAddressed = RegInit(false.B)
+
+    skip.io.clear := io.resetTensor || startSkipSave
+    skip.io.length.foreach(_ := skipLength)
+    skip.io.writeLayout.get.enabled := skipAddressed && !io.load.active
+    skip.io.writeLayout.get.address := io.write.address
+    skip.io.write.valid := mirrorWrite && normalWriteReady &&
+      Mux(io.load.active, io.load.stream.valid, io.write.stream.valid)
+    skip.io.write.bits := Mux(io.load.active, io.load.stream.bits, io.write.stream.bits)
+
+    skip.io.read.request := accepted && useSkip
+    skip.io.read.address := io.read.request.address
+    skip.io.read.enable := io.read.request.enable
+    skip.io.read.release := false.B
+
+    when(pending && useSkip) {
+      assert(skip.io.read.dataValid, "Expected one-cycle Skip RAM response")
+      when(metadata.laneValid(0) && metadata.enable(0)) {
+        skipResponse := skip.io.read.data(0)
+      }
+    }
+
+    when(io.read.start && io.readSkip) {
+      assert(skip.io.full, "Skip tensor must be stored before Add starts")
+    }
+
+    when(startSkipSave) {
+      skipLength := io.writeConfig.length
+      skipAddressed := io.writeConfig.addressed
+    }
+
+    when(io.resetTensor) {
+      skipLength := initialSkipLength.U
+      skipAddressed := false.B
+    }
+  }
+
   when(io.load.active) {
-    memoryA.io.write.valid := io.load.stream.valid
+    memoryA.io.write.valid := io.load.stream.valid && canWriteNormal
     memoryA.io.write.bits := io.load.stream.bits
   }
   when(io.writeConfig.start) {
@@ -99,6 +180,8 @@ class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int) extends Mod
     addressed.foreach(_ := false.B)
     fetching := false.B
     held := false.B
+    saveSkip := false.B
+    useSkip := false.B
   }
   StreamChecks.assertStable(io.read.out)
 }

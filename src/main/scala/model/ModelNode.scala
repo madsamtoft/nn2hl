@@ -11,6 +11,7 @@ sealed trait ModelNode {
   def name: String
   def nodeType: String
   def inputTensor: String
+  def inputTensors: Seq[String] = Seq(inputTensor)
   def outputTensor: String
 }
 
@@ -75,5 +76,13 @@ case class TanhNode(name: String, input: QuantizedTensorSpec, output: QuantizedT
                     outputShape: Seq[Int]) extends ModelNode {
   override val nodeType: String = "Tanh"
   override def inputTensor: String = input.tensor
+  override def outputTensor: String = output.tensor
+}
+
+case class AddNode(name: String, input1: QuantizedTensorSpec, input2: QuantizedTensorSpec,
+                   output: QuantizedTensorSpec, outputShape: Seq[Int]) extends ModelNode {
+  override val nodeType: String = "Add"
+  override def inputTensor: String = input1.tensor
+  override def inputTensors: Seq[String] = Seq(input1.tensor, input2.tensor)
   override def outputTensor: String = output.tensor
 }
