@@ -17,7 +17,7 @@ object OperatorCapability {
 object NodeSemantics {
   def capability(node: ModelNode): OperatorCapability = node match {
     // Softmax rereads the source for maximum, normalization and probability passes.
-    case _: ConvNode | _: LinearNode | _: MaxPoolNode | _: SoftmaxNode => OperatorCapability.MemoryBacked
+    case _: ConvNode | _: LinearNode | _: MaxPoolNode | _: SoftmaxNode | _: AddNode => OperatorCapability.MemoryBacked
     case _: ReLUNode | _: RequantizeNode | _: TanhNode => OperatorCapability.Elementwise
     case _: FlattenNode | _: ReshapeNode => OperatorCapability.LayoutBoundary
     case other => throw new IllegalArgumentException(s"Unsupported node type: ${other.nodeType}")
@@ -46,6 +46,7 @@ object NodeSemantics {
       case n: MaxPoolNode => check(n.input); require(n.output.signed && n.output.bits == input.bitWidth); TensorLayout(n.outputShape, n.output.bits)
       case n: SoftmaxNode => check(n.input); require(n.output.signed && n.outputShape == input.shape); TensorLayout(n.outputShape, n.output.bits)
       case n: TanhNode => check(n.input); require(n.output.signed && n.outputShape == input.shape); TensorLayout(n.outputShape, n.output.bits)
+      case n: AddNode => check(n.input1); require(n.output.signed && n.outputShape == input.shape); TensorLayout(n.outputShape, n.output.bits)
       case n: RequantizeNode => require(n.output.signed); TensorLayout(input.shape, n.output.bits)
       case n: FlattenNode => val result = TensorLayout(n.outputShape, input.bitWidth); require(result.elements == input.elements); result
       case n: ReshapeNode => val result = TensorLayout(n.outputShape, input.bitWidth); require(result.elements == input.elements); result

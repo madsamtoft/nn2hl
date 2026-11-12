@@ -130,20 +130,54 @@ object ExecutionPlan {
     var current = input
     var tensor = model.inputs.head.name
     var nodes = Vector.empty[PlannedNode]
-    val produced = scala.collection.mutable.Set(tensor)
+    val produced = scala.collection.mutable.Map(tensor -> input)
 
     model.nodes.foreach { node =>
       require(node.inputTensor == tensor, s"Two-buffer execution requires a single live chain: '${node.name}' reads '${node.inputTensor}', expected '$tensor'. Branches/skips need a tensor-lifetime allocator.")
-      require(!produced(node.outputTensor), s"Tensor '${node.outputTensor}' is produced more than once")
+      require(!produced.contains(node.outputTensor), s"Tensor '${node.outputTensor}' is produced more than once")
+      node match {
+        case add: AddNode =>
+          val skip = produced.getOrElse(add.input2.tensor,
+            throw new IllegalArgumentException(s"${add.name}: Skip tensor '${add.input2.tensor}' has not been produced"))
+          require(add.input2.tensor != tensor,
+            s"${add.name}: Skip tensor '${add.input2.tensor}' must be distinct from the current A/B tensor")
+          require(skip.shape == current.shape,
+            s"${add.name}: Skip tensor '${add.input2.tensor}' must have the same shape as the A/B tensor")
+          require(add.input2.signed && add.input2.bits == skip.bitWidth,
+            s"${add.name}: incompatible signed Skip input format for '${add.input2.tensor}'")
+        case _ =>
+      }
       val next = NodeSemantics.outputLayout(node, current)
       nodes :+= PlannedNode(node, current, next)
       current = next
       tensor = node.outputTensor
-      produced += tensor
+      produced(tensor) = next
     }
     val output = model.outputs.head
     require(output.tensor.getOrElse(output.name) == tensor, "Model output must be the final tensor in the execution chain")
     require(output.shape.nonEmpty && output.shape.head == 1 && output.shape.tail == current.shape, "Model output shape does not match the generated execution plan")
-    ExecutionPlan(input, current, group(nodes, chainOperators, eliminateViews))
+    var stages = group(nodes, chainOperators, eliminateViews)
+    val committed = stages.map(stage => stage.nodes.last.node.outputTensor -> stage.index).toMap
+    var previousSkipRead = -1
+    stages.foreach { stage =>
+      stage.head.node match {
+        case add: AddNode =>
+          val producerIndex = committed.getOrElse(add.input2.tensor,
+            throw new IllegalArgumentException(
+              s"${add.name}: Skip tensor '${add.input2.tensor}' needs a materialized stage boundary"))
+          require(producerIndex < stage.index,
+            s"${add.name}: Skip producer for '${add.input2.tensor}' must precede Add")
+          require(producerIndex > previousSkipRead,
+            s"${add.name}: Skip lifetime for '${add.input2.tensor}' overlaps the preceding Skip lifetime")
+          val producer = stages(producerIndex)
+          require(producer.outputStorage == stage.inputStorage,
+            s"${add.name}: Skip tensor '${add.input2.tensor}' storage must match A/B input storage because both operands share a physical read address")
+          stages = stages.updated(producerIndex, producer.copy(saveToSkip = true))
+            .updated(stage.index, stages(stage.index).copy(readSkip = true))
+          previousSkipRead = stage.index
+        case _ =>
+      }
+    }
+    ExecutionPlan(input, current, stages)
   }
 }
