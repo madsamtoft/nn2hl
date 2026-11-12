@@ -24,8 +24,7 @@ object HandlerHarness {
     handler.io.resetTensor := false.B
   }
 
-  def descriptor(pattern: AccessPattern, start: Bool, advance: Bool,
-                 capacity: Int, width: Int): TraversalRequest = {
+  def descriptor(pattern: AccessPattern, start: Bool, advance: Bool, capacity: Int, width: Int): TraversalRequest = {
     val tap = Wire(new TraversalRequest(1, capacity, width))
     tap := 0.U.asTypeOf(tap)
     val packed = Wire(new ReadLayout(capacity))
@@ -71,6 +70,8 @@ class OperatorStorage(pattern: AccessPattern, outputElements: Int,
   val state = RegInit(load)
   val handler = Module(new MemoryHandler(capacity, storageWidth, pattern.elements))
   HandlerHarness.defaults(handler)
+  handler.io.saveToSkip := false.B
+  handler.io.readSkip := false.B
   handler.io.load.active := state === load
   handler.io.load.stream.valid := io.in.valid
   handler.io.load.stream.bits := io.in.bits
