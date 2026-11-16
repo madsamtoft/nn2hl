@@ -24,9 +24,12 @@ class Conv(taps: Int) extends Module {
   private val resultValid = RegInit(false.B)
   private val resultLast = RegInit(false.B)
   private val resultLaneValid = RegInit(false.B)
-  // Holds the current reduction's bias through output acceptance. A new first
-  // tap can update it only on step, after any previous result is accepted.
+
+  // Holds the active reduction's bias.
   private val groupBias = RegInit(0.S(biasBitWidth.W))
+  // Holds the completed reduction's bias through output acceptance.
+  private val resultBias = RegInit(0.S(biasBitWidth.W))
+
   private val step = !resultValid || io.out.ready
   io.in.ready := step
   val weightRead = parameters.weight
@@ -57,7 +60,7 @@ class Conv(taps: Int) extends Module {
   mac.io.enable := macEnable
 
   io.out.valid := resultValid
-  io.out.bits.data(0) := mac.io.result + groupBias.pad(accumulatorBitWidth)
+  io.out.bits.data(0) := mac.io.result + resultBias.pad(accumulatorBitWidth)
   io.out.bits.laneValid(0) := resultLaneValid
   io.out.bits.last := resultLast
 
@@ -77,6 +80,7 @@ class Conv(taps: Int) extends Module {
   }
 
   when(finishGroup) {
+    resultBias := Mux(operands.first, bias, groupBias)
     resultLaneValid := operands.laneValid(0)
     resultLast := operands.last
   }
