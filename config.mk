@@ -17,7 +17,7 @@ endif
 
 # `small_resnet` remains available for training, but is excluded until residual
 # branches and Add are supported by the hardware execution path.
-MODELS := simple_mnist mnist mlp denoising_cnn gan 
+MODELS := simple_mnist mnist mlp denoising_cnn gan small_resnet
 
 MODEL         ?= simple_mnist
 QUANT_MODEL   ?= $(if $(filter %_int8,$(MODEL)),$(MODEL),$(if $(filter gan,$(MODEL)),gan_generator_int8,$(MODEL)_int8))
