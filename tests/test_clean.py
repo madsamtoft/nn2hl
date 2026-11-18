@@ -164,7 +164,8 @@ class CleanTest(unittest.TestCase):
         outside.mkdir()
         sentinel = outside / 'sentinel'
         sentinel.write_text('unrelated')
-        for value in ('', '/', '..', str(outside), '$(shell false)'):
+        for value in ('', '/', '..', str(outside), '$(shell false)',
+                      '$(shell touch override-expanded)'):
             self.write('artifacts/old/model.json')
             args = [f'{name}={value}' for name in ('ARTIFACTS', 'BUILD_DIRS', 'TEST_MODELS_DIR',
                     'TEST_RUN_DIR', 'VERIFICATION_DIR', 'FPGA_BUILD_ROOT', 'FPGA_RTL_DIR', 'VIVADO_DIR')]
@@ -172,6 +173,7 @@ class CleanTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertFalse((self.root / 'artifacts/old').exists())
             self.assertEqual(sentinel.read_text(), 'unrelated')
+            self.assertFalse((self.root / 'override-expanded').exists())
         self.assert_preserved()
 
     def test_symlinks_never_delete_their_targets(self):

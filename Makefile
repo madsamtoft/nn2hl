@@ -1,3 +1,9 @@
+ifneq ($(filter clean clean-all,$(MAKECMDGOALS)),)
+# Cleanup ignores build paths. Do not expand command-line path expressions while
+# exporting the environment for $(shell ...) or recipe processes (GNU Make 4.4).
+unexport ARTIFACTS BUILD_DIRS TEST_MODELS_DIR TEST_RUN_DIR VERIFICATION_DIR FPGA_BUILD_ROOT FPGA_RTL_DIR VIVADO_DIR
+endif
+
 include config.mk
 ifneq ($(filter clean clean-all,$(MAKECMDGOALS)),)
 # Reset must also work with obsolete Vivado/local.mk settings. Never race a

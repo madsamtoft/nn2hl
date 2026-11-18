@@ -16,6 +16,7 @@
     "generator.MemoryHandlerSpec",
     "generator.SharedConvSpec",
     "generator.StoredConvSpec",
+    "generator.BankedMetadataCapacitySpec",
     "memory.TensorMemoryTest",
     "memory.ParameterMemorySpec",
     "memory.BankedActivationMemorySpec",

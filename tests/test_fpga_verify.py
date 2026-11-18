@@ -100,12 +100,25 @@ class CampaignTest(unittest.TestCase):
             rtl = Path(settings['FPGA_RTL_DIR'])
             rtl.mkdir(parents=True)
             (rtl / 'ShengtengMiniTop.sv').write_text('module ShengtengMiniTop; endmodule\n')
+            if settings.get('PIPELINING') == '1':
+                plan = dict(version=12, enabled=True, depth=0, stage_count=0, boundaries=[],
+                    additional_read_latency=0, additional_write_latency=0, registered_write_completion=False,
+                    read_classification_format='none', data_width=8, ram_response_data_groups=0,
+                    estimated_response_connections=0, estimated_read_initialization_terms=0,
+                    candidate_mask_control=dict(ownership='none', local_groups=0, exclusion_lanes_per_group=0,
+                        reused_valid_bits=0, additional_register_bits=0, additional_latency=0),
+                    stage_control=dict(scalar_instances=[1], total_scalar_instances=1, boundaries=[],
+                        registered_start=False, additional_launch_latency=0),
+                    result_delivery=[dict(stage=0, scalar_instances=1, nodes=[], additional_latency=0)],
+                    replay_delivery=[])
+                (rtl / 'memory-pipeline.json').write_text(json.dumps(plan))
             identity = dict(v.model_identity(settings['QUANT_MODEL']), model=settings['QUANT_MODEL'],
                             parallelism=int(settings['PARALLELISM']), top=v.TOP, profile=v.PROFILE,
                             clock_input_mhz=50, clock_output_mhz=100, primitive='PLL', baud=self.args.baud,
                             input_configuration={'mode': 'quantized'},
                             precision={'requantize_fractional_bits': 32, 'softmax_fractional_bits': 24},
                             rtl_sha256=v.rtl_hashes(rtl))
+            identity.update(v.pipeline_identity(rtl, settings.get('PIPELINING') == '1'))
             (rtl / 'identity.json').write_text(json.dumps(identity))
             board = Path(settings['FPGA_BUILD_ROOT']) / 'board'
             (board / 'reports').mkdir(parents=True)
@@ -115,6 +128,7 @@ class CampaignTest(unittest.TestCase):
                            parallelism=settings['PARALLELISM'], verification_id=settings['FPGA_VERIFICATION_ID'],
                            clock_input_mhz='50', clock_output_mhz='100', primitive='PLL', timing='PASS',
                            implementation='PASS', xdc=str(v.XDC), async_io_tcl=str(v.ASYNC_IO))
+            receipt['pipelining'] = settings.get('PIPELINING', '0')
             (board / 'project').mkdir()
             (board / 'project' / ('nn_' + settings['QUANT_MODEL'] + '.xpr')).write_text('mock persistent project')
             receipt.update(rtl_identity_sha256=v.sha256(rtl / 'identity.json'),
@@ -127,6 +141,180 @@ class CampaignTest(unittest.TestCase):
                 'loops', 'partial_input_delay', 'partial_output_delay', 'latch_loops')))
             (board / 'reports/route_methodology.rpt').write_text('Design State : Fully Routed')
         return 0
+
+    def sweep_command(self, failures=('timing',), mutation=None):
+        """Produce isolated build artifacts without Make, Vivado or hardware."""
+        self.build_settings = []
+        self.program_settings = []
+        def command(argv, log, timeout, cwd):
+            settings = dict(a.split('=', 1) for a in argv[4:])
+            if argv[3] == 'fpga-program':
+                self.program_settings.append(settings)
+                return self.command(argv, log, timeout, cwd)
+            if argv[3] != 'fpga-build':
+                self.fail('Fallback must not prepare artifacts or regenerate references')
+            self.build_settings.append(settings)
+            self.command(argv, log, timeout, cwd)
+            board = Path(settings['FPGA_BUILD_ROOT']) / 'board'
+            kind = failures[len(self.build_settings) - 1] if len(self.build_settings) <= len(failures) else None
+            timing = board / 'reports/route_timing.rpt'
+            (board / 'reports/route_utilization.rpt').write_text(
+                '| Slice LUTs | 123 |\n| Slice Registers | 234 |\n| DSPs | 3 |\n| Block RAM Tile | 4.5 |\n')
+            if kind:
+                log.write_text('Vivado build failed: Timing failed. See reports/route_timing.rpt.\n')
+                timing.write_text('WNS(ns) TNS(ns) TNS Failing Endpoints TNS Total Endpoints WHS(ns) THS(ns)\n'
+                                  '------- -------\n' +
+                                  ('0.1 0 0 100 -0.2 -2 2 100 0.1 0 0 100\n' if kind == 'hold' else
+                                   '-0.2 -2 2 100 0.1 0 0 100 0.1 0 0 100\n') +
+                                  'Timing constraints are not met.\n')
+                if kind == 'synthesis':
+                    log.write_text('Vivado run synth_1 failed\n')
+                elif kind == 'crash':
+                    log.write_text('Vivado crashed\n')
+                elif kind == 'missing':
+                    timing.unlink()
+                elif kind == 'routing':
+                    (board / 'reports/route_methodology.rpt').write_text('Design State : Placed')
+                elif kind == 'coverage':
+                    (board / 'reports/route_check_timing.rpt').write_text('checking no_clock (1)')
+                elif kind == 'pulse':
+                    timing.write_text(timing.read_text().replace('-0.2 -2 2 100 0.1 0 0 100 0.1 0 0 100',
+                                                               '0.1 0 0 100 0.1 0 0 100 -0.2 -2 2 100'))
+                # Match the production failure cleanup; retain report/project evidence.
+                (board / 'build-receipt.txt').unlink()
+                (board / ('nn_' + settings['QUANT_MODEL'] + '.bit')).unlink()
+            else:
+                timing.write_text('WNS(ns) TNS(ns) TNS Failing Endpoints TNS Total Endpoints WHS(ns) THS(ns)\n'
+                                  '------- -------\n0.2 0 0 100 0.1 0 0 100 0.1 0 0 100\n'
+                                  'All user specified timing constraints are met.\n')
+            if mutation:
+                mutation(settings, board)
+            return 2 if kind else 0
+        return command
+
+    def test_sweep_unpipelined_pass_has_no_fallback(self):
+        self.args.mode = 'sweep'
+        with patch.dict(os.environ, {'PIPELINING': '1'}):
+            status, report, _ = self.run_campaign(command=self.sweep_command(()))
+        c = report['configurations'][0]
+        self.assertEqual(status, 0)
+        self.assertEqual([s['PIPELINING'] for s in self.build_settings], ['0'])
+        self.assertFalse(c['required_pipelining'])
+        self.assertEqual(len(c['build_attempts']), 1)
+        self.assertEqual(c['build_attempts'][0]['metrics']['wns'], .2)
+
+    def test_sweep_timing_fallback_isolated_selected_and_references_frozen(self):
+        self.args.mode = 'sweep'
+        original = {p: p.read_bytes() for p in self.fixture.directory.rglob('*') if p.is_file()}
+        status, report, _ = self.run_campaign(command=self.sweep_command())
+        c = report['configurations'][0]
+        first, second = c['build_attempts']
+        self.assertEqual(status, 0)
+        self.assertEqual([a['build_status'] for a in c['build_attempts']], ['FAIL', 'PASS'])
+        self.assertEqual(first['category'], 'fpga_timing_failure')
+        self.assertEqual(first['metrics']['wns'], -.2)
+        self.assertEqual(first['metrics']['tns'], -2)
+        self.assertEqual({k: first['metrics'][k] for k in ('lut', 'ff', 'dsp', 'bram')},
+                         dict(lut=123, ff=234, dsp=3, bram=4.5))
+        self.assertTrue(c['required_pipelining'])
+        self.assertEqual(c['selected_implementation'], second['directory'])
+        for key in ('FPGA_RTL_DIR', 'FPGA_BUILD_ROOT', 'FPGA_MESSAGE_DIR', 'FPGA_VERIFICATION_ID'):
+            self.assertNotEqual(self.build_settings[0][key], self.build_settings[1][key])
+            self.assertEqual(self.program_settings[0][key], self.build_settings[1][key])
+        self.assertEqual(self.program_settings[0]['PIPELINING'], '1')
+        self.assertTrue(c['build_identity']['memory_pipeline']['enabled'])
+        self.assertEqual(c['build_receipt']['pipelining'], '1')
+        self.assertEqual(c['verification_id'], second['verification_id'])
+        self.assertEqual(c['bitstream_sha256'], v.sha256(c['bitstream']))
+        self.assertTrue(Path(c['bitstream']).is_relative_to(self.dest / second['directory']))
+        self.assertNotEqual(first['verification_id'], second['verification_id'])
+        self.assertTrue((self.dest / first['directory'] / 'vivado/board/reports/route_timing.rpt').is_file())
+        self.assertEqual({p: p.read_bytes() for p in self.fixture.directory.rglob('*') if p.is_file()}, original)
+        self.assertEqual(self.calls, ['fpga-build', 'fpga-build', 'fpga-program'])
+        self.assertIn('Pipelining', (self.dest / 'summary.md').read_text())
+
+    def test_sweep_both_timing_attempts_fail(self):
+        self.args.mode = 'sweep'
+        self.args.parallelisms = [1, 2]
+        status, report, serial = self.run_campaign(command=self.sweep_command(('timing', 'hold')))
+        self.assertEqual(status, 1)
+        c = report['configurations'][0]
+        self.assertEqual([a['timing_status'] for a in c['build_attempts']], ['FAIL', 'FAIL'])
+        self.assertEqual(c['build_attempts'][1]['metrics']['whs'], -.2)
+        self.assertNotIn('selected_implementation', c)
+        self.assertEqual(report['configurations'][1]['result'], 'PASS')
+        self.assertEqual([s['PARALLELISM'] for s in self.program_settings], ['2'])
+        serial.assert_called_once()
+
+    def test_sweep_hold_failure_retries_successfully(self):
+        self.args.mode = 'sweep'
+        status, report, _ = self.run_campaign(command=self.sweep_command(('hold',)))
+        self.assertEqual(status, 0)
+        self.assertTrue(report['configurations'][0]['required_pipelining'])
+
+    def test_sweep_timeout_with_timing_reports_does_not_retry(self):
+        self.args.mode = 'sweep'
+        build = self.sweep_command()
+        def command(argv, log, timeout, cwd):
+            build(argv, log, timeout, cwd)
+            raise subprocess.TimeoutExpired(argv, timeout)
+        status, report, serial = self.run_campaign(command=command)
+        self.assertEqual(status, 1)
+        self.assertEqual(len(report['configurations'][0]['build_attempts']), 1)
+        serial.assert_not_called()
+
+    def test_sweep_reference_mutation_stops_fallback_build(self):
+        self.args.mode = 'sweep'
+        def mutate(settings, board):
+            (self.fixture.directory / 'input_000.hex').write_text('ff\n02\n')
+        status, report, serial = self.run_campaign(command=self.sweep_command(mutation=mutate))
+        self.assertEqual(status, 1)
+        self.assertEqual(len(self.build_settings), 1)
+        self.assertEqual(report['configurations'][0]['category'], 'invalid_reference_provenance')
+        self.assertEqual(self.program_settings, [])
+        self.assertEqual(self.calls, ['fpga-build'])
+        serial.assert_not_called()
+
+    def test_sweep_unrelated_failure_never_retries(self):
+        self.args.mode = 'sweep'
+        for failure in ('synthesis', 'crash', 'missing', 'routing', 'coverage', 'pulse'):
+            with self.subTest(failure=failure):
+                self.dest = self.root / 'build' / failure
+                self.dest.mkdir()
+                status, report, serial = self.run_campaign(command=self.sweep_command((failure,)))
+                self.assertEqual(status, 1)
+                self.assertEqual(len(report['configurations'][0]['build_attempts']), 1)
+                self.assertEqual(self.program_settings, [])
+                serial.assert_not_called()
+
+    def test_sweep_explicitly_disabled_fallback(self):
+        self.args = v.arguments(['sweep', '--models', 'fixture', '--no-timing-fallback'])
+        status, report, serial = self.run_campaign(command=self.sweep_command())
+        self.assertEqual(status, 1)
+        self.assertEqual(len(report['configurations'][0]['build_attempts']), 1)
+        serial.assert_not_called()
+
+    def test_sweep_retry_rejects_wrong_pipeline_identity_and_receipt(self):
+        self.args.mode = 'sweep'
+        for kind in ('identity', 'receipt'):
+            with self.subTest(kind=kind):
+                self.dest = self.root / 'build' / kind
+                self.dest.mkdir()
+                def mutate(settings, board):
+                    if settings['PIPELINING'] == '1':
+                        if kind == 'identity':
+                            path = Path(settings['FPGA_RTL_DIR']) / 'identity.json'
+                            identity = json.loads(path.read_text())
+                            identity.pop('memory_pipeline')
+                            path.write_text(json.dumps(identity))
+                        else:
+                            path = board / 'build-receipt.txt'
+                            path.write_text(path.read_text().replace('pipelining=1', 'pipelining=0'))
+                status, report, serial = self.run_campaign(command=self.sweep_command(mutation=mutate))
+                self.assertEqual(status, 1)
+                self.assertEqual(report['configurations'][0]['build_attempts'][1]['category'], 'build_identity_failure')
+                self.assertEqual(self.program_settings, [])
+                serial.assert_not_called()
 
     def test_manifest_pairing_signed_values_and_consecutive_transactions(self):
         status, report, serial = self.run_campaign()
