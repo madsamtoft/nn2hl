@@ -17,7 +17,7 @@ endif
 
 # `small_resnet` remains available for training, but is excluded until residual
 # branches and Add are supported by the hardware execution path.
-MODELS := simple_mnist mnist mlp denoising_cnn gan 
+MODELS := simple_mnist mnist mlp denoising_cnn gan small_resnet
 
 MODEL         ?= simple_mnist
 QUANT_MODEL   ?= $(if $(filter %_int8,$(MODEL)),$(MODEL),$(if $(filter gan,$(MODEL)),gan_generator_int8,$(MODEL)_int8))
@@ -40,6 +40,12 @@ REFERENCE_SEED ?=
 LEGACY_REFERENCES ?= false
 PARALLELISM    ?= 1
 DUALPORT       ?= false
+PIPELINING     ?= 0
+ifneq ($(PIPELINING),0)
+ifneq ($(PIPELINING),1)
+$(error PIPELINING must be 0 or 1)
+endif
+endif
 VERIFY         ?= false
 SIMULATOR      ?= verilator
 VERILATOR_JOBS ?= 1
@@ -62,10 +68,22 @@ VERIFICATION_DIR := verification/vectors
 # Tools
 # ============================================================================
 
-SBT = sbt \
+# Verilator native simulation toolchain
+VERILATOR_BIN_DIR := $(HOME)/.local/verilator-5.044/bin
+
+VERILATOR_ENV = env \
+    PATH="$(VERILATOR_BIN_DIR):$(PATH)" \
+    CC=clang \
+    CXX=clang++ \
+    CXXFLAGS="-Wno-unused-command-line-argument" \
+    MAKEFLAGS="CXX=clang++ CFG_CXXFLAGS_PCH_I=-include-pch CFG_GCH_IF_CLANG=.gch"
+
+
+SBT = $(VERILATOR_ENV) sbt \
 	-Dmodel=$(QUANT_MODEL) \
 	-Dtests=$(TEST_VECTORS) \
 	-Dparallelism=$(PARALLELISM) \
+	-Dnn2hl.pipelining=$(PIPELINING) \
 	-Dnn2hl.dualPortActivation=$(DUALPORT) \
 	-Dsimulator=$(SIMULATOR) \
 	-DverilatorJobs=$(VERILATOR_JOBS) \

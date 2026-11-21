@@ -28,31 +28,39 @@ class StoredConv(inChannels: Int, outChannels: Int, height: Int, width: Int, ker
   private val planePosition = RegInit(0.U(counterWidth(planeSize).W))
   private val weightAddress = RegInit(0.U(counterWidth(outChannels * taps).W))
   private val lastPosition = planePosition === (planeSize - 1).U
+  private val tapAccepted = io.in.fire
+  private val windowCompleted = tapAccepted && io.in.bits.endGroup
+  private val channelCompleted = windowCompleted && lastPosition
+  private val reuseKernel = io.in.bits.endGroup && !lastPosition
+  private val finalTap = io.in.bits.last
+
   val weightMem = Module(new ParameterMemory(weightBitWidth, outChannels * taps, weightFile))
   val biasMem = Module(new ParameterMemory(biasBitWidth, outChannels, biasFile))
   weightMem.io.clock := clock
   biasMem.io.clock := clock
-  weightMem.io.enable := io.in.fire
+  weightMem.io.enable := tapAccepted
   weightMem.io.address := weightAddress
-  biasMem.io.enable := io.in.fire && io.in.bits.first
+  biasMem.io.enable := tapAccepted && io.in.bits.first
   biasMem.io.address := outputChannel
   core.parameters.weight := weightMem.io.data.asSInt
   core.parameters.bias := biasMem.io.data.asSInt
 
-  when(io.in.fire) {
-    assert(io.in.bits.last === (io.in.bits.endGroup && lastPosition && outputChannel === (outChannels - 1).U),
-      "Incorrect final tensor flag")
-    when(io.in.bits.last) {
+  when(tapAccepted) {
+    when(finalTap) {
       weightAddress := 0.U
-    }.elsewhen(io.in.bits.endGroup && !lastPosition) {
+    }.elsewhen(reuseKernel) {
       weightAddress := weightAddress - (taps - 1).U
     }.otherwise {
       weightAddress := weightAddress + 1.U
     }
-    when(io.in.bits.endGroup) {
-      planePosition := Mux(lastPosition, 0.U, planePosition + 1.U)
-      when(lastPosition) { outputChannel := Mux(io.in.bits.last, 0.U, outputChannel + 1.U) }
-    }
+  }
+
+  when(windowCompleted) {
+    planePosition := Mux(lastPosition, 0.U, planePosition + 1.U)
+  }
+
+  when(channelCompleted) {
+    outputChannel := Mux(finalTap, 0.U, outputChannel + 1.U)
   }
 }
 

@@ -14,8 +14,9 @@ case class TensorLayout(shape: Seq[Int], bitWidth: Int) {
 
 case class PlannedNode(node: ModelNode, input: TensorLayout, output: TensorLayout)
 
-case class StagePlan(index: Int, nodes: Vector[PlannedNode],
-                     inputStorage: StorageLayout = StorageLayout.Packed) {
+case class StagePlan(index: Int, nodes: Vector[PlannedNode], inputStorage: StorageLayout = StorageLayout.Packed,
+                     saveToSkip: Boolean = false, readSkip: Boolean = false,
+                     skipOnly: Boolean = false, skipStorage: Option[StorageLayout] = None) {
   require(nodes.nonEmpty, "An execution stage must contain an operation")
   nodes.filter(n => NodeBuilder.changesOnlyShape(n.node)).foreach { entry =>
     require(entry.input.elements == entry.output.elements && entry.input.bitWidth == entry.output.bitWidth,
@@ -77,11 +78,14 @@ object ExecutionPlan {
 
   /** Greedy, deterministic grouping; no hardware or model-specific rules. */
   def group(nodes: Seq[PlannedNode], chainOperators: Boolean = true,
-            eliminateViews: Boolean = viewsEnabled): Vector[StagePlan] = {
+            eliminateViews: Boolean = viewsEnabled,
+            initialStorage: StorageLayout = StorageLayout.Packed,
+            materializeAfter: Set[String] = Set.empty): Vector[StagePlan] = {
     var groups = Vector.empty[StagePlan]
     var prefix = Vector.empty[PlannedNode]
     var remaining = nodes.toVector
-    def sourceStorage: StorageLayout = groups.lastOption.map(_.outputStorage).getOrElse(StorageLayout.Packed)
+    def sourceStorage: StorageLayout = groups.lastOption.map(_.outputStorage).getOrElse(initialStorage)
+    def boundary: Boolean = groups.lastOption.exists(s => materializeAfter(s.nodes.last.node.outputTensor))
     def append(entries: Vector[PlannedNode]): Unit = {
       val previous = groups.last
       groups = groups.init :+ previous.copy(nodes = previous.nodes ++ entries)
@@ -92,13 +96,14 @@ object ExecutionPlan {
       .forall(next => NodeSemantics.acceptsStorage(next.node, next.input, sourceStorage))
     while (remaining.nonEmpty) {
       val entry = remaining.head
-      if (chainOperators && eliminateViews && NodeBuilder.changesOnlyShape(entry.node) &&
-          compatibleViews) {
-        val (views, rest) = remaining.span(n => NodeBuilder.changesOnlyShape(n.node))
+      if (chainOperators && !boundary && eliminateViews && NodeBuilder.changesOnlyShape(entry.node) &&
+          !materializeAfter(entry.node.outputTensor) && compatibleViews) {
+        val (views, rest) = remaining.span(n => NodeBuilder.changesOnlyShape(n.node) &&
+          !materializeAfter(n.node.outputTensor))
         if (groups.nonEmpty) append(views) else prefix ++= views
         remaining = rest
       } else {
-        val chained = chainOperators && groups.nonEmpty &&
+        val chained = chainOperators && !boundary && groups.nonEmpty &&
           NodeSemantics.capability(entry.node) == OperatorCapability.Elementwise &&
           !NodeBuilder.changesOnlyShape(groups.last.head.node)
         if (chained) append(Vector(entry))
@@ -129,21 +134,100 @@ object ExecutionPlan {
     val input = inputLayout(model)
     var current = input
     var tensor = model.inputs.head.name
-    var nodes = Vector.empty[PlannedNode]
-    val produced = scala.collection.mutable.Set(tensor)
-
-    model.nodes.foreach { node =>
-      require(node.inputTensor == tensor, s"Two-buffer execution requires a single live chain: '${node.name}' reads '${node.inputTensor}', expected '$tensor'. Branches/skips need a tensor-lifetime allocator.")
-      require(!produced(node.outputTensor), s"Tensor '${node.outputTensor}' is produced more than once")
-      val next = NodeSemantics.outputLayout(node, current)
-      nodes :+= PlannedNode(node, current, next)
-      current = next
-      tensor = node.outputTensor
-      produced += tensor
+    var stages = Vector.empty[StagePlan]
+    var segment = Vector.empty[PlannedNode]
+    var storage: StorageLayout = StorageLayout.Packed
+    val produced = scala.collection.mutable.Map(tensor -> input)
+    val skipTensors = model.nodes.collect { case n: AddNode => n.inputTensors }.flatten.toSet
+    def flush(): Unit = {
+      val grouped = group(segment, chainOperators, eliminateViews, storage, skipTensors)
+      stages ++= grouped.map(s => s.copy(index = stages.size + s.index))
+      grouped.lastOption.foreach(s => storage = s.outputStorage)
+      segment = Vector.empty
     }
+    def planNode(node: ModelNode, layout: TensorLayout): PlannedNode = {
+      require(!produced.contains(node.outputTensor), s"Tensor '${node.outputTensor}' is produced more than once")
+      val next = NodeSemantics.outputLayout(node, layout)
+      produced(node.outputTensor) = next
+      PlannedNode(node, layout, next)
+    }
+    var remaining = model.nodes.toVector
+    while (remaining.nonEmpty) {
+      val original = remaining.head
+      val node = original match {
+        // Route the entire spec with its tensor, preserving unequal scales/zero points.
+        case n: AddNode if n.input2.tensor == tensor && n.input1.tensor != tensor =>
+          n.copy(input1 = n.input2, input2 = n.input1)
+        case n => n
+      }
+      require(node.inputTensor == tensor, s"Two-buffer execution requires a single live chain: '${node.name}' reads '${node.inputTensor}', expected '$tensor'. Unsupported branch scheduling.")
+
+      // A side branch precedes a main branch reading the same live A/B tensor.
+      // Its lowering must fit one stream stage: one head plus elementwise/views.
+      var branchLength = 1
+      while (branchLength < remaining.size && !remaining(branchLength).isInstanceOf[AddNode] &&
+        remaining(branchLength).inputTensor == remaining(branchLength - 1).outputTensor) {
+        branchLength += 1
+      }
+      val branch = remaining.take(branchLength)
+      val projection = branchLength < remaining.size && !remaining(branchLength).isInstanceOf[AddNode] &&
+        remaining(branchLength).inputTensor == tensor &&
+        skipTensors(branch.last.outputTensor)
+      if (projection) {
+        flush()
+        require(branch.tail.forall(n => !NodeSemantics.requiresMemory(n)),
+          s"${node.name}: Skip-only branch must fit one stored stage")
+        var layout = current
+        val entries = branch.map { n =>
+          val entry = planNode(n, layout)
+          layout = entry.output
+          entry
+        }
+        stages :+= StagePlan(stages.size, entries, storage, saveToSkip = true, skipOnly = true)
+        remaining = remaining.drop(branchLength)
+      } else {
+        node match {
+          case add: AddNode =>
+            val skip = produced.getOrElse(add.input2.tensor,
+              throw new IllegalArgumentException(s"${add.name}: Skip tensor '${add.input2.tensor}' has not been produced"))
+            require(add.input2.tensor != tensor,
+              s"${add.name}: Skip tensor '${add.input2.tensor}' must be distinct from the current A/B tensor")
+            require(skip.shape == current.shape,
+              s"${add.name}: Skip tensor '${add.input2.tensor}' must have the same shape as the A/B tensor")
+            require(add.input2.signed && add.input2.bits == skip.bitWidth,
+              s"${add.name}: incompatible signed Skip input format for '${add.input2.tensor}'")
+          case _ =>
+        }
+        val entry = planNode(node, current)
+        segment :+= entry
+        current = entry.output
+        tensor = node.outputTensor
+        remaining = remaining.tail
+      }
+    }
+    flush()
     val output = model.outputs.head
     require(output.tensor.getOrElse(output.name) == tensor, "Model output must be the final tensor in the execution chain")
     require(output.shape.nonEmpty && output.shape.head == 1 && output.shape.tail == current.shape, "Model output shape does not match the generated execution plan")
-    ExecutionPlan(input, current, group(nodes, chainOperators, eliminateViews))
+    val committed = stages.map(stage => stage.nodes.last.node.outputTensor -> stage.index).toMap
+    var previousSkipRead = -1
+    stages.foreach { stage =>
+      stage.head.node match {
+        case add: AddNode =>
+          val producerIndex = committed.getOrElse(add.input2.tensor,
+            throw new IllegalArgumentException(
+              s"${add.name}: Skip tensor '${add.input2.tensor}' needs a materialized stage boundary"))
+          require(producerIndex < stage.index,
+            s"${add.name}: Skip producer for '${add.input2.tensor}' must precede Add")
+          require(producerIndex > previousSkipRead,
+            s"${add.name}: Skip lifetime for '${add.input2.tensor}' overlaps the preceding Skip lifetime")
+          val producer = stages(producerIndex)
+          stages = stages.updated(producerIndex, producer.copy(saveToSkip = true))
+            .updated(stage.index, stages(stage.index).copy(readSkip = true, skipStorage = Some(producer.outputStorage)))
+          previousSkipRead = stage.index
+        case _ =>
+      }
+    }
+    ExecutionPlan(input, current, stages)
   }
 }

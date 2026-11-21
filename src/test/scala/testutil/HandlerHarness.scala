@@ -9,6 +9,11 @@ import interfaces._
 /** Test wiring around the actual shared memory handler, never a mock read wrapper. */
 object HandlerHarness {
   def defaults(handler: MemoryHandler): Unit = {
+    handler.io.saveToSkip := false.B
+    handler.io.skipOnly := false.B
+    handler.io.readSkip := false.B
+    handler.io.skipReadAddress.valid := false.B
+    handler.io.skipReadAddress.bits := 0.U
     handler.io.load.active := false.B
     handler.io.load.stream.valid := false.B
     handler.io.load.stream.bits := 0.U.asTypeOf(handler.io.load.stream.bits)
@@ -24,8 +29,7 @@ object HandlerHarness {
     handler.io.resetTensor := false.B
   }
 
-  def descriptor(pattern: AccessPattern, start: Bool, advance: Bool,
-                 capacity: Int, width: Int): TraversalRequest = {
+  def descriptor(pattern: AccessPattern, start: Bool, advance: Bool, capacity: Int, width: Int): TraversalRequest = {
     val tap = Wire(new TraversalRequest(1, capacity, width))
     tap := 0.U.asTypeOf(tap)
     val packed = Wire(new ReadLayout(capacity))

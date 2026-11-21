@@ -15,12 +15,21 @@ from PIL import Image
 import torch
 
 from extract.pipeline import extract_model
-from scripts.generate_digits import load_artifacts, preprocess_image, PRECISION
-from scripts.input_quantization import input_configuration, MNIST_CONTRACT, MODELS
+from scripts.generate_digits import load_artifacts, PRECISION, MODELS
+from scripts.input_quantization import input_configuration, MNIST_CONTRACT
 from training.export import save_artifacts
 from training.models import get_model
 from training.quantization import prepare_qat
+from training.tasks import get_task
 from verification.reference.graph import generate_node_references
+
+
+def prepare_inference(name):
+    model = get_model(name)
+    networks = get_task(model.task).networks(model, name, torch.zeros(1, 1, 28, 28))
+    # Match training/export selection, including each network's input shape.
+    network, = (network for network in networks.values() if network.export)
+    return prepare_qat(network.module, network.example_input), network.example_input
 
 
 def generate(destination):
@@ -30,10 +39,9 @@ def generate(destination):
     with torch.random.fork_rng(), contextlib.redirect_stdout(io.StringIO()):
         torch.manual_seed(7)
         for index, model in enumerate(MODELS):
-            example = torch.zeros(1, 1, 28, 28)
-            network = prepare_qat(get_model(model.removesuffix('_int8')), example)
+            network, example = prepare_inference(model.removesuffix('_int8'))
             with torch.no_grad():
-                network(torch.linspace(0, (index + 1) / 3, 784).reshape(1, 1, 28, 28))
+                network(torch.linspace(0, (index + 1) / 3, example.numel()).reshape(example.shape))
             save_artifacts(network, example, destination, model.removesuffix('_int8'))
             extract_model(destination / f'{model}.onnx', destination / model)
             config = input_configuration(model, 'raw-uint8', MNIST_CONTRACT, destination)

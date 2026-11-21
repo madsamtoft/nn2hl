@@ -2,11 +2,12 @@ package control
 
 import chisel3._
 import chisel3.util._
+import config.Verification
 import interfaces._
 import memory._
 
-/** Refill only missing input rows, snapshot one complete reduction, then replay
-  * it for every group of output channels. Row tags make stride/padding handling
+/** Refill only missing input rows and prepare the next snapshot independently
+  * of replay across every group of output channels. Row tags make stride/padding handling
   * independent of circular-slot numbering. All counters advance on acceptance.
   */
 class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
@@ -29,7 +30,7 @@ class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
     val position = Output(UInt(bits(p.outputHeight * p.outputWidth).W))
     val drained = Output(Bool())
   })
-  val idle :: checkRows :: loadRow :: waitRow :: snapshotRequest :: snapshotResponse :: replay :: done :: Nil = Enum(8)
+  val idle :: checkRows :: loadRow :: waitRow :: snapshotRequest :: snapshotDrain :: waitFree :: done :: Nil = Enum(8)
   val state = RegInit(idle)
   val ox = RegInit(0.U(bits(p.outputWidth).W))
   val oy = RegInit(0.U(bits(p.outputHeight).W))
@@ -46,6 +47,11 @@ class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
   val tap = RegInit(0.U(bits(p.taps).W))
   val group = RegInit(0.U(bits(groups).W))
   val position = RegInit(0.U(bits(p.outputHeight * p.outputWidth).W))
+  // Producer coordinates address the next window; position/tap/group belong
+  // exclusively to the consumer. A ready entry is immutable until consumed.
+  val prepared = RegInit(VecInit(Seq.fill(2)(false.B)))
+  val prepareEntry = RegInit(false.B)
+  val replayEntry = RegInit(false.B)
   val cache = Module(new ConvWindowStorage(p, lanes, inputWidth))
   val top = (oy * p.stride.U).zext - p.padding.S
   val row = top + scan.zext
@@ -108,17 +114,29 @@ class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
   val sx = (ox * p.stride.U).zext - p.padding.S + kx.zext
   val inside = sy >= 0.S && sy < p.height.S && sx >= 0.S && sx < p.width.S
   val matches = VecInit((0 until p.kernelSize).map(s => populated(s) && tags(s).zext === sy))
-  cache.io.read := state === snapshotRequest && inside
+  // The local SyncReadMem accepts every enabled read and returns it one
+  // clock later. Padding follows the same metadata pipeline without a RAM read.
+  // This protocol is independent of the variable-latency row-refill interface.
+  val issueSnapshot = state === snapshotRequest && !reset.asBool
+  val snapshotPending = RegNext(issueSnapshot, false.B)
+  val responseIndex = RegEnable(index, issueSnapshot)
+  val responseInside = RegEnable(inside, issueSnapshot)
+  val responseEntry = RegEnable(prepareEntry, issueSnapshot)
+  cache.io.read := issueSnapshot && inside
   cache.io.readSlot := PriorityEncoder(matches.asUInt)
   cache.io.readWord := ic * words.U + (sx.asUInt >> log2Ceil(lanes))
   cache.io.readBank := sx.asUInt.pad(bits(lanes))(bits(lanes) - 1, 0)
-  cache.io.snapshotWrite := (state === snapshotRequest && !inside) || state === snapshotResponse
-  cache.io.snapshotIndex := index
-  cache.io.snapshotData := Mux(state === snapshotResponse, cache.io.readData, 0.S)
+  cache.io.snapshotWrite := snapshotPending && !reset.asBool
+  cache.io.snapshotEntry := responseEntry
+  cache.io.replayEntry := replayEntry
+  cache.io.snapshotIndex := responseIndex
+  cache.io.snapshotData := Mux(responseInside, cache.io.readData, 0.S)
   cache.io.tap := tap
-  def nextSnapshot(): Unit = {
+  when(issueSnapshot) {
+    when(inside) { assert(matches.asUInt.orR, "Window row must be loaded before snapshot") }
     when(index === (p.taps - 1).U) {
-      index := 0.U; ic := 0.U; ky := 0.U; kx := 0.U; state := replay
+      index := 0.U; ic := 0.U; ky := 0.U; kx := 0.U
+      state := snapshotDrain
     }.otherwise {
       index := index + 1.U
       when(kx === (p.kernelSize - 1).U) {
@@ -126,34 +144,59 @@ class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
         when(ky === (p.kernelSize - 1).U) { ky := 0.U; ic := ic + 1.U }
           .otherwise { ky := ky + 1.U }
       }.otherwise { kx := kx + 1.U }
-      state := snapshotRequest
     }
   }
-  when(state === snapshotRequest) {
-    when(inside) {
-      assert(matches.asUInt.orR, "Window row must be loaded before snapshot")
-      state := snapshotResponse
-    }.otherwise { nextSnapshot() }
+  // Publish only after the final capture edge. There are no outstanding local
+  // reads when the producer advances coordinates or starts refilling new rows.
+  when(snapshotPending && !reset.asBool && responseIndex === (p.taps - 1).U) {
+    prepared(responseEntry) := true.B
+    prepareEntry := !prepareEntry
+    when(ox === (p.outputWidth - 1).U && oy === (p.outputHeight - 1).U) {
+      state := done
+    }.otherwise {
+      when(ox === (p.outputWidth - 1).U) { ox := 0.U; oy := oy + 1.U }
+        .otherwise { ox := ox + 1.U }
+      // Skip the ownership wait only when the alternate entry was already
+      // free before this edge. A release on this edge deliberately takes the
+      // registered waitFree path; MAC acceptance never feeds cache addressing.
+      state := Mux(!prepared(!prepareEntry),
+        Mux(ox === (p.outputWidth - 1).U, checkRows, snapshotRequest), waitFree)
+    }
   }
-  when(state === snapshotResponse) { nextSnapshot() }
-  io.valid := state === replay && !reset.asBool
+  // Registered ownership introduces no MAC-ready path into cache addressing.
+  // The consumer can replay while this FSM checks/refills/snapshots the next
+  // window. The original row scan and eviction policy are retained.
+  when(state === waitFree && !prepared(prepareEntry)) {
+    state := Mux(ox === 0.U, checkRows, snapshotRequest)
+  }
+  io.valid := prepared(replayEntry) && !reset.asBool
   io.operand := cache.io.operand
   io.tap := tap; io.group := group; io.position := position
-  io.drained := state === done && !metadata.io.deq.valid
+  io.drained := state === done && !prepared.asUInt.orR &&
+    !snapshotPending && !metadata.io.deq.valid
   when(io.valid && io.advance) {
     when(tap === (p.taps - 1).U) {
       tap := 0.U
       when(group === (groups - 1).U) {
         group := 0.U
-        when(position === (p.outputHeight * p.outputWidth - 1).U) { state := done }
-          .otherwise {
-            position := position + 1.U
-            when(ox === (p.outputWidth - 1).U) {
-              ox := 0.U; oy := oy + 1.U; state := checkRows
-            }.otherwise { ox := ox + 1.U; state := snapshotRequest }
-          }
+        prepared(replayEntry) := false.B
+        replayEntry := !replayEntry
+        when(position =/= (p.outputHeight * p.outputWidth - 1).U) {
+          position := position + 1.U
+        }
       }.otherwise { group := group + 1.U }
     }.otherwise { tap := tap + 1.U }
+  }
+  if (Verification.enabled) {
+    when(issueSnapshot) { assert(!prepared(prepareEntry), "Snapshot producer must own a free entry") }
+    when(cache.io.snapshotWrite) {
+      assert(!prepared(responseEntry), "Snapshot capture cannot overwrite a ready entry")
+      assert(!io.valid || responseEntry =/= replayEntry, "Snapshot capture cannot overwrite replay")
+    }
+    when(snapshotPending && responseIndex === (p.taps - 1).U && !reset.asBool) {
+      assert(state === snapshotDrain)
+    }
+    assert(!(cache.io.read && cache.io.write), "Row refill and snapshot RAM reads remain exclusive")
   }
   when(io.start) {
     assert(state === idle, "Buffered Conv starts only after reset")

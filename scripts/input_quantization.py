@@ -8,7 +8,7 @@ from verification.reference.provenance import sha256
 
 MODES = ('quantized', 'raw-uint8')
 MNIST_CONTRACT = 'mnist-totensor-f32-v1'
-MODELS = ('simple_mnist_int8', 'mnist_int8', 'mlp_int8')
+MODELS = ('simple_mnist_int8', 'mnist_int8', 'mlp_int8', 'gan_int8', 'small_resnet_int8')
 
 
 def input_configuration(model, mode='quantized', contract=None, artifacts=Path('artifacts')):

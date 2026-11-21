@@ -1,4 +1,4 @@
-"""Measure CI simulator storage and retire it only after a successful suite."""
+"""Measure CI simulator storage and retire outputs after completed fixtures/suites."""
 import argparse
 from collections import defaultdict
 import json
@@ -100,6 +100,33 @@ def cleanup():
             shutil.rmtree(root)
 
 
+def prune_build_bulk(directory):
+    """Retain reproduction/diagnostic files, releasing rebuildable native bulk."""
+    if directory.resolve() != directory.absolute():
+        raise RuntimeError(f"Refusing symlinked simulator output: {directory}")
+    for parent, children, files in os.walk(directory, followlinks=False):
+        children[:] = [name for name in children if not (Path(parent) / name).is_symlink()]
+        for name in files:
+            path = Path(parent) / name
+            if path.suffix in (".gch", ".pch", ".o", ".a"):
+                path.unlink()
+
+
+def complete_failed_run(destination, *, retain_all=False):
+    """Only called after sbt exits with failure, never on interruption/a timer."""
+    reports = Path("target/test-reports")
+    report(destination, "failed run: before cleanup")
+    try:
+        if reports.exists():
+            shutil.copytree(reports, destination / "reports", dirs_exist_ok=True)
+    finally:
+        # Disk exhaustion may prevent archiving; the originals stay in target/.
+        if not retain_all:
+            for root in SIMULATION_ROOTS:
+                prune_build_bulk(root)
+        report(destination, "failed run: artifacts retained" if retain_all else "failed run: after bulk cleanup")
+
+
 def require_empty_outputs():
     # An earlier failed run may contain evidence. Do not sweep it into the first
     # successful suite's cleanup; callers can move it aside before retrying.
@@ -123,6 +150,29 @@ def complete_suite(suite, destination, model_nodes=None):
     report(destination, f"{suite}: after cleanup")
 
 
+def complete_test(directory, destination, status):
+    """Called only after an opted-in serial ScalaTest fixture has unwound.
+
+    Passed fixtures release their default target; failed fixtures keep all
+    diagnostics except reproducible PCH/object/archive bulk. Never sweep peers.
+    """
+    root = Path("test_run_dir").absolute()
+    directory = directory.absolute()
+    if (directory.parent != root or directory.resolve() != directory
+            or root.resolve() != root):
+        raise RuntimeError(f"Refusing non-default or symlinked test target: {directory}")
+    if status not in ("passed", "failed"):
+        raise ValueError(f"Unknown fixture status: {status}")
+    label = f"{directory.name}: {status}"
+    report(destination, label + " before cleanup", quiet=True)
+    if directory.exists():
+        if status == "passed":
+            shutil.rmtree(directory)
+        else:
+            prune_build_bulk(directory)
+    report(destination, label + " after cleanup", quiet=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
@@ -132,8 +182,14 @@ if __name__ == "__main__":
     completion.add_argument("--model-nodes", type=int)
     diagnostics = actions.add_parser("report")
     diagnostics.add_argument("destination", type=Path)
+    fixture = actions.add_parser("complete-test")
+    fixture.add_argument("directory", type=Path)
+    fixture.add_argument("destination", type=Path)
+    fixture.add_argument("status", choices=("passed", "failed"))
     args = parser.parse_args()
     if args.action == "complete":
         complete_suite(args.suite, args.destination, args.model_nodes)
+    elif args.action == "complete-test":
+        complete_test(args.directory, args.destination, args.status)
     else:
         report(args.destination, "workflow final")

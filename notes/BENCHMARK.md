@@ -1,22 +1,32 @@
 ## ModelTopTest Statistics
-Compared the clock cycle count reported i the ModelTopTest simulation
+Compared the execution cycle count reported i the ModelTopTest simulation
 
-#### SIMPLE_MNIST - Date 27/10
-Git Hash: b508d0735c0f2f6e99a7cb3b538643ab9d5f8574
-P=1,  MODEL=simple_mnist: CCs=156862
-P=2,  MODEL=simple_mnist: CCs=78454
-P=4,  MODEL=simple_mnist: CCs=44963
-P=8,  MODEL=simple_mnist: CCs=28061
-P=16, MODEL=simple_mnist: CCs=14221
-P=32, MODEL=simple_mnist: CCs=12645
+## SIMPLE_MNIST Benchmarks DUALPORT=true
+| Name             | Commit                                   | Date  | P2    | P4    | P8    | P16   | P32   |
+|------------------|------------------------------------------|-------|-------|-------|-------|-------|-------|
+| Pipelining #1    | 5612721d3f6b92e2009709e158bb8c460e8f9cf0 | 31/10 | 78513 | 44839 | 28705 | 17835 | 17807 |
 
 
-#### MNIST - Date 26/10
-Git Hash: bcbd3c8cccfd0b45aff57870a0cbed5060ff6f09
+## SIMPLE_MNIST Benchmarks DUALPORT=false
+| Name             | Commit                                   | Date  | P1     | P2    | P4    | P8    | P16   | P32   |
+|------------------|------------------------------------------|-------|--------|-------|-------|-------|-------|-------|
+| Pipelining #1    | 5612721d3f6b92e2009709e158bb8c460e8f9cf0 |  N/A  |        |       |       |       |       |       |
+| 11->10 CCs       | f6ba36186052067b6d51dda8e759690c54198241 | 30/10 | 156862 | 78514 | 44841 | 28709 | 17835 | 17803 |
+| Buffer overlap   | 6d777aaff205a32fd767b7d0c52295c0bd758d2e | 30/10 | 156862 | 78514 | 44841 | 29384 | 18510 | 18478 |
+| Buffer read opt. | 1dc9a6b2508b2901ba8cb5c079d057ad411dd9a6 | 29/10 | 156862 | 85764 | 51766 | 34784 | 23910 | 23878 |
+| Buffer Merge     | 8b470b039754dc7e07bda4b3138b0cfacdd7218f | 29/10 | 156862 | 91172 | 57174 | 40192 | 29318 | 29286 |
+| Baseline         | b508d0735c0f2f6e99a7cb3b538643ab9d5f8574 | 27/10 | 156862 | 78454 | 44963 | 28061 | 14221 | 12645 |
 
-P=1,  MODEL=mnist: CCs=4701000
-P=2,  MODEL=mnist: CCs=2346486
-P=4,  MODEL=mnist: CCs=1173628
-P=8,  MODEL=mnist: CCs=589249
-P=16, MODEL=mnist: CCs=296930
-P=32, MODEL=mnist: CCs=151003
+## MNIST Benchmarks DUALPORT=true
+| Name             | Commit                                   | Date  | P2      | P4      | P8     | P16    | P32    |
+|------------------|------------------------------------------|-------|---------|---------|--------|--------|--------|
+| Pipelining #1    | 5612721d3f6b92e2009709e158bb8c460e8f9cf0 | 31/10 | 2346862 | 1174000 | 587541 | 294210 | 153153 |
+
+## MNIST Benchmarks DUALPORT=false
+| Name | Commit                                   | Date  | P1     | P2    | P4    | P8    | P16   | P32  |
+|----------------|------------------------------------------|-------|---------|---------|---------|--------|--------|--------|
+| Pipelining #1 | 5612721d3f6b92e2009709e158bb8c460e8f9cf0 | 02/11| 4701000| 2346866| 1174004| 587545| 305161| 153223|
+| 11->10 CCs| f6ba36186052067b6d51dda8e759690c54198241| 30/10| 4701000| 2346866| 1174004| 587545| 305161 | 153223|
+| Buffer overlap | 6d777aaff205a32fd767b7d0c52295c0bd758d2e| 30/10| 4701000| 2346866 | 1174004| 587545 | 305161| 153223 |
+| Buffer Merge | 8b470b039754dc7e07bda4b3138b0cfacdd7218f | 29/10 | 4701000 | 2471281 | 1297085  | 709780 | 415999 | 269515|
+| Baseline| bcbd3c8cccfd0b45aff57870a0cbed5060ff6f09 | 26/10 | 4701000 | 2346486 | 1173628 | 589249 | 296930 | 151003 | 

@@ -6,7 +6,7 @@ include $(VIVADO_DIR)/config.mk
 .PHONY: fpga-project fpga-synth fpga-ooc-synth fpga-build fpga-program fpga-program-only fpga-reports fpga-clean fpga-gui fpga-gui-only fpga-project-check fpga-clock-sim
 
 fpga-project fpga-synth fpga-ooc-synth fpga-build fpga-clock-sim: compile-model
-	$(MAKE) -f "$(VIVADO_DIR)/Makefile" $(patsubst fpga-%,%,$@) QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)"
+	$(MAKE) -f "$(VIVADO_DIR)/Makefile" $(patsubst fpga-%,%,$@) QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)" PIPELINING="$(PIPELINING)"
 
 # Explicit dependency edges order combined goals, including reversed goals/-j.
 fpga-build: $(filter fpga-project fpga-synth,$(MAKECMDGOALS))
@@ -17,22 +17,22 @@ ifeq ($(FPGA_REUSE_BUILD),1)
 fpga-program: fpga-program-only
 else
 fpga-program: fpga-build
-	$(MAKE) -f "$(VIVADO_DIR)/Makefile" program QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)"
+	$(MAKE) -f "$(VIVADO_DIR)/Makefile" program QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)" PIPELINING="$(PIPELINING)"
 
 endif
 
 # Explicitly reuse the existing bitstream without regenerating or rebuilding it.
 fpga-program-only:
-	$(MAKE) -f "$(VIVADO_DIR)/Makefile" program QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)"
+	$(MAKE) -f "$(VIVADO_DIR)/Makefile" program QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)" PIPELINING="$(PIPELINING)"
 
 fpga-reports fpga-clean:
-	$(MAKE) -f "$(VIVADO_DIR)/Makefile" $(patsubst fpga-%,%,$@) QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)"
+	$(MAKE) -f "$(VIVADO_DIR)/Makefile" $(patsubst fpga-%,%,$@) QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)" PIPELINING="$(PIPELINING)"
 
 fpga-gui: $(if $(filter fpga-build,$(MAKECMDGOALS)),fpga-build,fpga-project)
-	$(MAKE) -f "$(VIVADO_DIR)/Makefile" gui QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)"
+	$(MAKE) -f "$(VIVADO_DIR)/Makefile" gui QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)" PIPELINING="$(PIPELINING)"
 
 fpga-gui-only fpga-project-check: $(filter fpga-build fpga-project fpga-synth,$(MAKECMDGOALS))
-	$(MAKE) -f "$(VIVADO_DIR)/Makefile" $(if $(filter fpga-gui-only,$@),gui,check) QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)"
+	$(MAKE) -f "$(VIVADO_DIR)/Makefile" $(if $(filter fpga-gui-only,$@),gui,check) QUANT_MODEL="$(QUANT_MODEL)" PARALLELISM="$(PARALLELISM)" PIPELINING="$(PIPELINING)"
 
 
 UART_PORT ?=
@@ -54,6 +54,7 @@ endif
 # The runner clears Make's jobserver/override flags. Preserve selected training
 # options and the Python environment for the existing preparation recipes.
 fpga-verify fpga-sweep: export PYTHON := $(PYTHON)
+fpga-verify fpga-sweep: export PIPELINING := $(PIPELINING)
 fpga-verify fpga-sweep: export DUALPORT := $(DUALPORT)
 fpga-verify fpga-sweep: export DATASET := $(DATASET)
 fpga-verify fpga-sweep: export BATCH_SIZE := $(BATCH_SIZE)

@@ -1,8 +1,10 @@
 package generator
 
 import chisel3._
+import chisel3.experimental.{ChiselAnnotation, annotate}
 import chisel3.util._
-import config.{NumericalPrecision, Verification}
+import firrtl.AttributeAnnotation
+import config.{NumericalPrecision, Profiling}
 import config.HardwareConfig._
 import control._
 import interfaces._
@@ -14,47 +16,100 @@ import model._
   * The activation broadcast tracks acceptance separately for every lane.
   */
 class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
-                        capacity: Int, width: Int, precision: NumericalPrecision) extends Module {
+                        capacity: Int, width: Int, precision: NumericalPrecision,
+                        pipelining: Boolean = config.MemoryPipelining.enabled) extends Module {
   require(lanes >= 2 && isPow2(lanes))
   private def bits(n: Int): Int = math.max(1, log2Ceil(n max 1))
   val p = plan.accessPattern.asInstanceOf[Window]
   val node = plan.head.node.asInstanceOf[ConvNode]
+  val activeLaneIds = BankedExecutionStage.activeLaneIds(plan, lanes)
   private val plane = p.outputHeight * p.outputWidth
   private val groups = (p.outChannels + lanes - 1) / lanes
   val io = IO(new BankedExecutionStageIO(lanes, capacity, width))
-  val waitTraffic = if (Verification.enabled) Some(IO(Output(new LaneWaitTraffic(lanes)))) else None
-  val parameterTraffic = if (Verification.enabled) Some(IO(Output(new ConvParameterTraffic(lanes)))) else None
+  val waitTraffic = if (Profiling.enabled) Some(IO(Output(new LaneWaitTraffic(lanes)))) else None
+  val parameterTraffic = if (Profiling.enabled) Some(IO(Output(new ConvParameterTraffic(lanes)))) else None
   val windows = Module(new BufferedConvControl(p, lanes, capacity, width, plan.inputStorage, plan.input.bitWidth))
   windows.io.start := io.start
   io.read <> windows.io.read
   windows.io.response <> io.response
-  val accepted = RegInit(VecInit(Seq.fill(lanes)(false.B)))
-  val fires = Wire(Vec(lanes, Bool()))
-  val enabled = VecInit((0 until lanes).map(l => windows.io.group * lanes.U + l.U < p.outChannels.U))
-  windows.io.advance := (0 until lanes).map(l => !enabled(l) || accepted(l) || fires(l)).reduce(_ && _)
-  for (l <- 0 until lanes) {
-    when(windows.io.valid && windows.io.advance) { accepted(l) := false.B }
-      .elsewhen(fires(l)) { accepted(l) := true.B }
+  val replayPlan = config.MemoryPipelining.replayPlan(pipelining, activeLaneIds.size, p.taps, plan.input.bitWidth)
+  // A shared elastic token separates snapshot selection from distributed lane
+  // acceptance/parameter delivery. Snapshot ownership may advance only after
+  // the whole operand and its identity have been captured here.
+  val replay = if (replayPlan.registered) Some(Reg(new Bundle {
+    val operand = chiselTypeOf(windows.io.operand)
+    val tap = chiselTypeOf(windows.io.tap)
+    val group = chiselTypeOf(windows.io.group)
+    val position = chiselTypeOf(windows.io.position)
+  })) else None
+  replay.foreach { token =>
+    // Keep the selected shared operand cut in fabric. Otherwise synthesis can
+    // absorb it into every lane's DSP A1 register, leaving snapshot selection
+    // and the distributed operand route in the same timing interval again.
+    annotate(new ChiselAnnotation { override def toFirrtl: AttributeAnnotation =
+      AttributeAnnotation(token.operand.toTarget, "dont_touch = \"yes\"") })
   }
+  val replayValid = if (replayPlan.registered) Some(RegInit(false.B)) else None
+  val currentValid = replayValid.map(_ && !reset.asBool).getOrElse(windows.io.valid)
+  val currentOperand = replay.map(_.operand).getOrElse(windows.io.operand)
+  val currentTap = replay.map(_.tap).getOrElse(windows.io.tap)
+  val currentGroup = replay.map(_.group).getOrElse(windows.io.group)
+  val currentPosition = replay.map(_.position).getOrElse(windows.io.position)
+  val accepted = RegInit(VecInit(activeLaneIds.map(_ => false.B)))
+  val fires = WireDefault(VecInit(Seq.fill(lanes)(false.B)))
+  val enabled = VecInit(activeLaneIds.map(l => currentGroup * lanes.U + l.U < p.outChannels.U))
+  val allAccepted = if (replayPlan.registered)
+    activeLaneIds.indices.map(i => !enabled(i) || accepted(i) || fires(activeLaneIds(i))).reduce(_ && _)
+    else windows.io.advance
+  if (replayPlan.registered) {
+    val replace = !replayValid.get || allAccepted
+    windows.io.advance := replace && !reset.asBool
+    when(replace) {
+      replayValid.get := windows.io.valid
+      when(windows.io.valid) {
+        replay.get.operand := windows.io.operand
+        replay.get.tap := windows.io.tap
+        replay.get.group := windows.io.group
+        replay.get.position := windows.io.position
+      }
+    }
+    val delivery = Wire(new StreamPort(chiselTypeOf(replay.get)))
+    delivery.valid := currentValid
+    delivery.bits := replay.get
+    delivery.ready := allAccepted
+    StreamChecks.assertStable(delivery)
+  } else {
+    windows.io.advance := activeLaneIds.indices.map(i => !enabled(i) || accepted(i) || fires(activeLaneIds(i))).reduce(_ && _)
+  }
+  for (i <- activeLaneIds.indices) {
+    when(currentValid && allAccepted) { accepted(i) := false.B }
+      .elsewhen(fires(activeLaneIds(i))) { accepted(i) := true.B }
+  }
+  io.laneInput := VecInit(Seq.fill(lanes)(false.B))
+  io.laneOutput := VecInit(Seq.fill(lanes)(false.B))
+  io.laneBusy := VecInit(Seq.fill(lanes)(false.B))
+  waitTraffic.foreach(t => t := 0.U.asTypeOf(t))
   class Result extends Bundle {
     val address = UInt(bits(capacity).W)
     val data = SInt(width.W)
   }
-  val results = Seq.fill(lanes)(Module(new Queue(new Result, 2)))
+  val results = activeLaneIds.map(_ => Module(new Queue(new Result, 2)))
+  val resultByLane = activeLaneIds.zip(results).toMap
   val weights = ConvParameterBanks.partition(model.parameter(node.weight.name).values, p.outChannels, p.taps, lanes)
   val biases = ConvParameterBanks.partition(model.parameter(node.bias.name).values, p.outChannels, 1, lanes)
-  val cores = (0 until lanes).map { l =>
+  val cores = activeLaneIds.zipWithIndex.map { case (l, i) =>
     val laneGroups = biases(l).size
-    val core = Module(new ExecutionStage(model, plan, 1, precision, externalConv = true))
+    val core = Module(new ExecutionStage(model, plan, 1, precision, externalConv = true,
+      resultInstances = activeLaneIds.size, pipelining = pipelining))
     core.suggestName(s"lane_$l")
     core.io.control.start := io.start && (laneGroups > 0).B
-    core.io.in.valid := windows.io.valid && enabled(l) && !accepted(l)
-    core.io.in.bits.data(0) := windows.io.operand
+    core.io.in.valid := currentValid && enabled(i) && !accepted(i)
+    core.io.in.bits.data(0) := currentOperand
     core.io.in.bits.laneValid(0) := true.B
-    core.io.in.bits.first := windows.io.tap === 0.U
-    core.io.in.bits.endGroup := windows.io.tap === (p.taps - 1).U
-    core.io.in.bits.last := windows.io.position === (plane - 1).U &&
-      windows.io.group === (laneGroups - 1 max 0).U && core.io.in.bits.endGroup
+    core.io.in.bits.first := currentTap === 0.U
+    core.io.in.bits.endGroup := currentTap === (p.taps - 1).U
+    core.io.in.bits.last := currentPosition === (plane - 1).U &&
+      currentGroup === (laneGroups - 1 max 0).U && core.io.in.bits.endGroup
     fires(l) := core.io.in.fire
     core.convParameters.get := 0.U.asTypeOf(core.convParameters.get)
     if (laneGroups > 0) {
@@ -64,21 +119,26 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
         LinearParameterBanks.file(biases(l), biasBitWidth, ConvParameterBanks.directory)))
       weight.io.clock := clock; bias.io.clock := clock
       weight.io.enable := fires(l)
-      weight.io.address := windows.io.group * p.taps.U + windows.io.tap
+      weight.io.address := currentGroup * p.taps.U + currentTap
       bias.io.enable := fires(l) && core.io.in.bits.first
-      bias.io.address := windows.io.group
+      bias.io.address := currentGroup
       core.convParameters.get.weight := weight.io.data.asSInt
       core.convParameters.get.bias := bias.io.data.asSInt
-      when(fires(l)) { assert(windows.io.group < laneGroups.U) }
+      if (replayPlan.registered) {
+        when(fires(l)) { assert(currentGroup < laneGroups.U) }
+      } else {
+        when(fires(l)) { assert(windows.io.group < laneGroups.U) }
+      }
     }
     val spatial = RegInit(0.U(bits(plane).W))
     val channelGroup = RegInit(0.U(bits(laneGroups).W))
     val count = RegInit(0.U(bits(laneGroups * plane + 1).W))
     val logical = (channelGroup * lanes.U + l.U) * plane.U + spatial
-    results(l).io.enq.valid := core.io.out.valid
-    results(l).io.enq.bits.address := LaneTraversal.physical(logical, plan.output.elements, plan.outputStorage, capacity)
-    results(l).io.enq.bits.data := core.io.out.bits.data(0)
-    core.io.out.ready := results(l).io.enq.ready
+    val q = results(i)
+    q.io.enq.valid := core.io.out.valid
+    q.io.enq.bits.address := LaneTraversal.physical(logical, plan.output.elements, plan.outputStorage, capacity)
+    q.io.enq.bits.data := core.io.out.bits.data(0)
+    core.io.out.ready := q.io.enq.ready
     when(core.io.out.fire) {
       assert(core.io.out.bits.laneValid(0) && count < (laneGroups * plane).U)
       assert(core.io.out.bits.last === (count === (laneGroups * plane - 1 max 0).U))
@@ -99,7 +159,7 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
   }
   parameterTraffic.foreach { t =>
     t.weights := PopCount(fires)
-    t.biases := Mux(windows.io.tap === 0.U, PopCount(fires), 0.U)
+    t.biases := Mux(currentTap === 0.U, PopCount(fires), 0.U)
     t.broadcasts := 0.U
     // Dedicated channel banks never arbitrate parameters; output backpressure
     // is accounted by result waits rather than parameter contention.
@@ -116,15 +176,21 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
     packed := packed + PopCount(mask)
     packet.last := packed +& PopCount(mask) === plan.output.elements.U
     for (l <- 0 until lanes) {
-      packet.enable(l) := mask(l)
-      packet.address(l) := results(l).io.deq.bits.address
-      packet.data(l) := results(l).io.deq.bits.data
+      resultByLane.get(l) match {
+        case Some(q) =>
+          packet.enable(l) := q.io.deq.valid
+          packet.address(l) := q.io.deq.bits.address
+          packet.data(l) := q.io.deq.bits.data
+        case None =>
+          packet.enable(l) := false.B; packet.address(l) := 0.U; packet.data(l) := 0.S
+      }
     }
   }
   results.foreach(_.io.deq.ready := replace && !reset.asBool)
   io.write.valid := packetValid && !reset.asBool
   io.write.bits := packet
-  io.drained := windows.io.drained && packed === plan.output.elements.U && !packetValid &&
+  val windowsDrained = replayValid.map(v => windows.io.drained && !v).getOrElse(windows.io.drained)
+  io.drained := windowsDrained && packed === plan.output.elements.U && !packetValid &&
     !mask.asUInt.orR && !cores.map(_.io.control.busy).reduce(_ || _)
   StreamChecks.assertStable(io.write)
 }

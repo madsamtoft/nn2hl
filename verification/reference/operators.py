@@ -2,6 +2,43 @@ import numpy as np
 
 from .onnx_reference import requantize_reference, tanh_reference
 
+def add_reference(primary, skip, node, config):
+    """Quantized Add: center, scale, widen/sum, then one ties-even rounding."""
+    source = node["source"]
+    left, right = source["inputs"]
+    output = source["output"]
+    if primary.shape != skip.shape:
+        raise ValueError("Add operands must have equal shapes")
+    for spec in (left, right, output):
+        if not spec["signed"] or spec["bits"] not in (8, 16, 32) or spec["type"] != f'int{spec["bits"]}':
+            raise ValueError("Add requires signed INT8/16/32 formats")
+        if not np.isfinite(spec["scale"]) or spec["scale"] <= 0:
+            raise ValueError("Add scale must be finite and positive")
+        if not -(1 << (spec["bits"] - 1)) <= spec["zero_point"] < (1 << (spec["bits"] - 1)):
+            raise ValueError("Add zero point is out of range")
+    fractional_bits = config["requantize_fractional_bits"]
+    if not 2 <= fractional_bits <= 52:
+        raise ValueError("Unsupported Add fixed-point precision")
+    fixed_one = 1 << fractional_bits
+    multipliers = [int(np.floor(s["scale"] / output["scale"] * fixed_one + 0.5)) for s in (left, right)]
+    if any(m <= 0 or m >= (1 << 63) - 1 for m in multipliers):
+        raise ValueError("Add ratio is outside the supported fixed-point range")
+    # Python integers keep the widened sum exact, including INT32 operands.
+    total = ((primary.astype(object) - left["zero_point"]) * multipliers[0] +
+             (skip.astype(object) - right["zero_point"]) * multipliers[1])
+    integer = total // fixed_one
+    remainder = total % fixed_one
+    rounded = integer + ((remainder > fixed_one // 2) |
+                         ((remainder == fixed_one // 2) & (integer % 2 != 0)))
+    shifted = rounded + output["zero_point"]
+    lower = -(1 << (output["bits"] - 1))
+    activation = source.get("activation")
+    if activation is not None:
+        if activation.lower() != "relu":
+            raise ValueError(f"Unsupported Add activation: {activation}")
+        lower = output["zero_point"]
+    return np.clip(shifted, lower, (1 << (output["bits"] - 1)) - 1).astype(f'int{output["bits"]}')
+
 def relu_reference(values, node, parameters, config):
     return np.maximum(values, 0).astype(values.dtype)
 

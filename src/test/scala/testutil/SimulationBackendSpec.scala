@@ -18,6 +18,77 @@ class BackendProbe extends Module {
 class SimulationBackendSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "simulator selection and Verilator separate compilation"
 
+  it should "retire finished CI fixtures and retain failed simulator diagnostics" in {
+    val keys = Seq("nn2hl.ciResults", "nn2hl.ciPython")
+    val saved = keys.map(key => key -> sys.props.get(key))
+    val results = Files.createTempDirectory("nn2hl-fixture-results-")
+    val prefix = "ci-retirement-" + java.util.UUID.randomUUID().toString
+    try {
+      sys.props("nn2hl.ciResults") = results.toString
+      sys.props("nn2hl.ciPython") = saved.toMap.apply("nn2hl.ciPython").getOrElse("python3")
+      for (fail <- Seq(false, true)) {
+        val name = s"$prefix-$fail"
+        val directory = Paths.get("test_run_dir", chiseltest.experimental.sanitizeFileName(name))
+        val outcome = CiSimulationArtifacts.withFixture(name) {
+          org.scalatest.OutcomeOf.outcomeOf {
+            test(new BackendProbe).withAnnotations(SimulationBackend.select(Seq(
+              TargetDirAnnotation(directory.toString), WriteVcdAnnotation))) { dut =>
+              dut.io.in.poke(37.U); dut.clock.step(); dut.io.out.expect(37.U)
+              assert(Files.exists(directory))
+              if (fail) throw new IllegalStateException("intentional fixture failure")
+            }
+            // Cleanup must also wait for assertions AFTER test(...) returns.
+            assert(Files.exists(directory))
+          }
+        }
+        assert(outcome.isFailed == fail)
+        assert(Files.exists(directory) == fail)
+        if (fail) {
+          assert(outcome.toOption.get.getMessage == "intentional fixture failure")
+          val files = Files.walk(directory)
+          try {
+            import scala.jdk.CollectionConverters._
+            val paths = files.iterator().asScala.toVector
+            assert(paths.exists(_.toString.endsWith(".vcd")))
+            assert(paths.exists(_.toString.endsWith(".fir")))
+            if (sys.props.get("simulator").contains("verilator"))
+              assert(paths.exists(_.toString.endsWith(".sv")))
+            assert(!paths.exists(p => Seq(".gch", ".pch", ".o", ".a").exists(p.toString.endsWith)))
+          } finally files.close()
+        }
+      }
+      val exception = new java.io.IOException("intentional elaboration failure")
+      val name = s"$prefix-exception"
+      val directory = Paths.get("test_run_dir", chiseltest.experimental.sanitizeFileName(name))
+      val caught = intercept[java.io.IOException] {
+        CiSimulationArtifacts.withFixture(name) {
+          Files.createDirectories(directory)
+          Files.writeString(directory.resolve("partial.fir"), "diagnostic")
+          Files.writeString(directory.resolve("partial.gch"), "bulk")
+          throw exception
+        }
+      }
+      assert(caught eq exception)
+      assert(Files.exists(directory.resolve("partial.fir")))
+      assert(!Files.exists(directory.resolve("partial.gch")))
+      var entered = false
+      intercept[IllegalArgumentException] {
+        CiSimulationArtifacts.withFixture(name) { entered = true; org.scalatest.Succeeded }
+      }
+      assert(!entered, "Existing evidence must be rejected before starting another simulator")
+      sys.props.remove("nn2hl.ciResults")
+      assert(CiSimulationArtifacts.withFixture(name) { org.scalatest.Succeeded }.isSucceeded)
+      assert(Files.exists(directory.resolve("partial.fir")), "Local runs must retain outputs")
+    } finally {
+      saved.foreach { case (key, value) =>
+        value match {
+          case Some(original) => sys.props(key) = original
+          case None => sys.props.remove(key)
+        }
+      }
+    }
+  }
+
   it should "honor the selected backend without requiring a caller backend annotation" in {
     val annotations = SimulationBackend.select(Seq.empty)
     assert(annotations.contains(VerilatorBackendAnnotation) ==

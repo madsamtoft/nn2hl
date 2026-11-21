@@ -19,7 +19,7 @@ import uuid
 from contextlib import contextmanager
 
 from scripts import fpga_uart as host
-from scripts.fpga_identity import model_identity, rtl_hashes
+from scripts.fpga_identity import pipeline_identity, model_identity, rtl_hashes
 from scripts.input_quantization import input_configuration, MNIST_CONTRACT, MODELS
 from verification.reference.provenance import ProvenanceError, read_json, sha256, validate_references
 
@@ -31,6 +31,38 @@ ASYNC_IO = Path('vivado/clocking/async_io.tcl')
 
 
 PARALLELISMS = {1, 2, 4, 8, 16}
+TIMING_CHECKS = ('no_clock', 'constant_clock', 'unconstrained_internal_endpoints', 'multiple_clock',
+                 'generated_clocks', 'loops', 'partial_input_delay', 'partial_output_delay', 'latch_loops')
+
+
+def build_metrics(board):
+    """Read diagnostics only; absent or incomplete reports never imply timing failure."""
+    metrics = {}
+    timing = board / 'reports/route_timing.rpt'
+    if timing.is_file():
+        match = re.search(r'^\s*WNS\(ns\)\s+TNS\(ns\)[^\n]*\n[^\n]*\n([^\n]+)',
+                          timing.read_text(), re.MULTILINE)
+        if match:
+            try:
+                values = [float(value) for value in match[1].split()]
+                if len(values) == 12 and all(math.isfinite(value) for value in values):
+                    metrics.update(zip(('wns', 'tns', 'setup_failing_endpoints', 'setup_endpoints',
+                                        'whs', 'ths', 'hold_failing_endpoints', 'hold_endpoints',
+                                        'wpws', 'tpws', 'pulse_failing_endpoints', 'pulse_endpoints'), values))
+            except ValueError:
+                pass
+    for stage in ('route', 'synth'):
+        utilization = board / f'reports/{stage}_utilization.rpt'
+        if not utilization.is_file():
+            continue
+        text = utilization.read_text()
+        for key, label in (('lut', 'Slice LUTs'), ('ff', 'Slice Registers'),
+                           ('dsp', 'DSPs'), ('bram', 'Block RAM Tile')):
+            match = re.search(r'\|\s*' + label + r'\s*\|\s*([\d,.]+)\s*\|', text)
+            if match and key not in metrics:
+                metrics[key] = float(match[1].replace(',', ''))
+                metrics[key + '_source'] = stage
+    return metrics
 
 class Failure(RuntimeError):
     def __init__(self, category, message):
@@ -236,6 +268,7 @@ def counts(config):
 
 def save_report(directory, report):
     """Each file is atomically replaced; summary.json is the canonical checkpoint."""
+    sweep = report['mode'] == 'sweep'
     lines = ['# FPGA physical verification', '', f"Run status: **{report['status']}**", '']
     if report.get('preparations'):
         lines += ['| Model | Training/export | Extraction | References | Vectors | Manifest SHA256 | Error |',
@@ -248,14 +281,17 @@ def save_report(directory, report):
             dest.mkdir(parents=True, exist_ok=True)
             atomic_text(dest / 'result.json', json.dumps(prep, indent=2) + '\n')
         lines += ['']
-    lines += [
-             '| Model | P | Vectors | Passed | Failed | Skipped | Result |',
-             '| --- | ---: | ---: | ---: | ---: | ---: | --- |']
+    lines += (['| Model | P | Pipelining | Vectors | Passed | Failed | Skipped | Result |',
+               '| --- | ---: | --- | ---: | ---: | ---: | ---: | --- |'] if sweep else
+              ['| Model | P | Vectors | Passed | Failed | Skipped | Result |',
+               '| --- | ---: | ---: | ---: | ---: | ---: | --- |'])
     output = io.StringIO()
     fields = ['model', 'quantized_model', 'parallelism', 'discovered', 'passed', 'failed', 'skipped',
               'result', 'build_status', 'timing_status', 'programming_status', 'bitstream_sha256',
               'fpga_top', 'board_profile', 'elapsed_seconds', 'category', 'error',
               'training', 'extraction', 'references', 'reference_manifest', 'reference_manifest_sha256']
+    if sweep:
+        fields += ['pipelining', 'required_pipelining', 'selected_implementation', 'verification_id']
     writer = csv.DictWriter(output, fields)
     writer.writeheader()
     for config in report['configurations']:
@@ -266,17 +302,26 @@ def save_report(directory, report):
         reason = config.get('category') or ('numerical_mismatch' if config['numerical_mismatches'] else
                                              'uart_failure' if config['uart_protocol_errors'] else '')
         label = config['result'] + (f' ({reason})' if reason else '')
-        lines.append(f"| {config['model']} | {config['parallelism']} | {config['discovered']} | "
+        pipeline_cell = f"{int(config['pipelining'])} | " if sweep else ''
+        lines.append(f"| {config['model']} | {config['parallelism']} | {pipeline_cell}{config['discovered']} | "
                      f"{config['passed']} | {config['failed']} | {config['skipped']} | {label} |")
         writer.writerow({key: config.get(key) for key in fields})
         dest = directory / config['directory']
         dest.mkdir(parents=True, exist_ok=True)
         atomic_text(dest / 'result.json', json.dumps(config, indent=2) + '\n')
+        for attempt in config.get('build_attempts', []):
+            attempt_dest = directory / attempt['directory']
+            attempt_dest.mkdir(parents=True, exist_ok=True)
+            atomic_text(attempt_dest / 'result.json', json.dumps(attempt, indent=2) + '\n')
     lines += ['', 'Latency fields describe host observations and nominal 8N1 wire time. '
               'Actual model execution cycles are hardware measurements, independent of numerical PASS/FAIL.', '']
     for config in report['configurations']:
         lines += [f"- [{config['model']} P={config['parallelism']} details]({config['directory']}/result.json): "
                   f"{config.get('error', config['result'])}"]
+        for attempt in config.get('build_attempts', []):
+            lines.append(f"  - [PIPELINING={int(attempt['pipelining'])}]({attempt['directory']}/result.json): "
+                         f"{attempt['build_status']}; {attempt.get('error', 'selected')}; "
+                         f"metrics: {attempt.get('metrics', {})}; build ID: {attempt['verification_id']}")
     if report.get('error'):
         lines += ['', report['error']]
     atomic_text(directory / 'summary.md', '\n'.join(lines) + '\n')
@@ -350,6 +395,7 @@ class Campaign:
         self.report = {'schema_version': 1, 'started_utc': datetime.now(timezone.utc).isoformat(),
                        'status': 'RUNNING', 'mode': args.mode, 'preparations': [], 'configurations': []}
         self.config = None
+        self.attempt = None
         self.reference_cache = {}
         self.reference_inventories = {}
         self.preparations = {}
@@ -358,8 +404,9 @@ class Campaign:
         save_report(self.directory, self.report)
 
     def stage(self, target, category, **overrides):
-        c = self.config
+        c = self.attempt or self.config
         settings = dict(MODEL=c['model'], QUANT_MODEL=c['quantized_model'], PARALLELISM=c['parallelism'],
+                        PIPELINING=int(c['pipelining']),
                         FPGA_PROFILE=PROFILE, FPGA_TOP=TOP, FPGA_PART=PART, FPGA_CLOCKING=1,
                         CLOCK_INPUT_MHZ=50, CLOCK_OUTPUT_MHZ=100, CLOCK_PRIMITIVE='PLL',
                         FPGA_BAUD_RATE=self.args.baud, FPGA_FAIL_TIMING=1,
@@ -526,21 +573,30 @@ class Campaign:
                        'preserve trusted or failing references before regeneration.')
             raise Failure('invalid_reference_provenance', message) from error
 
-    def validate_build(self, refs):
-        c = self.config
+    def validate_rtl(self, refs):
+        c = self.attempt or self.config
         base = self.directory / c['directory']
-        rtl, board = base / 'rtl', base / 'vivado/board'
+        rtl = base / 'rtl'
         identity = read_json(rtl / 'identity.json')
         expected = dict(refs['identity'], model=c['quantized_model'], parallelism=c['parallelism'],
                         top=TOP, profile=PROFILE, clock_input_mhz=50, clock_output_mhz=100,
                         primitive='PLL', baud=self.args.baud, precision=self.precision, rtl_sha256=rtl_hashes(rtl))
+        expected.update(pipeline_identity(rtl, c['pipelining']))
         expected['input_configuration'] = input_configuration(c['quantized_model'], self.args.input_mode, self.args.input_contract)
         if identity != expected:
             raise Failure('build_identity_failure', 'Emitted RTL identity differs from selected model/configuration')
+        return identity
+
+    def validate_build(self, refs):
+        c = self.attempt or self.config
+        base = self.directory / c['directory']
+        rtl, board = base / 'rtl', base / 'vivado/board'
+        identity = self.validate_rtl(refs)
         receipt = dict(line.split('=', 1) for line in (board / 'build-receipt.txt').read_text().splitlines())
         required = {'top': TOP, 'part': PART, 'profile': PROFILE, 'model': c['quantized_model'],
                     'sources_top': TOP, 'synthesized_hierarchy': 'PASS',
-                    'parallelism': str(c['parallelism']), 'verification_id': c['verification_id'],
+                    'parallelism': str(c['parallelism']), 'pipelining': str(int(c['pipelining'])),
+                    'verification_id': c['verification_id'],
                     'clock_input_mhz': '50', 'clock_output_mhz': '100', 'primitive': 'PLL',
                     'timing': 'PASS', 'implementation': 'PASS',
                     'rtl_identity_sha256': sha256(rtl / 'identity.json'),
@@ -554,8 +610,7 @@ class Campaign:
         checks = (board / 'reports/route_check_timing.rpt').read_text()
         if 'All user specified timing constraints are met.' not in timing:
             raise Failure('fpga_timing_failure', 'Routed setup/hold/pulse-width acceptance failed')
-        for check in ('no_clock', 'constant_clock', 'unconstrained_internal_endpoints', 'multiple_clock',
-                      'generated_clocks', 'loops', 'partial_input_delay', 'partial_output_delay', 'latch_loops'):
+        for check in TIMING_CHECKS:
             if not re.search(r'checking ' + check + r' \(0\)', checks):
                 raise Failure('fpga_timing_failure', f'Routed constraint coverage failed: {check}')
         methodology = (board / 'reports/route_methodology.rpt').read_text()
@@ -573,6 +628,86 @@ class Campaign:
                  build_receipt=receipt, timing_status='PASS', build_status='PASS',
                  xdc_sha256=sha256(XDC), async_io_sha256=sha256(ASYNC_IO))
         self.checkpoint()
+
+    def routed_timing_failure(self, refs, error):
+        """Require the existing Tcl timing-gate exit and complete routed evidence."""
+        a = self.attempt
+        if error.category != 'fpga_build_or_timing_failure' or not a['stages']:
+            return False
+        stage = a['stages'][-1]
+        if stage.get('exit_code') != 2 or stage.get('error'):
+            # GNU Make returns 2 for a failed recipe, including Vivado's timing gate.
+            return False
+        try:
+            if 'Vivado build failed: Timing failed. See reports/route_timing.rpt.' not in Path(stage['log']).read_text():
+                return False
+            board = self.directory / a['directory'] / 'vivado/board'
+            checks = (board / 'reports/route_check_timing.rpt').read_text()
+            methodology = (board / 'reports/route_methodology.rpt').read_text()
+            timing = (board / 'reports/route_timing.rpt').read_text()
+            metrics = a['metrics']
+            if (not re.search(r'Design State\s*:\s*Fully Routed', methodology) or
+                    any(not re.search(r'checking ' + check + r' \(0\)', checks) for check in TIMING_CHECKS) or
+                    'All user specified timing constraints are met.' in timing or
+                    not (metrics.get('wns', 0) < 0 or metrics.get('whs', 0) < 0)):
+                return False
+            a['build_identity'] = self.validate_rtl(refs)
+        except (OSError, ValueError, ProvenanceError, Failure):
+            return False
+        return True
+
+    def sweep_build(self, refs):
+        c = self.config
+        c['build_attempts'] = []
+        for pipelining in (False, True):
+            a = self.attempt = dict(model=c['model'], quantized_model=c['quantized_model'],
+                parallelism=c['parallelism'], pipelining=pipelining,
+                directory=c['directory'] + f'/pipeline{int(pipelining)}',
+                verification_id=uuid.uuid4().hex, stages=[], build_status='RUNNING',
+                timing_status='NOT_RUN', bitstream_sha256=None)
+            c['build_attempts'].append(a)
+            (self.directory / a['directory']).mkdir(parents=True, exist_ok=False)
+            c.update(build_status='RUNNING', pipelining=pipelining, verification_id=a['verification_id'])
+            started = time.monotonic()
+            try:
+                try:
+                    unchanged_references(refs)
+                except (OSError, ProvenanceError) as error:
+                    raise Failure('invalid_reference_provenance', str(error)) from error
+                self.stage('fpga-build', 'fpga_build_or_timing_failure', FPGA_REUSE_BUILD=0)
+                self.validate_build(refs)
+            except BaseException as error:
+                a.update(build_status='FAIL', timing_status='NOT_ACCEPTED',
+                         category=getattr(error, 'category', 'artifact_or_infrastructure_failure'), error=str(error))
+                a['metrics'] = build_metrics(self.directory / a['directory'] / 'vivado/board')
+                timing_failure = isinstance(error, Failure) and self.routed_timing_failure(refs, error)
+                if timing_failure:
+                    a.update(category='fpga_timing_failure', timing_status='FAIL',
+                             error=f"Routed setup/hold timing failed; see {a['stages'][-1]['log']}")
+                self.checkpoint()
+                if not pipelining and self.args.timing_fallback and timing_failure:
+                    continue
+                if timing_failure:
+                    raise Failure('fpga_timing_failure', a['error']) from error
+                raise
+            finally:
+                a['elapsed_seconds'] = time.monotonic() - started
+                a['metrics'] = build_metrics(self.directory / a['directory'] / 'vivado/board')
+                reports = self.directory / a['directory'] / 'vivado/board/reports'
+                a['routed_report_sha256'] = {p.name: sha256(p) for p in reports.glob('*.rpt')}
+                identity = self.directory / a['directory'] / 'rtl/identity.json'
+                if identity.is_file():
+                    a['rtl_identity_sha256'] = sha256(identity)
+                bitstream = reports.parent / ('nn_' + c['quantized_model'] + '.bit')
+                if bitstream.is_file():
+                    a['bitstream_sha256'] = sha256(bitstream)
+                self.checkpoint()
+            c.update({key: value for key, value in a.items() if key not in
+                      ('directory', 'stages', 'model', 'quantized_model', 'parallelism')})
+            c['selected_implementation'] = a['directory']
+            c['required_pipelining'] = pipelining
+            self.checkpoint()
+            return
 
     def program(self, recovery=False):
         c = self.config
@@ -681,8 +816,9 @@ class Campaign:
 
     def configuration(self, model, parallelism):
         started = time.monotonic()
+        self.attempt = None
         c = self.config = {'model': model, 'quantized_model': self.args.quant_model or resolve_model(model),
-            'parallelism': parallelism, 'directory': f'{model}/p{parallelism}', 'verification_id': uuid.uuid4().hex,
+            'parallelism': parallelism, 'pipelining': False if self.args.mode == 'sweep' else os.environ.get('PIPELINING', '0') == '1', 'directory': f'{model}/p{parallelism}', 'verification_id': uuid.uuid4().hex,
             'fpga_top': TOP, 'board_profile': PROFILE, 'vectors': [], 'discovered': 0, 'stages': [],
             'programming_records': [], 'recoveries': [], 'build_status': 'NOT_RUN', 'timing_status': 'NOT_RUN',
             'programming_status': 'EXTERNAL_UNKNOWN' if self.args.mode == 'uart' else 'NOT_RUN',
@@ -723,9 +859,12 @@ class Campaign:
                 raise Failure('invalid_reference_provenance', str(error)) from error
             if self.args.mode != 'uart':
                 # fpga-build already depends on compile-model: exactly one elaboration/build.
-                c['build_status'] = 'RUNNING'
-                self.stage('fpga-build', 'fpga_build_or_timing_failure')
-                self.validate_build(refs)
+                if self.args.mode == 'sweep':
+                    self.sweep_build(refs)
+                else:
+                    c['build_status'] = 'RUNNING'
+                    self.stage('fpga-build', 'fpga_build_or_timing_failure')
+                    self.validate_build(refs)
                 c['programming_status'] = 'RUNNING'
                 self.program()
             self.uart_vectors(refs)
@@ -777,6 +916,10 @@ class Campaign:
         rows = [(str(c['model']), str(c['parallelism']), str(c['discovered']),
                 str(c['passed']), str(c['failed']), str(c['skipped']), str(c['result']))
                 for c in self.report['configurations']]
+        if self.args.mode == 'sweep':
+            columns = columns[:2] + ('Pipelining',) + columns[2:]
+            rows = [row[:2] + (str(int(c['pipelining'])),) + row[2:]
+                    for row, c in zip(rows, self.report['configurations'])]
         widths = [max(len(columns[i]), max((len(row[i]) for row in rows), default=0)) for i in range(len(columns))]
         def format_row(row):
             return ' | '.join(f'{value:<{width}}' for value, width in zip(row, widths))
@@ -810,6 +953,8 @@ def arguments(argv=None):
     parser.add_argument('--stage-timeout', type=float, default=7200)
     parser.add_argument('--report-dir', type=Path)
     parser.add_argument('--recoveries', type=int, default=1)
+    parser.add_argument('--no-timing-fallback', dest='timing_fallback', action='store_false',
+                        help='Disable sweep retry with PIPELINING=1 after routed setup/hold failure')
     parser.add_argument('--requantize', type=int, default=32)
     parser.add_argument('--softmax', type=int, default=24)
     parser.add_argument('--prepare-vectors', type=int, default=10,

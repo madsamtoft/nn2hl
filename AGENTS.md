@@ -1,69 +1,59 @@
 # Project instructions
 
-Generate reusable Chisel hardware from quantized PyTorch/ONNX model data.
-Keep workload-specific behavior in artifacts, never hardcode models.
+Generate reusable Chisel hardware from quantized PyTorch/ONNX data; keep
+workload-specific behavior in artifacts, never hardcode models.
 
-## Boundaries and invariants
+## Contracts
 
-- `training/` owns QAT/export; `extract/` owns ONNX extraction; `verification/`
-  owns software references and strict provenance. Subsystem Makefiles own their
-  recipes; root `Makefile`/`config.mk` orchestrate them. Run Python from repo root.
-- `src/main/scala/model/` loads data; `generator/` plans stages and scheduling;
-  `control/` owns traversal; `memory/` owns tensor/parameter storage;
-  `operators/` owns arithmetic; `interfaces/` and `stream/` own transport.
-  See [architecture](docs/architecture.md) before changing boundaries.
+- `training/`: QAT/export; `extract/`: ONNX extraction; `verification/`: software
+  references/provenance. Subsystem Makefiles own recipes; root `Makefile`/`config.mk`
+  orchestrate them. Run Python from repo root.
+- Under `src/main/scala/`: `model/` loads data, `generator/` plans/schedules,
+  `control/` traverses, `memory/` owns storage, `operators/` owns scalar arithmetic,
+  `interfaces/` and `stream/` transport. Before changing ownership, consult
+  relevant [architecture](docs/architecture.md) sections.
 - Preserve two-buffer ownership, RAM response/commit semantics, valid/ready
-  acceptance, stable stalled payload, lane masks and final-beat metadata.
-  Preserve integer-exact arithmetic, quantization, rounding and saturation.
-- Execution requires batch size 1 and a single tensor chain. P=1 is default;
-  P=2/4 use banked scalar lanes with scalar Softmax fallback. Existing P=8
-  simulation and higher-P structural coverage do not establish physical support.
-- `ShengtengMiniTop` owns the sole physical board boundary, with 50 MHz input,
-  PLL-generated 100 MHz domain and lock/reset handling around internal `FPGATop`.
-  Preserve Mini UART pins and production `vivado/clocking/async_io.tcl`; require
-  evidence before changing clock, reset, pin or CDC constraints.
+  acceptance, stable stalled payload, masks/last, integer-exact arithmetic,
+  quantization, rounding and saturation.
+- Batch size 1, single tensor chain. P=1 default; P=2/4 use banked scalar lanes
+  with scalar Softmax fallback. P=8 simulation and higher-P structural coverage
+  do not establish physical support.
+- Sole board boundary: `ShengtengMiniTop`, 50→100 MHz PLL, lock/reset around
+  internal `FPGATop`. Preserve Mini UART pins and `vivado/clocking/async_io.tcl`;
+  require evidence for clock/reset/pin/CDC constraint changes.
 
-## Working and verification rules
+## Discovery and edits
 
-- Inspect relevant implementation first; preserve user changes. Make minimal,
-  focused patches using existing modules and explicit hardware behavior.
-  Avoid unrelated architectural refactors and unnecessary abstraction layers.
-- Edit sources rather than generated outputs. Do not casually regenerate trusted
-  references, overwrite failure evidence, weaken assertions or enable legacy
-  compatibility to conceal a failure.
-- Choose checks using [testing](docs/testing.md): `sbt compile` for production
-  Scala compilation; focused `testOnly` suites for controller/memory/generator
-  changes; `make test-operators` for operators; `make test-model`/`test-nodes`
-  for saved-model comparisons; `python3 -B -m ci.run_python` for Python tooling.
-  Model tests require matching artifacts and strict manifests; avoid retraining
-  for standalone changes. Broaden only when shared behavior changes.
-- Use [FPGA operation](docs/fpga.md) for synthesis/timing checks. Simulation,
-  routed timing and physical inference are separate evidence. Report executed
-  checks, failures and limits; never claim an unexecuted verification.
-- SRAM programming changes device state: perform it only within the user's
-  authorized scope. Persistent flash programming requires explicit authorization.
-  Do not launch an unattended programming sweep without an explicit request.
-- Keep documentation focused; avoid generating redundant reports or temporary
-  files in source directories. Setup belongs in [requirements](docs/requirements.md).
+- Search likely component paths first: scoped `rg --files -g '*Name*'`, then
+  `rg -l` for candidates or `rg -n` for sections. Inspect implementation before
+  editing; expand to callers/interfaces/tests as needed. Tests: `src/test/scala/`
+  and `tests/`. Read applicable nested AGENTS in `src/main/`, `src/test/`, `vivado/`.
+- Honor ignore rules; avoid broad `--hidden`, `-uuu` and recursive dumps.
+  Generated/evidence roots: `build/`, `vivado/build/`, `generated/`, `target/`,
+  `test_run_dir/`, `artifacts/`, `verification/vectors/`. Search these explicitly
+  when relevant. Scope skill searches to `.agents/skills/<name>/`.
+- Docs are on demand by section, not a startup checklist. Reuse earlier reads.
+  For large files/logs, locate headings/errors, then read bounded sections.
+  Capture verbose output outside source trees; report failures and exit status.
+- Preserve user changes; use focused patches and existing modules. Edit sources,
+  not generated outputs. Do not overwrite failure evidence, casually regenerate
+  trusted references, weaken assertions or hide failures via legacy compatibility.
+  Avoid unrelated refactors, redundant reports and temporary source-tree files.
 
-## Skills
+## Verification
 
-Load only the matching skill and needed references. Start with one; add another
-when the task crosses its boundary. Measured evidence and project constraints
-outweigh generic advice. Ordinary Scala edits do not require a Vivado skill.
+- Production Scala: `sbt compile`; controller/memory/generator: focused `testOnly`;
+  operators: `make test-operators`; saved models/nodes: `make test-model`/`test-nodes`;
+  Python: `python3 -B -m ci.run_python`. Model checks need matching artifacts and
+  strict manifests. Avoid standalone retraining; broaden for shared behavior.
+  Consult [testing](docs/testing.md) sections for suite/provenance details.
+- Use relevant [FPGA workflow](docs/fpga.md) sections for synthesis/timing checks.
+  Compilation, simulation, routed timing and physical inference are distinct
+  evidence; report executed checks, failures and limits.
+- SRAM programming needs authorized scope; flash programming and unattended
+  programming sweeps need explicit authorization.
 
-| Task | Skill |
-| --- | --- |
-| Add a supported operator | [add-operator](.agents/skills/add-operator/SKILL.md) |
-| Hardware/reference mismatch | [debug-reference-mismatch](.agents/skills/debug-reference-mismatch/SKILL.md) |
-| Chisel elaboration/hardware structure review | [review-chisel-inference](.agents/skills/review-chisel-inference/SKILL.md) |
-| Trace critical paths to Chisel | [analyze-timing](.agents/skills/analyze-timing/SKILL.md) |
-| Interpret Vivado reports | [vivado-analysis](.agents/skills/vivado-analysis/SKILL.md) |
-| Synthesis and resource inference | [vivado-synth](.agents/skills/vivado-synth/SKILL.md) |
-| Placement/routing optimization | [vivado-impl](.agents/skills/vivado-impl/SKILL.md) |
-| Authorized iterative timing closure | [vivado-timing-closure](.agents/skills/vivado-timing-closure/SKILL.md) |
-
-Report interpretation alone does not require a build. Nested instructions apply
-to [generation](src/main/AGENTS.md), [tests](src/test/AGENTS.md) and
-[Vivado](vivado/AGENTS.md). Check optional skill/tool availability; do not install
-dependencies implicitly.
+Load only the matching [skill](.agents/skills/) and needed references; add another
+when crossing its boundary. Project constraints/measured evidence take precedence.
+Ordinary Scala edits need no Vivado skill; report interpretation needs no build.
+Do not install dependencies implicitly. Setup: [requirements](docs/requirements.md).

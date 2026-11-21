@@ -24,29 +24,40 @@ class Conv(taps: Int) extends Module {
   private val resultValid = RegInit(false.B)
   private val resultLast = RegInit(false.B)
   private val resultLaneValid = RegInit(false.B)
-  private val resultBias = RegInit(0.S(biasBitWidth.W))
+
+  // Holds the active reduction's bias.
   private val groupBias = RegInit(0.S(biasBitWidth.W))
+  // Holds the completed reduction's bias through output acceptance.
+  private val resultBias = RegInit(0.S(biasBitWidth.W))
+
   private val step = !resultValid || io.out.ready
   io.in.ready := step
   val weightRead = parameters.weight
   val biasRead = parameters.bias
 
-  // Preserve a parameter response if output backpressure freezes its operand.
   private val parametersHeld = RegInit(false.B)
   private val savedWeight = Reg(SInt(weightBitWidth.W))
   private val savedBias = Reg(SInt(biasBitWidth.W))
-  when(operandsValid && !step && !parametersHeld) {
+  private val capture = operandsValid && !step && !parametersHeld
+
+  // Preserve a parameter response if output backpressure freezes its operand.
+  when(capture) {
     savedWeight := weightRead
     savedBias := biasRead
     parametersHeld := true.B
   }
   private val weight = Mux(parametersHeld, savedWeight, weightRead)
   private val bias = Mux(parametersHeld, savedBias, biasRead)
+  private val activation = operands.data(0)
+  private val macEnable = step && operandsValid && operands.laneValid(0)
+  private val startGroup = step && operandsValid && operands.first
+  private val finishGroup = step && operandsValid && operands.endGroup
+
   val mac = Module(new MAC(activationBitWidth, accumulatorBitWidth))
-  mac.io.xInput := operands.data(0)
+  mac.io.xInput := activation
   mac.io.yInput := weight
   mac.io.first := operands.first
-  mac.io.enable := step && operandsValid && operands.laneValid(0)
+  mac.io.enable := macEnable
 
   io.out.valid := resultValid
   io.out.bits.data(0) := mac.io.result + resultBias.pad(accumulatorBitWidth)
@@ -62,18 +73,16 @@ class Conv(taps: Int) extends Module {
     }
 
     resultValid := operandsValid && operands.endGroup
+  }
 
-    when(operandsValid) {
-      when(operands.first) {
-        groupBias := bias
-      }
+  when(startGroup) {
+    groupBias := bias
+  }
 
-      when(operands.endGroup) {
-        resultBias := Mux(operands.first, bias, groupBias)
-        resultLaneValid := operands.laneValid(0)
-        resultLast := operands.last
-      }
-    }
+  when(finishGroup) {
+    resultBias := Mux(operands.first, bias, groupBias)
+    resultLaneValid := operands.laneValid(0)
+    resultLast := operands.last
   }
 
   when(io.in.fire) {

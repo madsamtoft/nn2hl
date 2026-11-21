@@ -35,12 +35,10 @@ class ExecutionPlanSpec extends AnyFlatSpec {
 
   it should "group the supplied MNIST operator layouts without constructing hardware" in {
     val model = ModelLoader.loadFrom(Paths.get("src/test/resources/models/simple_mnist_int8/model.json"))
-    val input = ExecutionPlan.inputLayout(model)
-    val nodes = planned(model.nodes, input.shape)
-    val plan = ExecutionPlan(input, nodes.last.output, ExecutionPlan.group(nodes))
+    val plan = ExecutionPlan.build(model, chainOperators = true)
     assert(plan.stages.map(_.nodes.map(_.node.nodeType)) == Vector(
       Vector("Conv", "ReLU", "Requantize", "Flatten"), Vector("Linear", "Requantize")))
-    val stored = ExecutionPlan(input, nodes.last.output, ExecutionPlan.group(nodes, chainOperators = false))
+    val stored = ExecutionPlan.build(model, chainOperators = false)
     assert(stored.stages.size == model.nodes.size)
     assert(stored.stages.forall(_.nodes.size == 1))
     assert(stored.input == plan.input && stored.output == plan.output)
@@ -49,6 +47,7 @@ class ExecutionPlanSpec extends AnyFlatSpec {
     assert(plan.output.shape == Seq(10))
     assert(plan.stages.exists(_.accessPattern.isInstanceOf[Window]))
     assert(plan.stages.flatMap(_.nodes).map(_.node.name) == model.nodes.map(_.name))
+    assert((plan.stages ++ stored.stages).forall(stage => !stage.saveToSkip && !stage.readSkip))
   }
 
   private val q = QuantizedTensorSpec("input", "int8", 8, true, 0.1, 0)

@@ -1,217 +1,287 @@
 # Hardware architecture
 
-See [training](training.md) for artifacts, [testing](testing.md) for references and checks,
-and [FPGA operation](fpga.md) for the board boundary. Archived reports linked below
-provide historical measurements; this document describes the current source.
+Current source contracts are below; linked investigation reports retain historical
+measurements. Artifact preparation belongs in [training](training.md#quantization-and-artifact-identities),
+reference policy in [testing](testing.md#references-and-software-oracles), and board
+integration in [FPGA operation](fpga.md#build-identity-ordering-and-programming).
 
 ## Flow and source boundaries
 
-PyTorch → quantized ONNX → extracted `artifacts/<quantized-name>/model.json` and parameters → Scala model loading → execution planning → Chisel modules → FPGA RTL.
+PyTorch → quantized ONNX → `artifacts/<quantized-name>/model.json` and parameters
+→ Scala loading/planning → Chisel modules → FPGA RTL.
 
-Paths below are relative to `src/main/scala/` unless stated otherwise.
+Paths are relative to `src/main/scala/` unless marked repository root.
 
 | Responsibility | Source entry points |
 | --- | --- |
-| Train, quantize, export, extract | `training/{train,quantization,export}.py`, `extract/` (repository root; `training/extract.py` is a compatibility entry point) |
-| Parse model data, infer shapes, resolve parameters | `model/ModelLoader.scala`, `ModelInference.scala`, `ModelNode.scala`, `QuantizedModel.scala` |
-| Derive tensor layouts, access patterns, stages, storage capacity | `generator/ExecutionPlan.scala`, `NodeSemantics.scala` |
-| Schedule stages and own shared tensor lifetimes | `generator/ModelExecutor.scala`, `BankedModelExecutor.scala` |
-| Connect scalar chains, traversal and output addresses | `generator/ExecutionStage.scala`, `BankedExecutionStage.scala`, `BufferedConvStage.scala`, `BankedReadDispatcher.scala`, `HardwareTensor.scala` |
-| Instantiate supported operators and validate their attributes | `generator/NodeBuilder.scala` |
-| Computation and fixed-point arithmetic | `operators/`, `operators/common/`, `config/HardwareConfig.scala` |
-| Tensor storage and RAM resources | `memory/`, `src/main/resources/` (repository root) |
-| Address generation and traversal | `control/AccessPattern.scala`, `WindowControl.scala`, `SequentialTraversal.scala`, `PoolControl.scala`, `LaneTraversal.scala`, `ConvLaneTraversal.scala`, `BufferedConvControl.scala` |
-| Stream and memory interface contracts | `interfaces/Interfaces.scala`, `stream/TensorStream.scala` |
-| Model interface and FPGA/UART integration | `top/ModelTop.scala`, `top/FPGATop.scala`, `fpga/` |
-| Software reference behavior | `verification/reference/`, `verification/generate_reference.py` (repository root) |
+| QAT/export/extraction | `training/{train,quantization,export}.py`, `extract/` (root); `training/extract.py` is a compatibility entry point |
+| Model parsing, shapes, parameters | `model/ModelLoader.scala`, `ModelInference.scala`, `ModelNode.scala`, `QuantizedModel.scala` |
+| Layouts, access patterns, stages, capacity | `generator/ExecutionPlan.scala`, `NodeSemantics.scala` |
+| Stage scheduling and tensor lifetimes | `generator/ModelExecutor.scala`, `BankedModelExecutor.scala` |
+| Stage connections and output addresses | `generator/ExecutionStage.scala`, `BankedExecutionStage.scala`, `BufferedConvStage.scala`, `BankedReadDispatcher.scala`, `HardwareTensor.scala` |
+| Operator construction/attribute validation | `generator/NodeBuilder.scala` |
+| Arithmetic | `operators/`, `operators/common/`, `config/HardwareConfig.scala` |
+| Tensor/parameter RAM | `memory/`, `src/main/resources/` (root) |
+| Traversal | `control/AccessPattern.scala`, `WindowControl.scala`, `SequentialTraversal.scala`, `PoolControl.scala`, `LaneTraversal.scala`, `ConvLaneTraversal.scala`, `BufferedConvControl.scala` |
+| Interfaces | `interfaces/Interfaces.scala`, `stream/TensorStream.scala` |
+| Model/FPGA/UART integration | `top/ModelTop.scala`, `top/FPGATop.scala`, `fpga/` |
+| Software references | `verification/reference/`, `verification/generate_reference.py` (root) |
+
+Operators own computation; traversal, storage ownership and scheduling stay in
+their listed components. New-operator integration can involve extraction, model
+parsing, `NodeSemantics`, `NodeBuilder` and references; change only required layers.
 
 ## Current execution constraints
 
-- `ExecutionPlan` requires one input/output, batch size 1, and a single live tensor chain. Branches and skip connections require tensor-lifetime allocation beyond the current two-buffer scheme.
-- Each stage contains a memory-backed or sequential operator followed by compatible element-wise operators. `ModelExecutor` shares two activation tensor memories and switches ownership after the stage completes its final write.
-- Parallelism must be a positive power of two. P=1 retains the original scheduler and cycles; P=2/4/8 run independent scalar Conv/Linear/MaxPool/sequential chains with shared partitioned banks. `config.mk` still defaults to P=1. The earlier direct-window P=8 implementation had exact MNIST and focused protocol coverage, but failed routed 100 MHz setup timing; see [P=8 validation](archive/parallel-p8-validation.md). Buffered Conv requires its own physical implementation evidence. Higher powers remain structural elaboration coverage only.
-- Softmax retains one complete scalar chain per stage in banked configurations, reported explicitly during elaboration. It must retain complete normalization groups. Unsupported scalar operator attributes still fail the existing validation rather than silently changing arithmetic.
-- P=1 convolution stages share a scalar `WindowControl`. Banked scalar fallbacks use their original traversal with reserved activation responses. Banked Conv uses `BufferedConvControl`; other parallel traversal uses `LaneTraversal`.
-- Default activations/weights are signed INT8; biases/accumulators are INT32. Preserve quantization, rounding, shapes, and stream handshake semantics across hardware and software references.
-
-Operators implement computation; scheduling, storage ownership, and traversal belong to their existing modules. When adding an operator, inspect extraction, model parsing, `NodeSemantics`, `NodeBuilder`, and software references for the required integration points. Use existing operator and generator tests as patterns.
-
-`operators.Conv(taps)` and `operators.Linear(inFeatures)` are independently usable
-scalar arithmetic cores with external `ScalarParameterResponse` inputs. A matching
-weight, and bias for a first operand, must arrive one cycle after input acceptance.
-Conv retains its response-hold registers; Linear retains its capture/commit/drain
-pipeline and exports its local feature/consume event as `LinearParameterProgress`.
-`generator.StoredConv` and `StoredLinear` own the original P=1 parameter ROMs and
-global parameter traversal without adding registers or changing enabled addresses.
-`NodeBuilder` uses those compatibility adapters. Banked scalar lanes use shared external parameter delivery rather than
-replicating these full-ROM adapters.
-
-`BankedReadDispatcher` reserves operand capacity before accepting traversal
-requests into a two-entry queue. Its enqueue availability uses registered
-occupancy, with no combinational path from fabric readiness back to lane address
-capture. Request metadata travels in the same queue and moves to the response
-metadata FIFO only when the fabric accepts its request. A full queue resumes
-reservation one cycle after a slot frees; otherwise enqueue and dequeue can run
-every cycle. Reset cancels queued requests, metadata and operand reservations.
-
-Banked Conv uses `BufferedConvStage` with unchanged scalar `operators.Conv`
-cores. Lane l owns output channels l, l+P, ...; spatial positions are processed
-in row-major order. `BufferedConvControl` refills only missing input rows into
-`memory.ConvWindowStorage`, snapshots one complete input-channel/kernel reduction,
-and broadcasts each tap across a group of output channels. Each lane acknowledges
-a tap independently; the snapshot and metadata remain stable until every active
-recipient accepts it. Uneven groups mask absent channels, including C_out<P.
-
-The cache has kernel-height row slots, each retaining all input channels and
-partitioned by column for P-wide refill writes. Tagged rows support padding,
-stride and channel-spaced input storage without duplicating the input tensor.
-Padding is generated locally. A synchronous cache read copies each tap into a
-register window snapshot, which is replayed for all output-channel groups before
-moving spatially. Refilling and snapshotting are serialized with replay in this
-initial implementation; it does not promise a cycle or FPGA timing improvement.
-Low output-channel counts can leave MAC lanes idle.
-
-Weights/biases remain uniquely partitioned by output channel modulo P. Each active
-lane reads its own ROM on scalar acceptance, preserving the one-cycle parameter
-response contract. Results carry channel/spatial destination addresses through
-per-lane queues and the existing physical write-commit barrier. P=1 retains
-`StoredConv` and `WindowControl`. `ConvLaneTraversal` and `ConvParameterDelivery`
-retain the earlier direct-window path and focused component coverage; archived
-[parallel Conv](archive/parallel-conv.md) measurements describe that earlier path,
-not the buffered scheduler.
-
-`generator.LaneWork`, `LaneOutput`, `LaneOutstanding`, and `LaneCompletion` are
-elaboration/reference contract descriptions only. They distinguish logical output
-identity from physical destination, lane-local final from tensor final, and write
-enqueue from commit. Their completion barrier requires every lane's chain and
-transactions to drain and every expected output to commit. They do not instantiate
-controllers or alter today's P=1 stage scheduling. See
-[scalar parameter delivery](archive/scalar-parameter-delivery.md) for verification evidence.
-
-`memory.BankedActivationMemory` provides a separate foundation with P scalar banks
-(or P/2 dual-port banks) per activation buffer, reserved and ordered read responses, conflict
-arbitration, addressed writes and physical commit accounting. P must be a power
-of two; the logical capacity remains unchanged. The P>1 executor uses this fabric;
-its variable-latency protocol is separate from `TensorReadPort`. See
-[banked activation memory](archive/banked-activation-memory.md) for ownership, reset,
-compatibility and verification contracts, and
-[parallel scalar execution](archive/parallel-scalar-execution.md) for lane integration,
-fallbacks, measured cycles and routed benchmark results.
-
-`Requantize` is a self-contained scalar operator with an elastic input buffer and an arithmetic register stage. It owns requantization arithmetic and aligned tensor metadata directly; any future parallel replication belongs above the scalar operator.
+- `ExecutionPlan` requires one input/output and batch size 1. P=1 supports a
+  live A/B chain plus one nonoverlapping residual Skip tensor. Projection
+  branches must fit one stored stage (one head plus activation/requantization
+  and views). Other branch graphs require a tensor-lifetime allocator.
+- Residual plans are rejected on the banked P>1 path until it supports Skip routing.
+- P is a positive power of two and bounds compute replication. `config.mk`
+  defaults to P=1, retaining its scheduler/cycles. Banked P=2/4/8 uses scalar
+  Conv/Linear/MaxPool/sequential chains with partitioned banks. Zero-work lanes
+  are omitted, but original lane IDs and P still determine assignment stride,
+  global memory/packets and Conv refill; see [Phase B](adaptive-parallelism-phase-b.md).
+- Banked Softmax retains one complete scalar chain per stage, reported during
+  elaboration; normalization groups cannot be split. Unsupported attributes fail
+  validation without substituting different arithmetic.
+- P=1 Conv uses `WindowControl`; banked Conv uses `BufferedConvControl`. Other
+  parallel traversal uses `LaneTraversal`; scalar fallbacks retain their traversal
+  and reserved activation responses.
+- Simulation/structure does not establish physical support. The earlier direct-window
+  P=8 design failed routed 100 MHz setup timing despite exact functional tests;
+  [its validation](archive/parallel-p8-validation.md) does not describe today's
+  buffered scheduler. Buffered/higher-P configurations need matching physical evidence.
 
 ## Ping-pong execution
 
-The following describes the retained P=1 path. Banked execution applies the same
-stage plan and whole-buffer ownership, with the separate physical commit barrier
-and lane-local final flags described in [parallel scalar execution](archive/parallel-scalar-execution.md).
+`ExecutionPlan` groups operators at elaboration. P=1 `ModelExecutor` instantiates
+an `ExecutionStage` per group and activates one at a time:
 
-`ExecutionPlan` groups operators during elaboration. `ModelExecutor` elaborates an `ExecutionStage` for every group and activates one stage at a time. The active stage traverses the current source tensor and writes only the final operator's complete result to the destination:
-
-```
+```text
 MemA -> Conv -> ReLU -> Requantize -> MemB
 MemB -> MaxPool -> MemA
 MemA -> Linear -> Requantize -> MemB  (Flatten is a logical view of MemA)
 ```
 
-`MemoryHandler` changes source-memory selection only when it accepts the final chained output write. The next stage launches after that completion. Operators within a stage connect directly through `TensorStreamPort`; existing arithmetic, rounding, saturation, registers and backpressure remain inside their operators. Requantize retains its elastic input and arithmetic registers. A stage resets its operators while inactive and waits for pipeline drain and final write acceptance before completing. Convolution's destination address counter advances on the final stream's accepted writes, so its channel spacing remains aligned through an element-wise tail.
+Only a stage's final result is stored. `MemoryHandler` owns memory selection,
+clearing and RAM responses; traversal requests and output writes are separate
+from destination-storage configuration. It changes source selection after
+accepting the final chained output write, then launches the next stage. Stages
+reset operators while inactive and wait for pipeline drain/final-write acceptance.
+The banked path retains whole-buffer ownership with the physical commit barrier
+in [activation banking and completion](#activation-banking-and-completion).
 
-At the shared-memory boundary, a stage's destination-storage configuration is separate from its per-beat traversal-read and output-write transactions. `MemoryHandler` owns ping-pong selection, storage clearing, and RAM response handling; traversal produces requests and execution stages produce output beats.
+For residual Add, the planner materializes the named identity tensor and mirrors
+its committed writes into an optional Skip bank. A projection writes only Skip,
+including its final quantization, leaving A/B ownership and layout intact for
+the main branch. Both destinations complete on the final accepted write. Add
+reads A/B and Skip in one transaction; their traversals advance together but use
+separate physical addresses when channel spacing differs. Held RAM responses
+retain both operands under backpressure. Skip lifetimes cannot overlap.
 
-`NodeSemantics.capability` is the central composition contract:
+Direct `TensorStreamPort` connections retain each operator's registers,
+backpressure and numerical operations. Grouping never fuses rounding, saturation
+or zero-point conversions. Conv's destination counter advances on final-stream
+accepted writes, preserving channel spacing through element-wise tails.
+
+### Capabilities and grouping
+
+`NodeSemantics.capability` is the composition contract:
 
 | Capability | Operators | Planning rule |
 | --- | --- | --- |
-| Memory-backed | Conv, Linear, MaxPool, Softmax | Start a new stage; supply the operator's traversal. Softmax needs three source passes. |
-| Element-wise | ReLU, Requantize, Tanh | Append to a preceding non-layout stage, or start a sequential-only stage. Preserve row-major element order, shape, `laneValid` and `last`; bit width may change. |
-| Logical view | Flatten, Reshape | Preserve element order and physical storage; retain a stored compaction stage when a consumer cannot traverse that layout. |
+| Memory-backed | Conv, Linear, MaxPool, Softmax, Add | Start a stage with matching traversal; Softmax uses three source passes; scalar Add pairs A/B and Skip |
+| Element-wise | ReLU, Requantize, Tanh | Append to a non-layout stage or start a sequential-only stage; preserve row-major order, shape, `laneValid` and `last`; width may change |
+| Logical view | Flatten, Reshape | Preserve order/storage; retain stored compaction when the consumer cannot traverse the layout |
 
-Grouping preserves node and quantization order without fusing numerical operations. Compatible views join a producer's stream tail; initial views describe the loaded input before the first real operator. A model consisting only of views drains its loaded input without launching a stage or swapping memories. Element-wise operators can chain across views, retaining each operator's registers, intermediate rounding, saturation and zero points.
+Compatible views join a producer's tail; initial views describe loaded input.
+Element-wise chains may cross views without changing node/quantization order.
+View-only models drain loaded input without launching stages or swapping buffers.
 
-`control.StorageLayout` is the elaboration-time physical counterpart of `ReadLayout`: packed storage or channel blocks with explicit element count and stride. `StagePlan.inputStorage` and `outputStorage` describe stored edges independently of logical `TensorLayout` shape. Conv retains its original addressed writes through view/element-wise tails; other stored stages write packed results. The executor uses the planned layout for each reader and final output drain, rather than inferring it from the previous stage's logical shape.
+Set `-Dnn2hl.chainOperators=false` for one stored stage per operator, or
+`-Dnn2hl.eliminateViews=false` for shape copies with chaining enabled.
+`ExecutionPlan.build`/`ModelExecutor` also accept explicit test arguments.
+Incompatible capabilities keep a stored boundary; no runtime chain/layout
+selection is generated. Final drain reads the current source buffer.
 
-Packed views preserve addresses for all supported consumers. Spaced flat readers, including Linear's repeated feature sweeps, use registered physical addresses with constant increments at block boundaries. Window and grouped readers retain a conservative one-physical-block-per-logical-channel rule. Planning looks through potential element-wise/view tails to the next memory-backed consumer; an incompatible view retains a stored compaction pass. View-only prefixes and final outputs are supported. See [tensor views](archive/tensor-views.md) for rules, validation and measured results.
+### Storage layouts and views
 
-Only model input and stage outputs contribute to activation storage width. Internal accumulators retain their original widths even when all stored tensors are INT8. Capacity still includes convolution channel spacing. Chaining can therefore reduce storage width, but BRAM savings depend on actual synthesis mapping; it does not change memory banking or parameter storage.
+`control.StorageLayout` is the physical counterpart of `ReadLayout`: packed
+storage or channel blocks with explicit element count/stride.
+`StagePlan.inputStorage`/`outputStorage` describe stored edges independently of
+logical `TensorLayout`. Conv retains addressed writes through view/element-wise
+tails; other stored stages write packed results. Readers and final drain use
+planned storage, not the previous stage's logical shape.
 
-Set `-Dnn2hl.chainOperators=false` to retain one stored stage per operator, or `-Dnn2hl.eliminateViews=false` to keep shape copies with ordinary operator chaining enabled. `ExecutionPlan.build` and `ModelExecutor` also accept explicit arguments for tests. Incompatible capabilities retain a stored boundary. No runtime layout or chain selection is generated. After the final stage, the executor drains the current source memory through the model output interface.
+Packed views preserve addresses for all supported consumers. Spaced flat readers,
+including Linear's repeated feature sweeps, use registered physical addresses
+and constant increments at block boundaries. Window/grouped readers require one
+physical block per logical channel. Planning looks through element-wise/view
+tails to the next memory-backed consumer; incompatible layouts keep a compaction
+pass. View-only prefixes/final outputs work. [Tensor-view evidence](archive/tensor-views.md)
+retains detailed rules and measurements.
+
+Only model input and stored stage outputs determine activation width; accumulators
+retain their original widths even with INT8 storage. Capacity includes Conv channel
+spacing. Chaining can reduce width, but BRAM savings require synthesis evidence;
+it does not change banking or parameter storage.
 
 ## Supported operators and FPGA interface
 
-The Scala loader accepts Conv, Linear (extracted ONNX Gemm), Flatten, MaxPool, Reshape, Softmax, Tanh, and explicit signed-INT8 Requantize transitions. Conv/Linear metadata expands fused ReLU and requantization into separate execution nodes. Extraction retains changed activation Q/DQ formats as ordered Requantize nodes, including around shape-only operators; identical formats add no stage. These transitions reuse existing traversal, memory ownership and integer arithmetic, with input-zero-point subtraction before scaling when needed. This does not establish asymmetric Conv/Linear support. Extraction also recognizes Add, LeakyRelu, Sigmoid, and standalone Relu, which the Scala loader does not accept as model node types. Extraction success alone does not establish hardware support. In particular, `small_resnet` requires Add and residual branches beyond the current executor. Attribute and shape restrictions are enforced in `ModelLoader`, `ModelInference`, and `NodeBuilder`.
+| Layer | Support |
+| --- | --- |
+| Scala model nodes | Conv, Linear (ONNX Gemm), Flatten, MaxPool, Reshape, Softmax, Tanh, explicit signed-INT8 Requantize |
+| Extraction-only node types | Add, LeakyRelu, Sigmoid, standalone Relu; extraction success does not establish hardware support |
 
-`compile-model` emits `ShengtengMiniTop` around internal `FPGATop` and
-`ModelTop`. Board clock/reset ownership, UART transport and pin constraints are
-authoritative in [FPGA operation](fpga.md). Model-only simulation does not exercise
-that physical boundary.
+Conv/Linear metadata expands fused ReLU/requantization into separate execution
+nodes. Changed activation Q/DQ formats become ordered Requantize nodes, including
+around views; identical formats add no stage. They reuse existing traversal,
+ownership and integer arithmetic with input-zero-point subtraction when needed.
+This does not establish asymmetric Conv/Linear support. `small_resnet` needs Add
+and residual branches beyond the executor. `ModelLoader`, `ModelInference` and
+`NodeBuilder` enforce attributes/shapes.
 
-`generator/LinearParameterBanks.scala` partitions Linear weights/biases at elaboration and supplies dedicated scalar-lane feeders. `LaneTraversal` repeats complete feature sweeps; the existing dispatcher broadcasts and retains activation responses. See [parallel Linear](archive/parallel-linear.md) for assignments, capacity checks, cycle measurements and routed timing.
+`compile-model` emits `ShengtengMiniTop → FPGATop → ModelTop`. Board clocks,
+reset, UART and pins belong to [FPGA integration](fpga.md#build-identity-ordering-and-programming);
+model-only simulation does not exercise that boundary.
 
 ## Stream and memory contracts
 
+### Stream acceptance and reset
+
 `TensorStreamPort` carries signed lane data, `laneValid` and tensor-final `last`.
-A beat transfers only on `valid && ready`; data and metadata must remain stable
-while stalled. Lane-local completion is distinct from the one tensor-final
-output. `TraversalStreamPort` adds traversal boundary metadata so arithmetic
-accepts the matching activation/parameter transaction. Reset cancels outstanding
-work; tests must verify clean restart rather than accepting stale outputs.
+Transfer occurs only on `valid && ready`; stalled payload/metadata stays stable.
+Lane-local completion differs from tensor-final output. `TraversalStreamPort`
+adds boundaries aligning activation/parameter transactions. Reset cancels
+outstanding work; restart must not accept stale outputs.
 
-P=1 uses the existing synchronous TensorMemory/read-response path. P>1 uses two
-activation buffers with P scalar banks each, or P/2 dual-port banks when
-`nn2hl.dualPortActivation=true`. Bank is the address's low bank-count bits and
-row is the remaining address. In dual-port mode the two lane halves use separate
-ports of each bank. `BankedActivationMemory` reserves ordered transaction
-slots, arbitrates conflicts and handles variable-latency responses. A write
-queue's acceptance is not physical commit. Stage completion waits for every
-expected destination write to commit, lane pipelines and outstanding reads to
-drain; only then may whole-buffer ownership switch. Do not apply scalar fixed
-read-latency assumptions to the banked interface.
+### Activation banking and completion
 
-Parameter HEX data initializes synchronous `ParameterMemory` resources.
-`StoredConv`/`StoredLinear` preserve the scalar read pipeline. Banked Linear
-partitions neuron weights/biases across lanes; Conv parameter delivery partitions
-by output channel, broadcasts identical reads and arbitrates divergent requests.
-Parameter requests follow accepted scalar work so values align with the existing
-one-cycle response/hold contract. Constant geometry is elaborated in Scala;
-runtime address updates and storage enables remain explicit hardware behavior.
+P=1 retains synchronous `TensorMemory` responses. P>1 has two activation buffers,
+each with P scalar banks or P/2 true dual-port banks when
+`nn2hl.dualPortActivation=true` (power-of-two P>=2). Capacity is unchanged;
+tensors are not replicated. Bank uses the low bank-count address bits, row the
+remaining bits. Each lane half uses a separate port of each dual-port bank.
 
-`memory.ParameterMemory` bounds each inferred ROM bank to 4,096 words. Larger
-initialization files are sliced, without padding or modifying the model files,
-into content-addressed HEX under `generated/parameters/rom/`. Each
-`ParameterMemoryBank` uses the synchronous enabled resource in
-`src/main/resources/ParameterMemory.v`. The bank tag is captured on the same
-edge as the enabled read; a combinational mux selects the bank response. There
-is no additional read cycle, and disabled banks/tag retain the output. This
-prevents deep 7-series hard cascades whose common address pins Vivado can
-incorrectly connect to separate register replicas (REQP-1962). The rule applies
-to all models and lane counts; it is independent of tensor/parameter lane banking.
+`BankedActivationMemory` reserves ordered transaction slots, arbitrates conflicts,
+accepts addressed writes and accounts for physical commit. Responses have variable
+latency, separate from `TensorReadPort`; scalar fixed-latency assumptions do not
+apply. Queue acceptance is not commit: every expected destination write, lane
+pipeline and outstanding read must
+drain before stage completion/whole-buffer ownership switches. Detailed ownership,
+reset and compatibility evidence is in [banked memory](archive/banked-activation-memory.md);
+[parallel scalar execution](archive/parallel-scalar-execution.md) retains lane/cycle results.
+
+`generator.LaneWork`, `LaneOutput`, `LaneOutstanding` and `LaneCompletion` describe
+elaboration/reference contracts: logical output vs physical destination, lane-final
+vs tensor-final, enqueue vs commit. They do not instantiate controllers or change
+P=1 scheduling; [parameter-delivery evidence](archive/scalar-parameter-delivery.md)
+records their verification.
+
+### Dispatcher reservations
+
+`BankedReadDispatcher` reserves operand capacity before capturing traversal into a
+two-entry queue. Enqueue availability uses registered occupancy, cutting the
+fabric-ready → lane-address path. Packet and metadata queue together; metadata
+moves to the response FIFO only when the fabric accepts the request. A full queue
+resumes reservation one cycle after a slot frees; otherwise enqueue/dequeue can
+proceed each cycle. Reset cancels requests, metadata and reservations.
+
+The fabric owner passes its read reservation capacity through the stage to the
+dispatcher. Metadata enqueues on read acceptance and dequeues on response
+acceptance, so its occupancy cannot exceed that capacity. Oversized metadata
+queues shrink to the smallest power of two strictly greater than the reservation
+capacity. This headroom preserves simultaneous full-fabric retirement/refill
+with the metadata queue's non-pipelined full behavior. Smaller queues retain
+their existing capacity: enlarging them would change reachable full-queue
+backpressure and throughput. The packing queue and lane operand queues lie
+outside this interval and retain their separate capacity/credit rules.
+
+### Scalar cores and parameter delivery
+
+`operators.Conv(taps)`/`Linear(inFeatures)` take external `ScalarParameterResponse`.
+A matching weight, plus bias on the first operand, arrives one cycle after input
+acceptance. Conv holds responses; Linear retains capture/commit/drain and exports
+`LinearParameterProgress` feature/consume events.
+
+`generator.StoredConv`/`StoredLinear` own P=1 parameter ROMs/global traversal without
+extra registers or address changes; `NodeBuilder` uses these adapters. Banked
+lanes share external delivery instead of replicating full-ROM adapters.
+`LinearParameterBanks` partitions neuron weights/biases with dedicated lane feeders;
+`LaneTraversal` repeats complete feature sweeps and the dispatcher broadcasts/holds
+activation responses. Conv parameters partition by output channel. Direct-window
+Conv delivery broadcasts identical reads/arbitrates divergent requests; current
+buffered Conv gives active lanes unique channel-partitioned ROMs. Requests follow
+accepted scalar work and preserve response/hold alignment. Geometry is elaborated;
+address updates and storage enables remain explicit hardware.
+[Parallel Linear](archive/parallel-linear.md) retains assignments/capacity/timing evidence.
+
+### Buffered Conv cache and snapshot ownership
+
+`BufferedConvStage` keeps scalar Conv arithmetic. Lane l owns channels l, l+P, ...;
+positions traverse row-major. `BufferedConvControl` refills only missing rows in
+`memory.ConvWindowStorage`, with kernel-height tagged slots holding all input
+channels and column banks for P-wide refill. Tags support stride, padding and
+channel-spaced storage without tensor duplication; padding is generated locally.
+
+Two register snapshots separate next-window preparation from replay. Row refill
+and local synchronous cache reads remain exclusive; local reads return one cycle
+later and padding follows the same metadata pipeline. Publish an entry only after
+its final capture. Replay broadcasts the complete input-channel/kernel reduction
+across output-channel groups; data/metadata stays stable until every active lane
+accepts. Absent channels, including C_out<P, are masked; zero-work MAC chains are
+omitted. Results retain destination addresses through lane queues and commit barriers.
+
+Preparation can overlap replay of the other entry. Release requires accepted final
+tap of the final group. When automatic pipelining selects replay delivery, a
+shared elastic register accepts the complete operand/tap/group/position before
+lane broadcast; this capture transfers ownership out of the snapshot. Each lane
+still accepts the registered token independently, and parameter reads follow that
+lane's acceptance. A pending token prevents stage drain. Registered entry
+ownership prevents MAC-ready feedback
+into cache addressing; a release on the final-capture edge still takes `waitFree`.
+P=1 retains `StoredConv`/`WindowControl`; `ConvLaneTraversal`/`ConvParameterDelivery`
+retain direct-window component coverage. The [snapshot](buffered-conv-snapshot-optimization.md),
+[overlap](buffered-conv-overlap-optimization.md) and
+[handover](buffered-conv-handover-optimization.md) reports document successive changes;
+older [parallel Conv](archive/parallel-conv.md) measurements describe the direct-window path.
+
+### Parameter ROM partitioning
+
+`ParameterMemory` initializes synchronous enabled resources from HEX and bounds
+each ROM bank to 4,096 words. Larger files are sliced without padding/model-file
+changes into content-addressed `generated/parameters/rom/` HEX. Each
+`ParameterMemoryBank` uses `src/main/resources/ParameterMemory.v`; its tag captures
+on the enabled-read edge and a combinational mux selects the bank response.
+There is no extra read cycle; disabled banks/tag hold output. This avoids deep
+7-series hard cascades where Vivado can connect common addresses to separate
+register replicas (REQP-1962). It applies to every model/P independently of
+activation or parameter-lane banking.
 
 ## Quantization and numerical limits
 
-The production flow uses signed INT8 activations/weights and INT32 bias and
-accumulation. Conv/Linear multiply quantized operands directly, consistent with
-symmetric QAT; arbitrary asymmetric input/weight zero points are not established
-as supported. Software handlers accumulate in INT64 then cast to INT32, while
-hardware uses finite signed widths. ReLU clamps at zero, MaxPool selects integer
-values, and views preserve order.
+| Operation | Integer behavior |
+| --- | --- |
+| Conv/Linear | Signed INT8 operands, INT32 bias/accumulation; direct quantized multiplication assumes symmetric QAT. Arbitrary asymmetric input/weight zero points are not established |
+| ReLU / MaxPool / views | Clamp at zero / select integer values / preserve order |
+| Requantize | Subtract input zero point, fixed-point multiply, nearest/ties-even runtime rounding, add output zero point, saturate |
+| Add (P=1) | Center both signed INT8/16/32 operands, multiply by their own scale/output-scale ratios, widen and sum, round once ties-even, add output zero point and saturate; fused ReLU clamps at output zero point |
+| Softmax / Tanh | Full-group quantized exponentials and rounded integer normalization / hardware lookup table |
 
-Requantize subtracts input zero point, multiplies by a fixed-point scale, rounds
-runtime products to nearest/ties-even, adds output zero point and saturates.
-Changed Q/DQ formats remain explicit ordered conversions, including around views;
-relabeling metadata or combining conversions can change rounding/saturation.
-Requantize owns its two elastic register stages; parallel replication belongs
-above the scalar core. Softmax retains full normalization groups, quantized
-exponentials and rounded integer normalization; Tanh uses a hardware lookup table.
+Software Conv/Linear accumulates in INT64 then casts to INT32; hardware has finite
+signed widths. Explicit Q/DQ conversions cannot be merged or replaced with
+metadata relabeling without potentially changing rounding/saturation. Requantize
+owns an elastic input buffer and arithmetic register stage, including aligned
+metadata; parallel replication belongs above the scalar core.
 
-`NumericalPrecision` and `NodeBuilder` pass precision into each operation.
-`REQUANTIZE_FRACTIONAL_BITS=32` and `SOFTMAX_FRACTIONAL_BITS=24` are shared defaults
-for Python and forked Scala tests/generation. Matching flags do not eliminate
-algorithmic differences: NumPy uses ties-even for constant construction whereas
-Scala `Math.round` uses half ties toward positive infinity; Tanh's software and
-lookup-table paths also differ. Bias representation and Softmax reciprocal
-approximation can produce exact ONNX differences. Large arbitrary precision is
-not guaranteed by the current Long-based constant construction.
-
-Hardware/reference comparisons remain exact. No tolerance or universal ONNX
-equivalence follows from sampled agreement; see [testing](testing.md) for oracle
-policy and the archived [MNIST numerical observations](archive/mnist-numerical-validation.md).
+`NumericalPrecision`/`NodeBuilder` pass operation precision. Shared Python/forked
+Scala defaults are `REQUANTIZE_FRACTIONAL_BITS=32`, `SOFTMAX_FRACTIONAL_BITS=24`.
+Matching settings do not remove algorithmic differences: NumPy constructs constants
+with ties-even, Scala `Math.round` rounds half ties toward positive infinity;
+Tanh software/LUT paths differ, and bias/Softmax reciprocal approximations can
+differ exactly from ONNX. Long-based constant construction does not guarantee
+arbitrary precision. Hardware/reference comparisons stay exact; sampled agreement
+is not universal ONNX equivalence. See [oracle policy](testing.md#references-and-software-oracles)
+and [numerical observations](archive/mnist-numerical-validation.md).

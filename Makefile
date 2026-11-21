@@ -1,3 +1,9 @@
+ifneq ($(filter clean clean-all,$(MAKECMDGOALS)),)
+# Cleanup ignores build paths. Do not expand command-line path expressions while
+# exporting the environment for $(shell ...) or recipe processes (GNU Make 4.4).
+unexport ARTIFACTS BUILD_DIRS TEST_MODELS_DIR TEST_RUN_DIR VERIFICATION_DIR FPGA_BUILD_ROOT FPGA_RTL_DIR VIVADO_DIR
+endif
+
 include config.mk
 ifneq ($(filter clean clean-all,$(MAKECMDGOALS)),)
 # Reset must also work with obsolete Vivado/local.mk settings. Never race a
@@ -79,7 +85,7 @@ compile-model:
 		else rm -f "$(FPGA_BUILD_ROOT)/board/build-receipt.txt"; exit 1; fi; \
 	fi
 
-RTL_IDENTITY_ARGS = --model "$(QUANT_MODEL)" --parallelism $(PARALLELISM) --dualport $(DUALPORT) --rtl-dir "$(FPGA_RTL_DIR)" --baud $(FPGA_BAUD_RATE) --requantize $(REQUANTIZE_FRACTIONAL_BITS) --softmax $(SOFTMAX_FRACTIONAL_BITS) --input-mode $(FPGA_INPUT_MODE) $(if $(FPGA_INPUT_CONTRACT),--input-contract $(FPGA_INPUT_CONTRACT))
+RTL_IDENTITY_ARGS = --model "$(QUANT_MODEL)" --parallelism $(PARALLELISM) --dualport $(DUALPORT) --pipelining $(PIPELINING) --rtl-dir "$(FPGA_RTL_DIR)" --baud $(FPGA_BAUD_RATE) --requantize $(REQUANTIZE_FRACTIONAL_BITS) --softmax $(SOFTMAX_FRACTIONAL_BITS) --input-mode $(FPGA_INPUT_MODE) $(if $(FPGA_INPUT_CONTRACT),--input-contract $(FPGA_INPUT_CONTRACT))
 
 # ============================================================================
 # Individual Tests
@@ -180,6 +186,7 @@ help:
 	@echo "  reference                  Train/extract, then generate reference vectors"
 	@echo "  reference-only             Generate references from existing artifacts"
 	@echo "  compile-model              Generate FPGA RTL from existing artifacts"
+	@echo "  PIPELINING=0|1             Automatic memory pipelining (default 0)"
 	@echo "  DUALPORT=true PARALLELISM=2  Optional true dual-port activation memory (default false)"
 	@echo "  test-model / test-nodes     Verify existing artifacts and reference vectors"
 	@echo "  test-operators             Run operator suites without training"

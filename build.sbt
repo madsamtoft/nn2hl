@@ -28,6 +28,9 @@ Test / envVars ++= {
 Test / javaOptions ++= Seq(
   "-Xmx4G"
 ) ++ Seq(
+  sys.props.get("nn2hl.ciResults").map(v => s"-Dnn2hl.ciResults=$v"),
+  sys.props.get("nn2hl.ciPython").map(v => s"-Dnn2hl.ciPython=$v"),
+  sys.props.get("nn2hl.ciRetainFailedArtifacts").map(v => s"-Dnn2hl.ciRetainFailedArtifacts=$v"),
   sys.props.get("model").map(value => s"-Dmodel=$value"),
   sys.props.get("tests").map(value => s"-Dtests=$value"),
   sys.props.get("parallelism").map(v => s"-Dparallelism=$v"),
@@ -43,6 +46,8 @@ Test / javaOptions ++= Seq(
   sys.props.get("nn2hl.profile").map(v => s"-Dnn2hl.profile=$v"),
   sys.props.get("nn2hl.chainOperators").map(v => s"-Dnn2hl.chainOperators=$v"),
   sys.props.get("nn2hl.eliminateViews").map(v => s"-Dnn2hl.eliminateViews=$v"),
+  sys.props.get("nn2hl.profile").map(v => s"-Dnn2hl.profile=$v"),
+  sys.props.get("nn2hl.pipelining").map(v => s"-Dnn2hl.pipelining=$v"),
   sys.props.get("nn2hl.dualPortActivation").map(v => s"-Dnn2hl.dualPortActivation=$v")
 ).flatten
 
@@ -56,6 +61,8 @@ Compile / run / javaOptions ++= Seq(
   sys.props.get("nn2hl.profile").map(v => s"-Dnn2hl.profile=$v"),
   sys.props.get("nn2hl.chainOperators").map(v => s"-Dnn2hl.chainOperators=$v"),
   sys.props.get("nn2hl.eliminateViews").map(v => s"-Dnn2hl.eliminateViews=$v"),
+  sys.props.get("nn2hl.profile").map(v => s"-Dnn2hl.profile=$v"),
+  sys.props.get("nn2hl.pipelining").map(v => s"-Dnn2hl.pipelining=$v"),
   sys.props.get("nn2hl.dualPortActivation").map(v => s"-Dnn2hl.dualPortActivation=$v")
 ).flatten
 

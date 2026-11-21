@@ -28,6 +28,39 @@ class ConvFeederHarness(p: Window, lanes: Int, weights: Vector[BigInt], biases: 
   }
 }
 
+/** Test-only observation ports; production elaboration has no overlap counters. */
+class ConvOverlapHarness(p: Window, lanes: Int)
+  extends control.BufferedConvControl(p, lanes, p.elements max 256, 8, StorageLayout.Packed, 8) {
+  val probe = IO(Output(new Bundle {
+    val capture = Bool()
+    val pending = Bool()
+    val ready = UInt(2.W)
+    val refill = Bool()
+    val issue = Bool()
+    val index = UInt(chisel3.util.log2Ceil(p.taps max 2).W)
+    val entry = Bool()
+    val waiting = Bool()
+  }))
+  probe.capture := cache.io.snapshotWrite
+  probe.issue := issueSnapshot
+  probe.index := index
+  probe.entry := prepareEntry
+  probe.waiting := state === waitFree
+  probe.pending := snapshotPending
+  probe.ready := prepared.asUInt
+  probe.refill := state === loadRow || state === waitRow
+}
+
+/** Gate a lane before it offers its first operand; all production acceptance
+  * bookkeeping remains in BufferedConvStage. Used only by the stall test. */
+class ConvLanePauseHarness(m: QuantizedModel, plan: StagePlan, lanes: Int, capacity: Int)
+  extends BufferedConvStage(m, plan, lanes, capacity, 32, NumericalPrecision.fromSystemProperties, pipelining = true) {
+  val pause = IO(Input(Bool()))
+  cores(0).io.in.valid := currentValid && enabled(0) && !accepted(0) && !pause
+  val replayPending = IO(Output(Bool()))
+  replayPending := replayValid.getOrElse(false.B)
+}
+
 class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "buffered output-channel scalar Conv execution"
   private val q = QuantizedTensorSpec("input", "int8", 8, true, 1.0, 0)
@@ -78,6 +111,400 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
       val raw=((sum+(BigInt(1)<<31)) & ((BigInt(1)<<32)-1))-(BigInt(1)<<31)
       if(tail) clampSigned(divideRoundEven(raw max BigInt(0),65536)-3,8) else raw
     }
+
+  for (depth <- Seq(1, 2, 5)) {
+    it should s"preserve enabled synchronous signed row-bank storage at depth=$depth" in {
+      val lanes = 4
+      val p = Window(1, 4, 3, lanes * depth, 3, 1, 1)
+      test(new memory.ConvWindowStorage(p, lanes, 8)) { dut =>
+        dut.io.write.poke(false.B); dut.io.read.poke(false.B)
+        dut.io.writeSlot.poke(0.U); dut.io.writeWord.poke(0.U)
+        dut.io.readSlot.poke(0.U); dut.io.readWord.poke(0.U); dut.io.readBank.poke(0.U)
+        dut.io.snapshotWrite.poke(false.B); dut.io.snapshotEntry.poke(false.B)
+        dut.io.replayEntry.poke(false.B); dut.io.snapshotIndex.poke(0.U)
+        dut.io.snapshotData.poke(0.S); dut.io.tap.poke(0.U)
+        val signed = Seq(-128, -1, 0, 127)
+        for (bank <- 0 until lanes) {
+          dut.io.writeMask(bank).poke(true.B); dut.io.writeData(bank).poke(signed(bank).S)
+        }
+        dut.clock.step()
+        for (run <- 0 until 2) {
+          // Reset flushes response selection, without initializing bank contents.
+          dut.reset.poke(true.B); dut.clock.step(); dut.io.readData.expect(0.S)
+          dut.reset.poke(false.B)
+          for (slot <- 0 until 3; address <- 0 until depth) {
+            dut.io.writeSlot.poke(slot.U); dut.io.writeWord.poke(address.U)
+            dut.io.write.poke(true.B)
+            for (bank <- 0 until lanes) {
+              dut.io.writeMask(bank).poke(true.B)
+              dut.io.writeData(bank).poke(signed((bank + address + slot + run) % 4).S)
+            }
+            dut.clock.step()
+          }
+          // Global write disable and per-bank masks must both retain contents.
+          dut.io.write.poke(false.B)
+          for (bank <- 0 until lanes) dut.io.writeData(bank).poke(42.S)
+          dut.clock.step()
+          dut.io.write.poke(true.B)
+          for (bank <- 0 until lanes) dut.io.writeMask(bank).poke(false.B)
+          dut.clock.step(); dut.io.write.poke(false.B)
+          var previous = 0
+          for (slot <- 0 until 3; address <- 0 until depth; bank <- 0 until lanes) {
+            dut.io.read.poke(true.B); dut.io.readSlot.poke(slot.U)
+            dut.io.readWord.poke(address.U); dut.io.readBank.poke(bank.U)
+            dut.io.readData.expect(previous.S) // no combinational read bypass
+            dut.clock.step()
+            previous = signed((bank + address + slot + run) % 4)
+            dut.io.readData.expect(previous.S)
+          }
+          dut.io.read.poke(false.B); dut.clock.step(); dut.io.readData.expect(0.S)
+          // Repeated writes to one location; only the final enabled value returns.
+          dut.io.writeSlot.poke(0.U); dut.io.writeWord.poke(0.U)
+          dut.io.writeMask(0).poke(true.B); dut.io.write.poke(true.B)
+          for (value <- signed) { dut.io.writeData(0).poke(value.S); dut.clock.step() }
+          dut.io.write.poke(false.B); dut.io.read.poke(true.B)
+          dut.io.readSlot.poke(0.U); dut.io.readWord.poke(0.U); dut.io.readBank.poke(0.U)
+          dut.io.readData.expect(0.S); dut.clock.step(); dut.io.readData.expect(127.S)
+          dut.io.read.poke(false.B); dut.reset.poke(true.B); dut.clock.step()
+          dut.io.readData.expect(0.S); dut.reset.poke(false.B)
+        }
+      }
+    }
+  }
+
+  it should "measure same-row snapshot initiation and acceptance-driven reuse" in {
+    val p = Window(1, 8, 3, 8, 3, 1, 0)
+    val lanes = 8
+    test(Verification.withEnabled(true) { new ConvOverlapHarness(p, lanes) }) { dut =>
+      dut.clock.setTimeout(0)
+      dut.io.start.poke(false.B); dut.io.advance.poke(false.B)
+      dut.io.read.ready.poke(true.B); dut.io.response.valid.poke(false.B)
+      dut.io.response.bits.tag.poke(0.U)
+      for (l <- 0 until lanes) {
+        dut.io.response.bits.data(l).poke(0.S)
+        dut.io.response.bits.laneValid(l).poke(false.B)
+      }
+      dut.clock.step()
+      // Fast, slower, and aligned consumers; every run starts after reset.
+      for (period <- Seq(1, 0, 2, 10, -1, 1)) {
+        dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+        val input = values(p.elements)
+        val replies = mutable.Queue.empty[(Vector[BigInt], Vector[Boolean])]
+        val starts = mutable.ArrayBuffer.empty[Int]
+        val completions = mutable.ArrayBuffer.empty[Int]
+        val replayStarts = mutable.ArrayBuffer.empty[Int]
+        val releases = mutable.ArrayBuffer.empty[Int]
+        val lastRelease = Array(-1, -1)
+        var tick = 0; var received = 0; var idle = 0
+        dut.io.start.poke(true.B); dut.clock.step(); dut.io.start.poke(false.B)
+        while (!dut.io.drained.peek().litToBoolean && tick < 2000 && !(period == -1 && releases.nonEmpty)) {
+          val reply = replies.headOption
+          dut.io.response.valid.poke(reply.nonEmpty.B)
+          for (l <- 0 until lanes) {
+            dut.io.response.bits.data(l).poke(reply.map(_._1(l)).getOrElse(BigInt(0)).S)
+            dut.io.response.bits.laneValid(l).poke(reply.exists(_._2(l)).B)
+          }
+          val valid = dut.io.valid.peek().litToBoolean
+          val accept = if (period <= 0) tick != 19 else period == 1 || tick % period == 0
+          dut.io.advance.poke(accept.B)
+          if (dut.probe.waiting.peek().litToBoolean) idle += 1
+          if (dut.probe.issue.peek().litToBoolean && dut.probe.index.peek().litValue == 0) {
+            val entry = if (dut.probe.entry.peek().litToBoolean) 1 else 0
+            if (starts.size >= 2) assert(lastRelease(entry) >= 0 && lastRelease(entry) < tick)
+            starts += tick
+          }
+          if (dut.probe.capture.peek().litToBoolean && !dut.probe.issue.peek().litToBoolean)
+            completions += tick
+          if (valid) {
+            val position = received / p.taps
+            dut.io.position.expect(position.U); dut.io.tap.expect((received % p.taps).U)
+            dut.io.operand.expect(taps(p, input, position)(received % p.taps).S)
+            if (received % p.taps == 0 && replayStarts.size == position) replayStarts += tick
+            if (accept) {
+              if (received % p.taps == p.taps - 1) {
+                releases += tick; lastRelease(position % 2) = tick
+              }
+              received += 1
+            }
+          }
+          if (reply.nonEmpty && dut.io.response.ready.peek().litToBoolean) replies.dequeue()
+          if (dut.io.read.valid.peek().litToBoolean) {
+            val mask = dut.io.read.bits.laneValid.map(_.peek().litToBoolean).toVector
+            val data = Vector.tabulate(lanes)(l => if(mask(l))
+              input(dut.io.read.bits.address(l).peek().litValue.toInt) else BigInt(0))
+            replies.enqueue((data, mask))
+          }
+          dut.clock.step(); tick += 1
+        }
+        if (period == -1) {
+          // Cancel immediately after a release, while the next capture/replay
+          // handover is pending. The following run must use fresh ownership.
+          dut.reset.poke(true.B); dut.io.valid.expect(false.B); dut.clock.step()
+        } else {
+          assert(received == p.outputWidth * p.taps && replies.isEmpty)
+          assert(starts.size == p.outputWidth && completions.zip(starts).forall { case(c, s) => c-s == 9 })
+          if (period == 1) assert(starts.sliding(2).forall(x => x(1)-x(0) == 10))
+          if (period == 0) assert(completions.toSet.intersect(releases.toSet).nonEmpty)
+        }
+        info(s"HANDOVER period=$period starts=${starts.mkString(",")} complete=${completions.mkString(",")} replay=${replayStarts.mkString(",")} release=${releases.mkString(",")} wait_free=$idle")
+      }
+    }
+  }
+
+  it should "pipeline snapshot reads and cancel partial or just completed snapshots on reset" in {
+    val p = Window(1, 5, 3, 3, 3, 1, 0)
+    val lanes = 4
+    test(new control.BufferedConvControl(p, lanes, 64, 8, StorageLayout.Packed, 8)) {
+      dut =>
+        case class Reply(data: Vector[BigInt], mask: Vector[Boolean], due: Int)
+        dut.clock.setTimeout(0)
+        dut.io.start.poke(false.B); dut.io.advance.poke(false.B)
+        dut.io.read.ready.poke(false.B); dut.io.response.valid.poke(false.B)
+        dut.io.response.bits.tag.poke(0.U)
+        for (l <- 0 until lanes) {
+          dut.io.response.bits.data(l).poke(0.S)
+          dut.io.response.bits.laneValid(l).poke(false.B)
+        }
+        dut.clock.step()
+        // Reset with a response pending, at final response capture, and on the
+        // first replay clock. Every restart uses different signed input data.
+        for ((cancel, run) <- Seq(5, 10, 11, -1, -1).zipWithIndex) {
+          val input = values(p.elements).map(x => if (run % 2 == 0) x else -x - 1)
+          val replies = mutable.Queue.empty[Reply]
+          dut.io.start.poke(true.B); dut.clock.step(); dut.io.start.poke(false.B)
+          var tick = 0; var finalRefill = -1; var received = 0
+          var firstReplay = -1
+          while (tick < 300 && !dut.io.drained.peek().litToBoolean &&
+            !(cancel >= 0 && finalRefill >= 0 && tick - finalRefill == cancel)) {
+            dut.io.read.ready.poke((tick % 5 != 1).B)
+            val reply = replies.headOption.filter(_.due <= tick)
+            dut.io.response.valid.poke(reply.nonEmpty.B)
+            for (l <- 0 until lanes) {
+              dut.io.response.bits.data(l).poke(reply.map(_.data(l)).getOrElse(BigInt(0)).S)
+              dut.io.response.bits.laneValid(l).poke(reply.exists(_.mask(l)).B)
+            }
+            val advance = tick % 4 == 0
+            dut.io.advance.poke(advance.B)
+            if (dut.io.read.valid.peek().litToBoolean && dut.io.read.ready.peek().litToBoolean) {
+              val mask = dut.io.read.bits.laneValid.map(_.peek().litToBoolean).toVector
+              val data = Vector.tabulate(lanes)(l => if (mask(l))
+                input(dut.io.read.bits.address(l).peek().litValue.toInt) else BigInt(0))
+              replies.enqueue(Reply(data, mask, tick + 3))
+            }
+            if (reply.nonEmpty && dut.io.response.ready.peek().litToBoolean) {
+              replies.dequeue()
+              if (reply.get.data.head == input(6)) finalRefill = tick
+            }
+            if (dut.io.valid.peek().litToBoolean) {
+              if (firstReplay < 0) {
+                firstReplay = tick
+                assert(firstReplay - finalRefill == p.taps + 2,
+                  "nine requests plus final capture must take ten snapshot clocks")
+              }
+              dut.io.position.expect(0.U)
+              dut.io.tap.expect((received % p.taps).U)
+              dut.io.group.expect((received / p.taps).U)
+              dut.io.operand.expect(input(received % p.taps).S)
+              if (advance) received += 1
+            }
+            dut.clock.step(); tick += 1
+          }
+          if (cancel < 0) {
+            assert(received == 2 * p.taps && replies.isEmpty)
+            dut.io.drained.expect(true.B)
+          } else assert(finalRefill >= 0 && tick - finalRefill == cancel)
+          dut.reset.poke(true.B)
+          dut.io.response.valid.poke(false.B)
+          dut.io.valid.expect(false.B)
+          dut.clock.step(2); dut.reset.poke(false.B)
+          dut.io.valid.expect(false.B)
+        }
+    }
+  }
+
+  for ((p, shape) <- Seq(Window(2, 5, 4, 5, 3, 1, 1), Window(1, 2, 4, 5, 2, 2, 0),
+    Window(1, 5, 4, 3, 3, 1, 1)).zipWithIndex) {
+    it should s"overlap snapshot capture with stalled replay and reset ownership shape=$shape" in {
+      val lanes = 4
+      test(Verification.withEnabled(true) { new ConvOverlapHarness(p, lanes) })
+        .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        case class Reply(data: Vector[BigInt], mask: Vector[Boolean], due: Int)
+        dut.clock.setTimeout(0)
+        dut.io.start.poke(false.B); dut.io.advance.poke(false.B)
+        dut.io.read.ready.poke(false.B); dut.io.response.valid.poke(false.B)
+        dut.io.response.bits.tag.poke(0.U)
+        for (l <- 0 until lanes) {
+          dut.io.response.bits.data(l).poke(0.S)
+          dut.io.response.bits.laneValid(l).poke(false.B)
+        }
+        dut.clock.step()
+        val groups = (p.outChannels + lanes - 1) / lanes
+        val positions = p.outputHeight * p.outputWidth
+        // Abandon initial preparation, an outstanding next-window response,
+        // and a completed next window waiting behind a stalled consumer.
+        for ((abort, run) <- Seq("initial", "overlap", "full", "complete", "complete").zipWithIndex) {
+          val input = values(p.elements).map(x => if (run % 2 == 0) x else -x - 1)
+          val replies = mutable.Queue.empty[Reply]
+          val reads = mutable.Set.empty[Int]
+          dut.io.start.poke(true.B); dut.clock.step(); dut.io.start.poke(false.B)
+          var tick = 0; var received = 0; var firstReplay = -1
+          var overlap = 0; var full = 0; var refillOverlap = 0; var waiting = 0
+          var canceled = false
+          while (tick < 10000 && !dut.io.drained.peek().litToBoolean && !canceled) {
+            val valid = dut.io.valid.peek().litToBoolean
+            if (valid && firstReplay < 0) firstReplay = tick
+            // Give preparation time to fill both entries while replay is held,
+            // then alternate fast replay and stalls at arbitrary tap boundaries.
+            val advance = firstReplay >= 0 && tick - firstReplay >= 60 && tick % 7 >= 2
+            dut.io.advance.poke(advance.B)
+            dut.io.read.ready.poke((tick % 9 >= 3).B)
+            val reply = replies.headOption.filter(_.due <= tick)
+            dut.io.response.valid.poke(reply.nonEmpty.B)
+            for (l <- 0 until lanes) {
+              dut.io.response.bits.data(l).poke(reply.map(_.data(l)).getOrElse(BigInt(0)).S)
+              dut.io.response.bits.laneValid(l).poke(reply.exists(_.mask(l)).B)
+            }
+            val capture = dut.probe.capture.peek().litToBoolean
+            val pending = dut.probe.pending.peek().litToBoolean
+            val bothReady = dut.probe.ready.peek().litValue == 3
+            if (valid && capture) overlap += 1
+            if (valid && bothReady) { full += 1; assert(!capture) }
+            if (valid && dut.probe.refill.peek().litToBoolean) refillOverlap += 1
+            if (!valid && received > 0) waiting += 1
+            canceled = (abort == "initial" && pending && !valid) ||
+              (abort == "overlap" && pending && valid) || (abort == "full" && bothReady)
+            if (!canceled) {
+              if (dut.io.read.valid.peek().litToBoolean && dut.io.read.ready.peek().litToBoolean) {
+                val mask = dut.io.read.bits.laneValid.map(_.peek().litToBoolean).toVector
+                val data = Vector.tabulate(lanes) { l =>
+                  if (mask(l)) {
+                    val a = dut.io.read.bits.address(l).peek().litValue.toInt
+                    assert(a < input.size && !reads(a)); reads += a; input(a)
+                  } else BigInt(0)
+                }
+                // Long refill delay allows replay to finish before preparation.
+                replies.enqueue(Reply(data, mask, tick + 43 + tick % 5))
+              }
+              if (reply.nonEmpty && dut.io.response.ready.peek().litToBoolean) replies.dequeue()
+              if (valid) {
+                val position = received / (groups * p.taps)
+                dut.io.position.expect(position.U)
+                dut.io.group.expect((received / p.taps % groups).U)
+                dut.io.tap.expect((received % p.taps).U)
+                dut.io.operand.expect(taps(p, input, position)(received % p.taps).S)
+                if (advance) received += 1
+              }
+              dut.clock.step(); tick += 1
+            }
+          }
+          if (abort == "complete") {
+            assert(received == positions * groups * p.taps && replies.isEmpty)
+            assert(overlap > 0 && full > 0 && refillOverlap > 0 && waiting > 0)
+            assert(reads.size == p.elements)
+            info(s"SNAPSHOT-OVERLAP shape=$shape run=$run cycles=$tick capture_with_replay=$overlap both_ready=$full refill_with_replay=$refillOverlap replay_wait=$waiting")
+          } else assert(canceled, s"Did not reach reset condition $abort")
+          dut.reset.poke(true.B)
+          dut.io.valid.expect(false.B)
+          // A response held during reset must not republish an abandoned entry.
+          dut.clock.step(2)
+          dut.io.response.valid.poke(false.B); dut.reset.poke(false.B)
+          dut.io.valid.expect(false.B); dut.probe.ready.expect(0.U)
+        }
+      }
+    }
+  }
+
+  for ((lanes, tail) <- Seq(4 -> false, 32 -> true)) {
+  it should s"retain a partial lane broadcast across an independent lane stall P=$lanes tail=$tail" in {
+    // P32 exercises a selected snapshot-selection/broadcast boundary, including
+    // a partial final channel group. P4 retains the direct delivery path.
+    val p = Window(if (lanes == 32) 5 else 1, lanes + 1, 3, 5, 2, 1, 0)
+    val m = fixture(p, tail); val execution = ExecutionPlan.build(m); val plan = execution.stages.head
+    test(Verification.withEnabled(true) { new ConvLanePauseHarness(m, plan, lanes, 256 max execution.capacity) })
+      .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+      dut.clock.setTimeout(0)
+      dut.io.start.poke(false.B); dut.pause.poke(true.B)
+      dut.io.read.ready.poke(true.B); dut.io.write.ready.poke(false.B)
+      dut.io.response.valid.poke(false.B); dut.io.response.bits.tag.poke(0.U)
+      for (l <- 0 until lanes) {
+        dut.io.response.bits.data(l).poke(0.S); dut.io.response.bits.laneValid(l).poke(false.B)
+      }
+      dut.clock.step()
+      // Retain both complete runs, then cancel a partial broadcast and restart.
+      for (run <- 0 until 4) {
+        val input = values(p.elements).map(x => if (run % 2 == 0) x else -x - 1)
+        val expected = golden(m, p, input, tail)
+        val replies = mutable.Queue.empty[(Int, Vector[BigInt], Vector[Boolean])]
+        val seen = mutable.Set.empty[Int]
+        var tick = 0; var partial = 0
+        dut.pause.poke(true.B)
+        dut.io.start.poke(true.B); dut.clock.step(); dut.io.start.poke(false.B)
+        while (!dut.io.drained.peek().litToBoolean && tick < 10000 && (run != 2 || tick < 70)) {
+          dut.pause.poke((tick < 100).B)
+          dut.io.read.ready.poke((tick % 7 != 0).B)
+          dut.io.write.ready.poke((tick >= 150 && tick % 11 >= 4).B)
+          val reply = replies.headOption.filter(_._1 <= tick)
+          dut.io.response.valid.poke(reply.nonEmpty.B)
+          for (l <- 0 until lanes) {
+            dut.io.response.bits.data(l).poke(reply.map(_._2(l)).getOrElse(BigInt(0)).S)
+            dut.io.response.bits.laneValid(l).poke(reply.exists(_._3(l)).B)
+          }
+          if (dut.io.read.valid.peek().litToBoolean && dut.io.read.ready.peek().litToBoolean) {
+            val mask = dut.io.read.bits.laneValid.map(_.peek().litToBoolean).toVector
+            val data = Vector.tabulate(lanes)(l => if (mask(l))
+              input(dut.io.read.bits.address(l).peek().litValue.toInt) else BigInt(0))
+            replies.enqueue((tick + 3, data, mask))
+          }
+          if (reply.nonEmpty && dut.io.response.ready.peek().litToBoolean) replies.dequeue()
+          if (tick < 100) {
+            dut.io.laneInput(0).expect(false.B)
+            partial += dut.io.laneInput.drop(1).count(_.peek().litToBoolean)
+            if (lanes == 32 && partial > 0) dut.replayPending.expect(true.B)
+          }
+          if (dut.io.write.valid.peek().litToBoolean && dut.io.write.ready.peek().litToBoolean) {
+            for (l <- 0 until lanes if dut.io.write.bits.enable(l).peek().litToBoolean) {
+              val a = dut.io.write.bits.address(l).peek().litValue.toInt
+              val o = plan.outputStorage match {
+                case StorageLayout.Packed => a
+                case StorageLayout.ChannelSpaced(block, stride) => a / stride * block + a % stride
+              }
+              assert(!seen(o)); seen += o
+              dut.io.write.bits.data(l).expect(expected(o).S)
+            }
+          }
+          dut.clock.step(); tick += 1
+        }
+        if (run == 2) {
+          assert(seen.isEmpty)
+          dut.io.drained.expect(false.B)
+        } else assert(seen.toSet == expected.indices.toSet && replies.isEmpty)
+        assert(partial == lanes - 1,
+          "other lanes must accept tap zero exactly once while lane zero holds the broadcast")
+        dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+        dut.io.response.valid.poke(false.B)
+      }
+    }
+  }
+  }
+
+  it should "gate buffered Conv telemetry independently of verification" in {
+    val m = fixture(Window(2, 3, 5, 7, 3, 1, 1), true)
+    for (verification <- Seq(false, true); profiling <- Seq(false, true)) {
+      val circuit = (new ChiselStage).emitChirrtl(Verification.withEnabled(verification) {
+        Profiling.withEnabled(profiling) {
+          new BankedModelExecutor(m, 4, NumericalPrecision.fromSystemProperties)
+        }
+      }, Array("--target-dir", s"build/parallel-conv/gating/verify$verification-profile$profiling"))
+      assert(circuit.contains("module BufferedConvStage"))
+      for (marker <- Seq("StageMeasurements.scala", "STAGE-MEASURE", "PARAMETER-MEASURE",
+        "DELIVERY-MEASURE", "output metrics", "output traffic", "output waitTraffic",
+        "output parameterTraffic")) {
+        assert(circuit.contains(marker) == profiling, s"$marker: verify=$verification profile=$profiling")
+      }
+      assert(circuit.contains("Destination written twice in tensor fill") == verification)
+      assert(circuit.contains("Snapshot producer must own a free entry") == verification)
+    }
+  }
 
   it should "reconstruct uneven channel banks with invariant logical capacity" in {
     for(p <- Seq(1,2,4,8); c <- Seq(1,3,5,9); taps <- Seq(1,3,18)) {
@@ -193,13 +620,14 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  for(lanes <- Seq(2,4,8); pad <- Seq(0,1)) {
-    it should s"align delayed spaced activation responses, held writes and reset cancellation P=$lanes pad=$pad" in {
-      val p=Window(3,5,3,5,2,1,pad); val m=fixture(p,false)
+  for((lanes,channels,pad) <- (for(l <- Seq(2,4,8); pad <- Seq(0,1)) yield (l,5,pad)) ++
+      Seq((16,1,1),(16,10,1),(64,32,1))) {
+    it should s"align delayed spaced activation responses, held writes and reset cancellation P=$lanes C=$channels pad=$pad" in {
+      val p=Window(3,channels,3,5,2,1,pad); val m=fixture(p,false)
       val plan=ExecutionPlan.build(m).stages.head.copy(inputStorage=StorageLayout.ChannelSpaced(15,21))
       val input=values(p.elements); val expected=golden(m,p,input,false)
       val capacity=plan.output.elements max 80
-      test(new BankedExecutionStage(m,plan,lanes,capacity,32,NumericalPrecision.fromSystemProperties))
+      test(new BankedExecutionStage(m,plan,lanes,capacity,32,NumericalPrecision.fromSystemProperties, readReservations = 8))
         .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         case class Reply(data:Vector[BigInt],mask:Vector[Boolean],due:Int)
         dut.clock.setTimeout(0)
@@ -243,6 +671,7 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
               held.foreach(v=>assert(v==((a,d,mask,last))))
               if(dut.io.write.ready.peek().litToBoolean) {
                 assert(last==(seen.size+mask.count(identity)==p.outputs))
+                assert(mask.drop(channels).forall(!_))
                 for(l <- 0 until lanes if mask(l)) {
                   val physical=a(l).toInt
                   val o=plan.outputStorage match {
@@ -251,6 +680,8 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
                       assert(physical%stride<block)
                       physical/stride*block+physical%stride
                   }
+                  assert(o / (p.outputHeight * p.outputWidth) % lanes == l,
+                    "Original channel lane ID must be preserved")
                   assert(!seen(o)); assert(d(l)==expected(o)); seen+=o
                 }
                 held=None
@@ -307,21 +738,91 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  it should "elaborate P scalar cores and unique parameter capacity with scalar and dual-port activation banks" in {
-    for(p <- Seq(2,4,8); channels <- Seq(1,3,9); dual <- Seq(false,true)) {
-      val w=Window(2,channels,3,5,2,1,0); val m=fixture(w,false)
-      val rtl=(new ChiselStage).emitChirrtl(Verification.withEnabled(false){new BankedModelExecutor(m,p,NumericalPrecision.fromSystemProperties,dualPortActivation=dual)},
+  it should "elaborate only nonempty Conv chains and tails with unchanged scalar and dual-port activation banks" in {
+    for(p <- Seq(2,4,8,16,32,64); channels <- Seq(1,3,p,p+1,32,64).distinct;
+        dual <- (if(p<=8) Seq(false,true) else Seq(false))) {
+      val w=Window(2,channels,3,5,2,1,0); val m=fixture(w,true)
+      val plan=ExecutionPlan.build(m)
+      // Count large-P compute chains without repeatedly constructing the global
+      // crossbar. Existing small-P checks retain both complete fabric variants.
+      val rtl=(new ChiselStage).emitChirrtl(Verification.withEnabled(false){
+        if(p<=8) new BankedModelExecutor(m,p,NumericalPrecision.fromSystemProperties,dualPortActivation=dual)
+        else new BankedExecutionStage(m,plan.stages.head,p,plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties, readReservations = 8)
+      },
         Array("--target-dir",s"build/parallel-conv/structure/p${p}c${channels}dual$dual"))
       def count(name:String)=rtl.linesIterator.map(_.trim.split("\\s+")).count(f =>
         f.length>=4 && f(0)=="inst" && f(2)=="of" && f(3).matches(name+"(?:_[0-9]+)?"))
-      assert(count("Conv")==p && count("StoredConv")==0)
-      assert(count("ActivationBank")== (if(dual) 0 else 2*p))
-      assert(count("DualPortRAM")== (if(dual) p else 0))
+      val active = p min channels
+      assert(count("Conv")==active && count("ExecutionStage")==active && count("StoredConv")==0)
+      assert(count("ReLU")==active && count("Requantize")==active)
+      val laneIds = "inst lane_([0-9]+) of ExecutionStage".r.findAllMatchIn(rtl).map(_.group(1).toInt).toVector
+      assert(laneIds == (0 until active))
+      assert("inst results_[0-9]+ of Queue".r.findAllIn(rtl).size == active)
+      assert(count("ActivationBank")== (if(p<=8 && !dual) 2*p else 0))
+      assert(count("DualPortRAM")== (if(p<=8 && dual) p else 0))
       assert(count("ParameterMemory")==2*(p min channels))
       assert(count("ParameterMemoryBank")==2*(p min channels))
       val depths=rtl.split("\n\n").filter(_.contains("defname = ParameterMemoryBank"))
         .flatMap(block => "parameter DEPTH = ([0-9]+)".r.findAllMatchIn(block).map(_.group(1).toInt)).sum
       assert(depths==channels*(w.taps+1)); assert(!rtl.contains("div(") && !rtl.contains("rem("))
     }
+  }
+
+  it should "retain exact pruned Conv execution with dual-port activation memory" in {
+    val p=Window(2,3,3,5,2,1,1); val m=fixture(p,true)
+    test(new BankedModelExecutor(m,16,NumericalPrecision.fromSystemProperties,dualPortActivation=true))
+      .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+      dut.clock.setTimeout(0)
+      dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B); dut.clock.step()
+      for(run <- 0 until 2) {
+        val input=values(p.elements).map(_+run)
+        sendTensor(dut.clock,dut.io.in,input)
+        dut.clock.step(40)
+        receiveTensor(dut.clock,dut.io.out,golden(m,p,input,true),30000,"Pruned dual-port Conv")
+        dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+      }
+    }
+  }
+
+  it should "elaborate the MNIST channel and feature counts as 32, 58, 106 and 170 MACs" in {
+    for ((p, expected) <- Seq((8,32),(16,58),(32,106),(64,170))) {
+      // Synthetic, small spatial/reduction dimensions isolate replication from
+      // trained artifacts. These are the production MNIST channel/feature counts.
+      val counts = Seq(("Conv",32),("Conv",64),("Linear",128),("Linear",10)).zipWithIndex.map {
+        case ((kind,outputs),index) =>
+          val base=fixture(Window(1,outputs,1,1,1,1,0),true)
+          val model=if(kind=="Conv") base else {
+            val c=base.nodes.head.asInstanceOf[ConvNode]
+            val linear=LinearNode("linear",c.input,c.weight.copy(shape=Seq(outputs,1)),c.bias,c.accumulator,
+              c.outputTensor,Seq(outputs),LinearAttributes(1.0,1.0,1))
+            new QuantizedModel("linear_counts",base.source,base.parameterFormat,
+              Seq(ModelPort("input",Seq(1,1),"int8",None)),
+              Seq(ModelPort("output",Seq(1,outputs),"int8",Some("output"))),
+              linear +: base.nodes.tail,base.quantization,base.parameters)
+          }
+          val plan=ExecutionPlan.build(model)
+          val circuit=(new ChiselStage).emitChirrtl(new BankedExecutionStage(model,plan.stages.head,p,
+            plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties, readReservations = 8),
+            Array("--target-dir",s"build/adaptive-parallelism-phase-b/structure/mnist-counts-p$p-stage$index"))
+          val count=circuit.linesIterator.map(_.trim.split("\\s+")).count(f =>
+            f.length>=4 && f(0)=="inst" && f(2)=="of" && f(3).matches(kind+"(?:_[0-9]+)?"))
+          assert(count==(p min outputs))
+          count
+      }
+      assert(counts.sum==expected)
+      info(s"MNIST-DIMENSION-STRUCTURE P=$p MACs=${counts.mkString(",")} total=${counts.sum}")
+    }
+  }
+
+  it should "emit P=64 Conv RTL with only channels 0 through 31 and no empty-lane assertion" in {
+    val p=Window(1,32,3,28,3,1,0); val m=fixture(p,true)
+    val plan=ExecutionPlan.build(m)
+    val rtl=(new ChiselStage).emitSystemVerilog(Verification.withEnabled(true) {
+      new BufferedConvStage(m,plan.stages.head,64,plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties)
+    },Array("--target-dir","build/adaptive-parallelism-phase-b/rtl/conv32-p64"))
+    val ids="(?m)^  ExecutionStage(?:_[0-9]+)? lane_([0-9]+) \\(".r.findAllMatchIn(rtl).map(_.group(1).toInt).toVector
+    assert(ids==(0 until 32))
+    assert(!rtl.contains("assert(1'h0)"), "No zero-work output assertion may reach RTL")
+    assert(rtl.contains("assert("), "Active verification assertions must remain")
   }
 }

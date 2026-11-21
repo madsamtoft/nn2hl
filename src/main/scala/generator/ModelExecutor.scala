@@ -17,10 +17,13 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int,
   val plan = ExecutionPlan.build(model, chainOperators, eliminateViews)
   val io = IO(new ModelExecutionIO(parallelism, plan.input.bitWidth, plan.output.bitWidth, plan.stages.size))
   if (parallelism == 1) {
+    println(s"Memory pipelining=${config.MemoryPipelining.enabled}: depth=0; scalar MemoryHandler retains existing registered RAM boundary")
     val load :: launch :: execute :: launchDrain :: drain :: Nil = Enum(5)
     val state = RegInit(load)
     val stageIndex = RegInit(0.U(math.max(1, log2Ceil(plan.stages.size max 1)).W))
-    val handler = Module(new MemoryHandler(plan.capacity, plan.storageWidth, plan.input.elements))
+    val needsSkip = plan.stages.exists(_.readSkip)
+    val handler = Module(new MemoryHandler(plan.capacity, plan.storageWidth, plan.input.elements,
+      if (needsSkip) Some(plan.capacity) else None))
     handler.io.load.active := state === load
     handler.io.load.stream.valid := io.in.valid
     handler.io.load.stream.bits.data(0) := io.in.bits.data(0)
@@ -37,6 +40,11 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int,
     handler.io.read.request := 0.U.asTypeOf(handler.io.read.request)
     handler.io.read.out.ready := false.B
     handler.io.resetTensor := false.B
+    handler.io.saveToSkip := false.B
+    handler.io.skipOnly := false.B
+    handler.io.readSkip := false.B
+    handler.io.skipReadAddress.valid := false.B
+    handler.io.skipReadAddress.bits := 0.U
 
     /** The source layout is fixed by the preceding planned stage.  Give each
       * shared-window row its physical channel stride at elaboration time, rather
@@ -78,6 +86,7 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int,
       stage.io.control.start := starting
       stage.io.in.valid := handler.io.read.out.valid && running
       stage.io.in.bits := handler.io.read.out.bits
+      stage.skipData.foreach(_ := handler.io.skipData)
       stage.io.out.ready := handler.io.write.stream.ready && running
       val tap = Wire(new TraversalRequest(1, plan.capacity, plan.storageWidth))
       tap := 0.U.asTypeOf(tap)
@@ -110,7 +119,23 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int,
           controller.io.advance := handler.io.read.advance && running
           tap := controller.io.request
       }
-      when(starting) { handler.io.writeConfig.length := entry.output.elements.U }
+      when(starting) {
+        handler.io.writeConfig.length := entry.output.elements.U
+        handler.io.saveToSkip := entry.saveToSkip.B
+        handler.io.skipOnly := entry.skipOnly.B
+        handler.io.readSkip := entry.readSkip.B
+      }
+      if (entry.readSkip) {
+        val skipTraversal = Module(new SequentialTraversal(Sequential(entry.head.input.shape), 1,
+          plan.capacity, plan.storageWidth, staticLayout = entry.skipStorage.get))
+        skipTraversal.io.start := starting
+        skipTraversal.io.advance := handler.io.read.advance && running
+        when(running) {
+          handler.io.skipReadAddress.valid := true.B
+          handler.io.skipReadAddress.bits := skipTraversal.io.request.address(0)
+          assert(skipTraversal.io.request.last === tap.last, "Add operands must advance together")
+        }
+      }
       when(running) {
         handler.io.read.request := tap
         handler.io.read.out.ready := stage.io.in.ready

@@ -5,6 +5,24 @@ import chisel3.util._
 import interfaces.TensorStreamPort
 
 object TensorStream {
+  /** One elastic beat, without combinational forward bypass. Drain and refill
+    * may coincide, preserving one beat/cycle after the extra initial cycle.
+    * The caller's reset scope cancels the complete transaction atomically.
+    */
+  def registered(input: TensorStreamPort, lanes: Int, width: Int): TensorStreamPort = {
+    val output = Wire(new TensorStreamPort(lanes, width))
+    val requantizeOutputValid = RegInit(false.B)
+    val requantizeOutputBits = Reg(chiselTypeOf(input.bits))
+    val advance = !requantizeOutputValid || output.ready
+    input.ready := advance && !Module.reset.asBool
+    when(advance) {
+      requantizeOutputValid := input.valid
+      when(input.valid) { requantizeOutputBits := input.bits }
+    }
+    output.valid := requantizeOutputValid && !Module.reset.asBool
+    output.bits := requantizeOutputBits
+    output
+  }
   case class LaneAddress(index: UInt, valid: Bool, safeIndex: UInt)
 
   def counterWidth(elements: Int): Int = math.max(1, log2Ceil(elements))

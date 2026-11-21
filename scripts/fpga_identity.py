@@ -10,6 +10,138 @@ from verification.reference.provenance import read_json, sha256
 from scripts.input_quantization import input_configuration
 
 
+def pipeline_identity(directory, enabled):
+    """Use the elaborator's selection, never a second Python selection rule."""
+    path = directory / 'memory-pipeline.json'
+    if not path.exists() and not enabled:
+        return {}  # Existing disabled artifacts remain readable.
+    plan = read_json(path)
+    if plan.get('enabled') is not enabled or plan.get('version') != 12:
+        raise ValueError('Memory pipeline selection differs from requested configuration')
+    boundaries = plan.get('boundaries')
+    supported = ['read-initialization', 'read-classification', 'bank-eligibility', 'write-eligibility', 'write-command', 'ram-response', 'response-delivery']
+    if (not isinstance(boundaries, list) or
+            any(b not in supported for b in boundaries) or
+            boundaries != [b for b in supported if b in boundaries]):
+        raise ValueError('Invalid memory pipeline boundaries')
+    read_latency = (int('read-initialization' in boundaries) +
+                    int('read-classification' in boundaries) + int('bank-eligibility' in boundaries) +
+                    int('ram-response' in boundaries) + int('response-delivery' in boundaries))
+    write_latency = int('write-command' in boundaries) + int('write-eligibility' in boundaries)
+    completion = plan.get('registered_write_completion')
+    classification = plan.get('read_classification_format')
+    groups = plan.get('ram_response_data_groups')
+    slots = plan.get('slots')
+    width = plan.get('data_width')
+    connections = plan.get('estimated_response_connections')
+    initialization_terms = plan.get('estimated_read_initialization_terms')
+    mask_control = plan.get('candidate_mask_control')
+    local_mask = classification == 'port-lanes'
+    lanes, banks = plan.get('lanes'), plan.get('banks')
+    if local_mask and any(type(n) is not int or n <= 0 for n in (lanes, banks, slots)):
+        raise ValueError('Invalid candidate mask ownership geometry')
+    local_groups = lanes * slots if local_mask else 0
+    expected_control = dict(
+        ownership='local-valid' if local_mask else ('slot-prepared' if 'bank-eligibility' in boundaries else 'none'),
+        local_groups=local_groups, exclusion_lanes_per_group=banks if local_mask else 0,
+        reused_valid_bits=local_groups, additional_register_bits=0, additional_latency=0)
+    if (not isinstance(mask_control, dict) or mask_control != expected_control or
+            any(type(mask_control.get(k)) is not int for k in expected_control if k != 'ownership')):
+        raise ValueError('Invalid candidate mask ownership identity')
+    if (plan.get('additional_read_latency') != read_latency or
+            plan.get('additional_write_latency') != write_latency or
+            plan.get('depth') != max(read_latency, write_latency) or
+            plan.get('stage_count') != len(boundaries) or
+            ('write-eligibility' in boundaries and 'write-command' not in boundaries) or
+            ('read-classification' in boundaries and 'bank-eligibility' not in boundaries) or
+            ('read-initialization' in boundaries and 'bank-eligibility' not in boundaries) or
+            type(initialization_terms) is not int or initialization_terms < 0 or
+            ('read-initialization' in boundaries and initialization_terms == 0) or
+            classification not in ('none', 'row-relations', 'port-lanes') or
+            (('read-classification' in boundaries) != (classification != 'none')) or
+            type(width) is not int or width <= 0 or
+            type(connections) is not int or connections < 0 or
+            type(groups) is not int or
+            ('ram-response' in boundaries and (type(slots) is not int or slots <= 1 or groups != slots)) or
+            ('ram-response' not in boundaries and groups != 0) or
+            type(completion) is not bool or (completion and 'write-eligibility' not in boundaries) or
+            (not enabled and boundaries)):
+        raise ValueError('Invalid memory pipeline boundaries')
+    control = plan.get('stage_control')
+    if not isinstance(control, dict):
+        raise ValueError('Missing stage control pipeline identity')
+    instances = control.get('scalar_instances')
+    boundaries = control.get('boundaries')
+    registered = boundaries == ['stage-control']
+    if (not isinstance(instances, list) or
+            any(type(n) is not int or n <= 0 for n in instances) or
+            type(control.get('total_scalar_instances')) is not int or
+            control['total_scalar_instances'] != sum(instances) or
+            boundaries not in ([], ['stage-control']) or
+            type(control.get('registered_start')) is not bool or
+            control['registered_start'] is not registered or
+            type(control.get('additional_launch_latency')) is not int or
+            control['additional_launch_latency'] != int(registered) or
+            (registered and (not enabled or len(instances) <= 1))):
+        raise ValueError('Invalid stage control pipeline identity')
+    stages = plan.get('result_delivery')
+    if not isinstance(stages, list) or len(stages) != len(instances):
+        raise ValueError('Invalid result delivery pipeline identity')
+    for index, (stage, count) in enumerate(zip(stages, instances)):
+        if (not isinstance(stage, dict) or type(stage.get('stage')) is not int or
+                stage['stage'] != index or stage.get('scalar_instances') != count or
+                type(stage.get('scalar_instances')) is not int or
+                not isinstance(stage.get('nodes'), list)):
+            raise ValueError('Invalid result delivery pipeline identity')
+        previous = -1
+        latency = 0
+        for node in stage['nodes']:
+            if (not isinstance(node, dict) or type(node.get('node')) is not int or
+                    node['node'] <= previous or not isinstance(node.get('pipeline'), dict)):
+                raise ValueError('Invalid result delivery pipeline identity')
+            previous = node['node']
+            result = node['pipeline']
+            width = result.get('data_width')
+            boundaries = result.get('boundaries')
+            selected = boundaries == ['requantize-output']
+            # Validate emitted geometry/latency; selection remains Scala-owned.
+            if (type(width) is not int or width <= 0 or
+                    type(result.get('estimated_output_bits')) is not int or
+                    result['estimated_output_bits'] != count * width or
+                    boundaries not in ([], ['requantize-output']) or
+                    type(result.get('additional_latency')) is not int or
+                    result['additional_latency'] != int(selected) or
+                    (selected and (not enabled or count <= 1))):
+                raise ValueError('Invalid result delivery pipeline identity')
+            latency += result['additional_latency']
+        if type(stage.get('additional_latency')) is not int or stage['additional_latency'] != latency:
+            raise ValueError('Invalid result delivery pipeline identity')
+    replay = plan.get('replay_delivery')
+    if not isinstance(replay, list):
+        raise ValueError('Invalid replay delivery pipeline identity')
+    previous = -1
+    for stage in replay:
+        if (not isinstance(stage, dict) or type(stage.get('stage')) is not int or
+                not previous < stage['stage'] < len(instances) or
+                not isinstance(stage.get('pipeline'), dict)):
+            raise ValueError('Invalid replay delivery pipeline identity')
+        previous = stage['stage']
+        entry = stage['pipeline']
+        count, taps, width = (entry.get(k) for k in ('scalar_instances', 'taps', 'data_width'))
+        selected = entry.get('boundaries') == ['conv-replay']
+        # Check emitted transaction geometry; do not duplicate Scala selection.
+        if (any(type(n) is not int or n <= 0 for n in (count, taps, width)) or
+                count != instances[previous] or
+                type(entry.get('snapshot_bits')) is not int or entry['snapshot_bits'] != taps * width or
+                type(entry.get('broadcast_bits')) is not int or entry['broadcast_bits'] != count * width or
+                entry.get('boundaries') not in ([], ['conv-replay']) or
+                type(entry.get('additional_latency')) is not int or
+                entry['additional_latency'] != int(selected) or
+                (selected and (not enabled or count <= 1))):
+            raise ValueError('Invalid replay delivery pipeline identity')
+    return {'memory_pipeline': plan}
+
+
 def model_identity(model, artifacts=Path('artifacts')):
     metadata = artifacts / model / 'model.json'
     data = read_json(metadata)
@@ -70,6 +202,7 @@ def project_inputs(destination, settings):
                     baud=int(settings['BAUD']), precision={
                         'requantize_fractional_bits': int(settings['REQUANTIZE']),
                         'softmax_fractional_bits': int(settings['SOFTMAX'])}, rtl_sha256=rtl_hashes(rtl))
+    expected.update(pipeline_identity(rtl, settings.get('PIPELINING', '0') == '1'))
     expected['input_configuration'] = input_configuration(model, settings.get('INPUT_MODE', 'quantized'),
                                                          settings.get('INPUT_CONTRACT') or None)
     if read_json(rtl / 'input-config.json') != expected['input_configuration']:
@@ -77,6 +210,8 @@ def project_inputs(destination, settings):
     if identity != expected or settings['TOP'] + '.sv' not in expected['rtl_sha256']:
         raise ValueError(f'RTL identity differs from selected model/configuration: {rtl / "identity.json"}')
     paths = {rtl / 'input-config.json', rtl / 'identity.json', rtl / 'clock-output-hz.txt', Path('artifacts') / model / 'model.json'}
+    if (rtl / 'memory-pipeline.json').exists():
+        paths.add(rtl / 'memory-pipeline.json')
     paths.update(Path('artifacts') / model / p for p in expected['parameter_sha256'])
     active_sources = set(active_rtl_files(rtl))
     for directory, suffixes in ((rtl, {'.v', '.sv', '.vhd', '.vhdl', '.vh', '.svh'}),
@@ -119,7 +254,8 @@ def receipt_hashes(directory, check=False, expected=None):
             raise ValueError(f'Duplicate receipt key {key}: {path}')
         receipt[key] = value
     for key, value in (expected or {}).items():
-        if receipt.get(key.lower()) != str(value):
+        actual = receipt.get(key.lower(), '0' if key.lower() == 'pipelining' else None)
+        if actual != str(value):
             raise ValueError(f'Build receipt selection mismatch: {key} expected={value} in {path}')
     bitstream = directory / receipt['bitstream_file']
     if bitstream.parent != directory or bitstream.suffix != '.bit':
@@ -142,6 +278,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--model')
     parser.add_argument('--parallelism', type=int)
+    parser.add_argument('--pipelining', choices=('0', '1'), default='0')
     parser.add_argument('--dualport', choices=('true', 'false'), default='false')
     parser.add_argument('--rtl-dir', type=Path)
     parser.add_argument('--baud', type=int)
@@ -180,6 +317,7 @@ def main():
                     precision={'requantize_fractional_bits': args.requantize,
                                'softmax_fractional_bits': args.softmax},
                     rtl_sha256=rtl_hashes(args.rtl_dir))
+    identity.update(pipeline_identity(args.rtl_dir, args.pipelining == '1'))
     identity['input_configuration'] = input_configuration(args.model, args.input_mode, args.input_contract)
     if read_json(args.rtl_dir / 'input-config.json') != identity['input_configuration']:
         raise ValueError('Emitted input configuration differs from selected preprocessing')

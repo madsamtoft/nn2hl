@@ -203,6 +203,22 @@ class MakefileTest(unittest.TestCase):
                 self.assertIn(message, result.stderr)
                 self.assertEqual(self.records(), [])
 
+    def test_pipelining_propagates_and_isolates_generated_artifacts(self):
+        for value in ('0', '1'):
+            for p in (1, 4, 16, 32):
+                result = self.run_make('-n', 'fpga-build', f'PIPELINING={value}', f'PARALLELISM={p}')
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f'-Dnn2hl.pipelining={value}', result.stdout)
+                self.assertIn(f'--pipelining {value}', result.stdout)
+                self.assertIn(f'PIPELINING="{value}"', result.stdout)
+                suffix = '-pipeline' if value == '1' else ''
+                self.assertIn(f'/p{p}{suffix}/', result.stdout)
+        result = self.run_make('-n', 'test-model', 'PIPELINING=1')
+        self.assertIn('-Dnn2hl.pipelining=1', result.stdout)
+        result = self.run_make('-n', 'fpga-build', 'PIPELINING=2')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('PIPELINING must be 0 or 1', result.stderr)
+
     def test_raw_input_generation_selects_contract_and_identity(self):
         result = self.run_make('-n', 'compile-model', 'MODEL=mnist',
                                'FPGA_INPUT_MODE=raw-uint8', 'FPGA_INPUT_CONTRACT=mnist-totensor-f32-v1')

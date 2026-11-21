@@ -24,6 +24,7 @@ class CiTest(unittest.TestCase):
             def sbt(command, check):
                 self.assertTrue(check)
                 self.assertIn(f'-Dparallelism={parallelism}', command)
+                self.assertIn(f'-Dnn2hl.pipelining={pipelining}', command)
                 self.assertNotIn('-Dparallelism=1', command)
                 if command[-1] == 'ciDiscover':
                     Path('target').mkdir(exist_ok=True)
@@ -44,13 +45,14 @@ class CiTest(unittest.TestCase):
                             f'<testsuite name="{suite}" tests="{count}">{cases}</testsuite>')
                         complete_suite(suite, destination)
 
-            for parallelism in (2, 4):
-                with patch('sys.argv', ['run_scala', 'model', '--parallelism', str(parallelism)]), \
+            for parallelism, pipelining in ((2, '0'), (4, '0'), (4, '1')):
+                with patch('sys.argv', ['run_scala', 'model', '--parallelism', str(parallelism), '--pipelining', pipelining]), \
                      patch('ci.run_scala.subprocess.run', side_effect=sbt), \
                      patch('ci.check_references.check_model', return_value=1):
                     run_scala()
-            for parallelism in (2, 4):
-                report = Path(f'build/ci-results/model-ci_chain_int8-integer-p{parallelism}/reports/TEST-top.ModelTopTest.xml')
+            for parallelism, pipelining in ((2, '0'), (4, '0'), (4, '1')):
+                suffix = '-pipeline' if pipelining == '1' else ''
+                report = Path(f'build/ci-results/model-ci_chain_int8-integer-p{parallelism}{suffix}/reports/TEST-top.ModelTopTest.xml')
                 self.assertIn(f'P={parallelism}', report.read_text())
 
     def test_model_reports_require_the_reference_and_cycle_test(self):

@@ -119,7 +119,7 @@ proc build::run {} {
         project [string range [project::path] [expr {[string length $::repo_root] + 1}] end] \
         project_signature $::project_signature rtl_identity_sha256 $::project_rtl_identity_sha256 bitstream_file [file tail $bitstream] \
         part [get_property PART [current_project]] profile [cfg::require PROFILE] \
-        model [cfg::require MODEL] parallelism [cfg::require PARALLELISM] \
+        model [cfg::require MODEL] parallelism [cfg::require PARALLELISM] pipelining [cfg::get PIPELINING 0] \
         verification_id [cfg::get VERIFICATION_ID ""] \
         clock_input_mhz [cfg::require CLOCK_INPUT_MHZ] clock_output_mhz [cfg::require CLOCK_OUTPUT_MHZ] \
         primitive [cfg::require CLOCK_PRIMITIVE] \
