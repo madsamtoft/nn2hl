@@ -239,6 +239,14 @@ comparison before rerunning. Do not run extra stages merely to fill a table.
 | Simulation/performance | Backend/version, vector count, exact result and measured cycles/latency/throughput; define setup/input/compute/output/stall/UART boundaries |
 | Mapping/timing | LUT/FF/BRAM/DSP and messages/hierarchy, synthesis vs routed counts; WNS/TNS, hold slack/violations, critical endpoints/delay and applicable closure checks |
 
+For every timing-optimization candidate, record final routed WNS/TNS, failing
+endpoint counts by Vivado path group and distinct critical-path family, absolute
+and baseline-relative LUT/FF/DSP/BRAM utilization, functional reference-test
+results, and measured inference cycles relative to the baseline on identical
+saved vectors. Record transaction cycles separately. Preserve rejected trials
+and failures; unavailable measurements need a reason, not a substituted estimate
+or an implied pass.
+
 List intentional differences before attributing deltas to an optimization. Original
 ONNX-vs-integer comparisons need first divergence/explained approximations;
 operator/node/model simulation establishes hardware function/protocols. Missing
