@@ -1,4 +1,4 @@
-"""Measure CI simulator storage and retire it only after a successful suite."""
+"""Measure CI simulator storage and retire outputs after completed fixtures/suites."""
 import argparse
 from collections import defaultdict
 import json
@@ -123,6 +123,34 @@ def complete_suite(suite, destination, model_nodes=None):
     report(destination, f"{suite}: after cleanup")
 
 
+def complete_test(directory, destination, status):
+    """Called only after an opted-in serial ScalaTest fixture has unwound.
+
+    Passed fixtures release their default target; failed fixtures keep all
+    diagnostics except reproducible PCH/object/archive bulk. Never sweep peers.
+    """
+    root = Path("test_run_dir").absolute()
+    directory = directory.absolute()
+    if (directory.parent != root or directory.resolve() != directory
+            or root.resolve() != root):
+        raise RuntimeError(f"Refusing non-default or symlinked test target: {directory}")
+    if status not in ("passed", "failed"):
+        raise ValueError(f"Unknown fixture status: {status}")
+    label = f"{directory.name}: {status}"
+    report(destination, label + " before cleanup", quiet=True)
+    if directory.exists():
+        if status == "passed":
+            shutil.rmtree(directory)
+        else:
+            for parent, children, files in os.walk(directory, followlinks=False):
+                children[:] = [name for name in children if not (Path(parent) / name).is_symlink()]
+                for name in files:
+                    path = Path(parent) / name
+                    if path.suffix in (".gch", ".pch", ".o", ".a"):
+                        path.unlink()
+    report(destination, label + " after cleanup", quiet=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     actions = parser.add_subparsers(dest="action", required=True)
@@ -132,8 +160,14 @@ if __name__ == "__main__":
     completion.add_argument("--model-nodes", type=int)
     diagnostics = actions.add_parser("report")
     diagnostics.add_argument("destination", type=Path)
+    fixture = actions.add_parser("complete-test")
+    fixture.add_argument("directory", type=Path)
+    fixture.add_argument("destination", type=Path)
+    fixture.add_argument("status", choices=("passed", "failed"))
     args = parser.parse_args()
     if args.action == "complete":
         complete_suite(args.suite, args.destination, args.model_nodes)
+    elif args.action == "complete-test":
+        complete_test(args.directory, args.destination, args.status)
     else:
         report(args.destination, "workflow final")

@@ -93,6 +93,9 @@ class ScalarBankedHarness(capacity: Int) extends Module {
 }
 
 class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester {
+  override def withFixture(test: NoArgTest): org.scalatest.Outcome =
+    testutil.CiSimulationArtifacts.withFixture(test.name) { super.withFixture(test) }
+
   behavior of "partitioned ping-pong activation fabric"
 
   // Keep the original two-encoder network independent of the production helper.

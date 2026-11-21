@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from ci.run_scala import main as run_scala
-from ci.simulation_artifacts import cleanup, complete_suite, report, require_empty_outputs, snapshot
+from ci.simulation_artifacts import cleanup, complete_suite, complete_test, report, require_empty_outputs, snapshot
 
 
 class SimulationArtifactsTest(unittest.TestCase):
@@ -45,6 +45,44 @@ class SimulationArtifactsTest(unittest.TestCase):
         self.assertGreater(measurements[0]['simulation_bytes'], 0)
         self.assertEqual(measurements[1]['simulation_bytes'], 0)
         cleanup()  # Idempotent after retirement.
+
+    def test_fixture_success_releases_only_its_target_and_records_pre_cleanup_peak(self):
+        directory = Path('test_run_dir/passed')
+        self.write(directory / 'verilated/model.gch')
+        self.write(directory / 'Model.fir')
+        peer = self.write('test_run_dir/active/Model.fir')
+        destination = Path('build/ci-results/group')
+        complete_test(directory, destination, 'passed')
+        self.assertFalse(directory.exists())
+        self.assertTrue(peer.is_file())
+        measurements = [json.loads(line) for line in (destination / 'disk-usage.jsonl').read_text().splitlines()]
+        self.assertGreater(measurements[0]['simulation_bytes'], measurements[1]['simulation_bytes'])
+        self.assertIn('passed before cleanup', measurements[0]['label'])
+
+    def test_fixture_failure_releases_bulk_but_retains_reproduction_and_diagnostics(self):
+        directory = Path('test_run_dir/failed')
+        bulk = [self.write(directory / ('verilated/model' + suffix))
+                for suffix in ('.gch', '.pch', '.o', '.a')]
+        diagnostics = [self.write(directory / name) for name in
+                       ('Model.fir', 'Model.sv', 'Model.anno.json', 'wave.vcd', 'compile.log',
+                        'verilated/model.cpp', 'verilated/model.h', 'verilated/model.so')]
+        outside = self.write('outside/evidence.o')
+        (directory / 'linked').symlink_to(Path('outside').resolve(), target_is_directory=True)
+        destination = Path('build/ci-results/group')
+        complete_test(directory, destination, 'failed')
+        self.assertTrue(all(not path.exists() for path in bulk))
+        self.assertTrue(all(path.is_file() for path in diagnostics))
+        self.assertTrue(outside.is_file())
+        complete_test(directory, destination, 'failed')  # Idempotent.
+
+    def test_fixture_cleanup_rejects_roots_peers_and_symlinked_targets(self):
+        evidence = self.write('outside/evidence.gch')
+        Path('test_run_dir').mkdir()
+        Path('test_run_dir/link').symlink_to(Path('outside').resolve(), target_is_directory=True)
+        for directory in ('test_run_dir', 'outside', 'test_run_dir/link', 'test_run_dir/link/nested'):
+            with self.assertRaises(RuntimeError):
+                complete_test(Path(directory), Path('build/results'), 'passed')
+        self.assertTrue(evidence.is_file())
 
     def test_missing_failed_or_incomplete_reports_preserve_every_build_file(self):
         evidence = self.write('test_run_dir/test/verilated/VModel__pch.h.fast.gch')
