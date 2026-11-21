@@ -20,7 +20,7 @@ suites exist and execute nonzero cases.
 | Addressing/controllers | `sbt "testOnly controller.PoolAddressSpec controller.ReadLayoutSpec operators.ParameterAddressSpec"` | Traversal/layouts/parameter addressing |
 | Planner/memory | `sbt "testOnly generator.ExecutionPlanSpec generator.DirectMemoryReadSpec memory.TensorMemoryTest"` | Plans and storage contracts |
 | Shared execution/chaining | `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly model.SequentialExecutionSpec model.MemoryHandlerOperatorsSpec generator.SharedConvSpec generator.StoredConvSpec"` | Stalls, reset, layouts, stored fallback |
-| Banked execution | `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly memory.BankedActivationMemorySpec generator.BankedReadDispatcherSpec controller.LaneTraversalSpec model.ParallelExecutionSpec model.ParallelLinearSpec model.ParallelConvSpec"` | Banking, lane assignment, arbitration, completion |
+| Banked execution | `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly memory.BankedActivationMemory*Spec generator.BankedReadDispatcherSpec controller.LaneTraversalSpec model.ParallelExecutionSpec model.ParallelLinearSpec model.ParallelConvSpec"` | Banking, lane assignment, arbitration, completion |
 | Views/format transitions | `sbt "testOnly model.TensorViewSpec model.QuantizationTransitionSpec operators.RequantizeTest"` | Compaction/numerical boundaries |
 | UART/cycles | `sbt -Dsimulator=verilator "testOnly fpga.InputQuantizerSpec fpga.UartSpec fpga.TensorUartBridgeSpec top.InferenceCyclesSpec"` | Framing, conversion, tensor + 8-byte metadata, stalls/faults/reset, repeated P=1/2/4 requests |
 | Saved model | `make test-model MODEL=mnist PARALLELISM=1` | `top.ModelTopTest`, tensor interface only |
@@ -51,7 +51,7 @@ retains the earlier complete-model stress schedules/artifact identities.
 [Bank geometry and commit semantics](architecture.md#activation-banking-and-completion)
 are architectural contracts. Select dual-port storage with
 `-Dnn2hl.dualPortActivation=true` or Make `DUALPORT=true`, requiring power-of-two
-P>=2. `memory.BankedActivationMemorySpec` tests scalar and dual-port layouts;
+P>=2. `memory.BankedActivationMemory*Spec` selects all scalar and dual-port suites;
 its Verilog resource and executor/model tests require `-Dsimulator=verilator`.
 
 ```bash

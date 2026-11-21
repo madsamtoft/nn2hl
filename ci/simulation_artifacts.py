@@ -100,6 +100,33 @@ def cleanup():
             shutil.rmtree(root)
 
 
+def prune_build_bulk(directory):
+    """Retain reproduction/diagnostic files, releasing rebuildable native bulk."""
+    if directory.resolve() != directory.absolute():
+        raise RuntimeError(f"Refusing symlinked simulator output: {directory}")
+    for parent, children, files in os.walk(directory, followlinks=False):
+        children[:] = [name for name in children if not (Path(parent) / name).is_symlink()]
+        for name in files:
+            path = Path(parent) / name
+            if path.suffix in (".gch", ".pch", ".o", ".a"):
+                path.unlink()
+
+
+def complete_failed_run(destination, *, retain_all=False):
+    """Only called after sbt exits with failure, never on interruption/a timer."""
+    reports = Path("target/test-reports")
+    report(destination, "failed run: before cleanup")
+    try:
+        if reports.exists():
+            shutil.copytree(reports, destination / "reports", dirs_exist_ok=True)
+    finally:
+        # Disk exhaustion may prevent archiving; the originals stay in target/.
+        if not retain_all:
+            for root in SIMULATION_ROOTS:
+                prune_build_bulk(root)
+        report(destination, "failed run: artifacts retained" if retain_all else "failed run: after bulk cleanup")
+
+
 def require_empty_outputs():
     # An earlier failed run may contain evidence. Do not sweep it into the first
     # successful suite's cleanup; callers can move it aside before retrying.
@@ -142,12 +169,7 @@ def complete_test(directory, destination, status):
         if status == "passed":
             shutil.rmtree(directory)
         else:
-            for parent, children, files in os.walk(directory, followlinks=False):
-                children[:] = [name for name in children if not (Path(parent) / name).is_symlink()]
-                for name in files:
-                    path = Path(parent) / name
-                    if path.suffix in (".gch", ".pch", ".o", ".a"):
-                        path.unlink()
+            prune_build_bulk(directory)
     report(destination, label + " after cleanup", quiet=True)
 
 

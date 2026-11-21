@@ -26,7 +26,9 @@ object CiSimulationArtifacts {
       case NonFatal(error) => thrown = Some(error); throw error
     } finally {
       // Fatal VM errors/interruptions may leave an active simulator: retain all.
-      if (outcome.nonEmpty || thrown.nonEmpty) {
+      val retainFailure = sys.props.get("nn2hl.ciRetainFailedArtifacts").contains("true") &&
+        !outcome.exists(_.isSucceeded)
+      if ((outcome.nonEmpty || thrown.nonEmpty) && !retainFailure) {
         try {
           val status = if (outcome.exists(_.isSucceeded)) "passed" else "failed"
           val command = Seq(sys.props("nn2hl.ciPython"), "-B", "-m", "ci.simulation_artifacts",

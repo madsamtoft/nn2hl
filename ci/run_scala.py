@@ -10,7 +10,7 @@ import sys
 import threading
 import xml.etree.ElementTree as ET
 
-from ci.simulation_artifacts import report, require_empty_outputs
+from ci.simulation_artifacts import complete_failed_run, report, require_empty_outputs
 
 
 def check_discovery(discovered, inventory):
@@ -53,6 +53,8 @@ def run(args):
     flags = [f"-Dnn2hl.pipelining={args.pipelining}", "-Dsimulator=verilator", f"-Dparallelism={args.parallelism}", "-Dtests=2", "-Dnn2hl.verify=true",
              "-DrequantizeFractionalBits=32", "-DsoftmaxFractionalBits=24",
              f"-Dmodel={args.model}", f"-DreferenceSource={args.source}"]
+    if args.retain_failed_artifacts:
+        flags.append("-Dnn2hl.ciRetainFailedArtifacts=true")
     subprocess.run(["sbt", *flags, "ciDiscover"], check=True)
     check_discovery(Path("target/ci-suites.txt").read_text().splitlines(), inventory)
     model_nodes = None
@@ -94,6 +96,14 @@ def run(args):
         subprocess.run(["sbt", *flags, f"-Dnn2hl.ciPython={sys.executable}",
                         f"-Dnn2hl.ciResults={destination.resolve()}", *commands], check=True)
         counts = check_reports(destination / "reports", selected, model_nodes)
+    except (subprocess.CalledProcessError, RuntimeError):
+        # The synchronous sbt process has exited. Do not use this path for
+        # KeyboardInterrupt/termination, when a native child may still be active.
+        try:
+            complete_failed_run(destination, retain_all=args.retain_failed_artifacts)
+        except Exception as error:
+            print(f"Failed-run artifact retirement failed: {error}", file=sys.stderr, flush=True)
+        raise
     finally:
         stop.set()
         monitor.join()
@@ -108,6 +118,8 @@ def main():
     parser.add_argument("--source", choices=("integer", "onnx"), default="integer")
     parser.add_argument("--parallelism", type=int, choices=(1, 2, 4), default=1)
     parser.add_argument("--pipelining", choices=("0", "1"), default=os.environ.get("PIPELINING", "0"))
+    parser.add_argument("--retain-failed-artifacts", action="store_true",
+                        help="Keep all failed native build files; default releases PCH/object/archive bulk")
     args = parser.parse_args()
     Path("build").mkdir(exist_ok=True)
     # Prevent overlapping CI invocations from retiring another invocation's files.

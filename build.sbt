@@ -30,6 +30,7 @@ Test / javaOptions ++= Seq(
 ) ++ Seq(
   sys.props.get("nn2hl.ciResults").map(v => s"-Dnn2hl.ciResults=$v"),
   sys.props.get("nn2hl.ciPython").map(v => s"-Dnn2hl.ciPython=$v"),
+  sys.props.get("nn2hl.ciRetainFailedArtifacts").map(v => s"-Dnn2hl.ciRetainFailedArtifacts=$v"),
   sys.props.get("model").map(value => s"-Dmodel=$value"),
   sys.props.get("tests").map(value => s"-Dtests=$value"),
   sys.props.get("parallelism").map(v => s"-Dparallelism=$v"),

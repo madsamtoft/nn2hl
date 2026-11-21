@@ -92,14 +92,17 @@ class ScalarBankedHarness(capacity: Int) extends Module {
   io.release := adapter.io.release
 }
 
-class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester {
+// Constructor parameters select registration only; test bodies and seeds are shared.
+abstract class BankedActivationMemoryBehaviors(
+    accepts: (Int, Boolean) => Boolean, contracts: Boolean = false)
+  extends AnyFlatSpec with ChiselScalatestTester {
   override def withFixture(test: NoArgTest): org.scalatest.Outcome =
     testutil.CiSimulationArtifacts.withFixture(test.name) { super.withFixture(test) }
 
   behavior of "partitioned ping-pong activation fabric"
 
   // Keep the original two-encoder network independent of the production helper.
-  it should "match experimental circular priority and masked payloads exhaustively" in {
+  if (contracts) it should "match experimental circular priority and masked payloads exhaustively" in {
     for (depth <- Seq(1, 2, 4, 8)) {
       test(new Module {
         val io = IO(new Bundle {
@@ -337,7 +340,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
       .digest(trace.getBytes(java.nio.charset.StandardCharsets.UTF_8)).map(b => f"${b & 255}%02x").mkString
   }
 
-  for ((p, slots, dual) <- Seq((32, 4, false), (32, 4, true), (16, 8, true))) {
+  for ((p, slots, dual) <- Seq((32, 4, false), (32, 4, true), (16, 8, true)) if accepts(p, dual)) {
     it should s"initialize reserved requests before padding delivery or issue at P=$p slots=$slots dual=$dual" in {
       val capacity = 1025
       assert(config.MemoryPipelining.plan(true, p, if (dual) p / 2 else p, slots, capacity)
@@ -381,7 +384,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
   }
 
   for ((p, dual) <- Seq(1 -> false, 2 -> false, 4 -> false, 8 -> false, 16 -> false, 32 -> false,
-    2 -> true, 4 -> true, 8 -> true, 16 -> true, 32 -> true)) {
+    2 -> true, 4 -> true, 8 -> true, 16 -> true, 32 -> true) if accepts(p, dual)) {
     it should s"preserve capacity, mapping, conflicts, broadcast and FIFO delivery at P=$p dual=$dual" in {
       val capacity = math.max(17, p * p + 1)
       val geometry = ActivationBanking(capacity, p)
@@ -515,7 +518,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
     }
   }
 
-  for (p <- Seq(2, 4, 8, 16, 32); dual <- Seq(false, true)) {
+  for (p <- Seq(2, 4, 8, 16, 32); dual <- Seq(false, true) if accepts(p, dual)) {
     it should s"sustain physical write commands across packet retirement at P=$p dual=$dual" in {
       val packets = 16
       val capacity = packets * p
@@ -547,7 +550,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
     }
   }
 
-  for (p <- Seq(16, 32); dual <- Seq(false, true); capacity <- Seq(2 * p + 1, 4 * p * p + 1)) {
+  for (p <- Seq(16, 32); dual <- Seq(false, true); capacity <- Seq(2 * p + 1, 4 * p * p + 1) if accepts(p, dual)) {
     it should s"measure read throughput with held response reservations at P=$p dual=$dual capacity=$capacity" in {
       test(Verification.withEnabled(true) { new ObservedBankedMemory(capacity, p, 4, dual, pipeline = true) })
         .withAnnotations(testutil.SimulationBackend.select(Seq.empty, "verilator")) { dut =>
@@ -589,7 +592,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
     }
   }
 
-  for ((p, dual) <- Seq(16 -> false, 16 -> true, 32 -> true)) {
+  for ((p, dual) <- Seq(16 -> false, 16 -> true, 32 -> true) if accepts(p, dual)) {
     it should s"track sparse port completion metadata through queued conflicts at P=$p dual=$dual" in {
       val bankCount = if (dual) p / 2 else p
       val active = (0 until p).filter(l => if (l < p / 2) l % 3 != 1 else l % 5 == 0)
@@ -635,7 +638,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
     }
   }
 
-  for (p <- Seq(8, 16)) {
+  for (p <- Seq(8, 16) if accepts(p, false)) {
   it should s"classify sparse broadcast and conflicting requests at P=$p dual=false slots=8" in {
     val capacity = 257
     test(Verification.withEnabled(true) { new ObservedBankedMemory(capacity, p, 8, pipeline = true) })
@@ -681,7 +684,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
 
   }
 
-  it should "keep every bank busy across request boundaries with preparation enabled" in {
+  if (accepts(4, false)) it should "keep every bank busy across request boundaries with preparation enabled" in {
     test(Verification.withEnabled(true) { new ObservedBankedMemory(17, 4, 4, pipeline = true) })
       .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         val d = new Driver(dut, 17, 4)
@@ -718,7 +721,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
       }
   }
 
-  for (depth <- Seq(1, 8)) {
+  for (depth <- Seq(1, 8) if accepts(4, false)) {
     it should s"preserve reservation wraparound with request-slot depth=$depth" in {
       test(Verification.withEnabled(true) { new ObservedBankedMemory(17, 4, depth, pipeline = true) })
         .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
@@ -744,7 +747,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
     }
   }
 
-  for (p <- Seq(2, 4, 8)) {
+  for (p <- Seq(2, 4, 8) if contracts) {
     it should s"emit P shared dual-port banks across both buffers at P=$p" in {
       val dir = s"build/banked-activation/rtl/dual-p$p"
       val circuit = (new ChiselStage).emitChirrtl(Verification.withEnabled(false) {
@@ -760,7 +763,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
     }
   }
 
-  it should "emit exactly 2P bank instances and no runtime banking dividers for P=1/2/4/8/16" in {
+  if (contracts) it should "emit exactly 2P bank instances and no runtime banking dividers for P=1/2/4/8/16" in {
     for (p <- Seq(1, 2, 4, 8, 16)) {
       val dir = s"build/banked-activation/rtl/p$p"
       val circuit = (new ChiselStage).emitChirrtl(Verification.withEnabled(false) {
@@ -788,7 +791,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
     intercept[IllegalArgumentException] { (new ChiselStage).emitChirrtl(new BankedActivationMemory(17, 3, 8)) }
   }
 
-  it should "preserve one-cycle physical bank read latency" in {
+  if (contracts) it should "preserve one-cycle physical bank read latency" in {
     test(new ActivationBank(3, 16)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
       dut.io.readEnable.poke(false.B); dut.io.readRow.poke(0.U)
       dut.io.writeEnable.poke(true.B); dut.io.writeRow.poke(2.U); dut.io.writeData.poke((-32768).S)
@@ -799,7 +802,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
     }
   }
 
-  it should "adapt a buffered P=1 response to the legacy one-cycle acceptance contract" in {
+  if (contracts) it should "adapt a buffered P=1 response to the legacy one-cycle acceptance contract" in {
     test(new ScalarBankedHarness(3)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
       dut.io.configure.valid.poke(true.B); dut.io.configure.bits.load.poke(true.B)
       dut.io.configure.bits.length.poke(3.U); dut.io.write.valid.poke(false.B)
@@ -838,7 +841,7 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
   }
 
   for (p <- Seq(1, 2, 4, 8); invalid <- Seq("read", "write", "duplicate", "length", "duplicate-beat")
-       if invalid != "duplicate-beat" || p > 1) {
+       if (invalid != "duplicate-beat" || p > 1) && accepts(p, false)) {
     it should s"reject invalid $invalid transactions at P=$p" in {
       intercept[ChiselAssertionError] {
         test(Verification.withEnabled(true) { new ObservedBankedMemory(17, p, 2) })
@@ -864,3 +867,20 @@ class BankedActivationMemorySpec extends AnyFlatSpec with ChiselScalatestTester 
     }
   }
 }
+
+// Keep the original suite name for the cross-configuration contracts. Select
+// memory.BankedActivationMemory*Spec to run the entire original coverage locally.
+class BankedActivationMemorySpec
+  extends BankedActivationMemoryBehaviors((_, _) => false, contracts = true)
+class BankedActivationMemoryP1P2Spec
+  extends BankedActivationMemoryBehaviors((p, _) => p <= 2)
+class BankedActivationMemoryP4Spec
+  extends BankedActivationMemoryBehaviors((p, _) => p == 4)
+class BankedActivationMemoryP8Spec
+  extends BankedActivationMemoryBehaviors((p, _) => p == 8)
+class BankedActivationMemoryP16Spec
+  extends BankedActivationMemoryBehaviors((p, _) => p == 16)
+class BankedActivationMemoryP32SinglePortSpec
+  extends BankedActivationMemoryBehaviors((p, dual) => p == 32 && !dual)
+class BankedActivationMemoryP32DualPortSpec
+  extends BankedActivationMemoryBehaviors((p, dual) => p == 32 && dual)
