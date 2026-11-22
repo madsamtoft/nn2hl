@@ -173,13 +173,4 @@ class ResidualExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  it should "reject residual execution on the banked path" in {
-    val nodes = Seq(RequantizeNode("save", "input", q.copy(tensor = "skip"), RequantizationParams(1)),
-      RequantizeNode("main", "skip", q.copy(tensor = "main"), RequantizationParams(1)),
-      AddNode("add", q.copy(tensor = "main"), q.copy(tensor = "skip"), q.copy(tensor = "sum"), Seq(2)))
-    val error = intercept[IllegalArgumentException] {
-      (new chisel3.stage.ChiselStage).emitChirrtl(new ModelExecutor(fixture(nodes, Seq(2), Seq(2)), 2))
-    }
-    assert(error.getMessage.contains("Residual plans are unsupported on the banked path; use P=1"))
-  }
 }

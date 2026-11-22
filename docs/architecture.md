@@ -33,13 +33,15 @@ parsing, `NodeSemantics`, `NodeBuilder` and references; change only required lay
 
 ## Current execution constraints
 
-- `ExecutionPlan` requires one input/output and batch size 1. P=1 supports a
-  live A/B chain plus one nonoverlapping residual Skip tensor. Projection
+- `ExecutionPlan` requires one input/output and batch size 1. Scalar and banked
+  execution support a live A/B chain plus one nonoverlapping residual Skip tensor. Projection
   branches must fit one stored stage (one head plus activation/requantization
   and views). Other branch graphs require a tensor-lifetime allocator.
-- Residual plans are rejected on the banked P>1 path until it supports Skip routing.
+- Banked residual execution replicates scalar Add lanes and pairs A/B and Skip
+  operands using separate physical layouts. Mirrored saves commit to both
+  destinations; Skip-only projections retain A/B ownership.
 - P is a positive power of two and bounds compute replication. `config.mk`
-  defaults to P=1, retaining its scheduler/cycles. Banked P=2/4/8 uses scalar
+  defaults to P=1, retaining its scheduler/cycles. Banked execution uses scalar
   Conv/Linear/MaxPool/sequential chains with partitioned banks. Zero-work lanes
   are omitted, but original lane IDs and P still determine assignment stride,
   global memory/packets and Conv refill; see [Phase B](adaptive-parallelism-phase-b.md).
@@ -52,7 +54,8 @@ parsing, `NodeSemantics`, `NodeBuilder` and references; change only required lay
 - Simulation/structure does not establish physical support. The earlier direct-window
   P=8 design failed routed 100 MHz setup timing despite exact functional tests;
   [its validation](archive/parallel-p8-validation.md) does not describe today's
-  buffered scheduler. Buffered/higher-P configurations need matching physical evidence.
+  buffered scheduler. Current measured configurations and limits are recorded in
+  the [Small ResNet investigation](../investigations/small-resnet-parallel-20261121/REPORT.md).
 
 ## Ping-pong execution
 
@@ -92,7 +95,7 @@ accepted writes, preserving channel spacing through element-wise tails.
 
 | Capability | Operators | Planning rule |
 | --- | --- | --- |
-| Memory-backed | Conv, Linear, MaxPool, Softmax, Add | Start a stage with matching traversal; Softmax uses three source passes; scalar Add pairs A/B and Skip |
+| Memory-backed | Conv, Linear, MaxPool, Softmax, Add | Start a stage with matching traversal; Softmax uses three source passes; each scalar Add lane pairs A/B and Skip |
 | Element-wise | ReLU, Requantize, Tanh | Append to a non-layout stage or start a sequential-only stage; preserve row-major order, shape, `laneValid` and `last`; width may change |
 | Logical view | Flatten, Reshape | Preserve order/storage; retain stored compaction when the consumer cannot traverse the layout |
 
@@ -132,15 +135,15 @@ it does not change banking or parameter storage.
 
 | Layer | Support |
 | --- | --- |
-| Scala model nodes | Conv, Linear (ONNX Gemm), Flatten, MaxPool, Reshape, Softmax, Tanh, explicit signed-INT8 Requantize |
-| Extraction-only node types | Add, LeakyRelu, Sigmoid, standalone Relu; extraction success does not establish hardware support |
+| Scala model nodes | Conv, Linear (ONNX Gemm), Add within supported residual plans, Flatten, MaxPool, Reshape, Softmax, Tanh, explicit signed-INT8 Requantize |
+| Extraction-only node types | LeakyRelu, Sigmoid, standalone Relu; extraction success does not establish hardware support |
 
 Conv/Linear metadata expands fused ReLU/requantization into separate execution
 nodes. Changed activation Q/DQ formats become ordered Requantize nodes, including
 around views; identical formats add no stage. They reuse existing traversal,
 ownership and integer arithmetic with input-zero-point subtraction when needed.
-This does not establish asymmetric Conv/Linear support. `small_resnet` needs Add
-and residual branches beyond the executor. `ModelLoader`, `ModelInference` and
+This does not establish asymmetric Conv/Linear support. Residual branches must
+fit the single-Skip lifetime and projection-stage limits above. `ModelLoader`, `ModelInference` and
 `NodeBuilder` enforce attributes/shapes.
 
 `compile-model` emits `ShengtengMiniTop → FPGATop → ModelTop`. Board clocks,
@@ -173,6 +176,16 @@ pipeline and outstanding read must
 drain before stage completion/whole-buffer ownership switches. Detailed ownership,
 reset and compatibility evidence is in [banked memory](archive/banked-activation-memory.md);
 [parallel scalar execution](archive/parallel-scalar-execution.md) retains lane/cycle results.
+
+Residual plans add one banked Skip tensor using the fabric's single-buffer mode.
+A replacement fill blocks Skip reads until all writes commit. Mirrored writes
+retain independent acceptance flags, and stage completion waits for both
+destinations. A Skip-only projection configures and writes only Skip. Add reserves
+one paired operand entry per lane, independently issues primary/Skip requests,
+then joins their ordered responses into the existing operand FIFO entry. Its
+second traversal uses `skipStorage` and advances with the primary traversal at
+reservation. Both operands remain aligned during stalls and partial-pair reset;
+queue depths and scalar arithmetic latency are unchanged.
 
 `generator.LaneWork`, `LaneOutput`, `LaneOutstanding` and `LaneCompletion` describe
 elaboration/reference contracts: logical output vs physical destination, lane-final
@@ -267,7 +280,7 @@ activation or parameter-lane banking.
 | Conv/Linear | Signed INT8 operands, INT32 bias/accumulation; direct quantized multiplication assumes symmetric QAT. Arbitrary asymmetric input/weight zero points are not established |
 | ReLU / MaxPool / views | Clamp at zero / select integer values / preserve order |
 | Requantize | Subtract input zero point, fixed-point multiply, nearest/ties-even runtime rounding, add output zero point, saturate |
-| Add (P=1) | Center both signed INT8/16/32 operands, multiply by their own scale/output-scale ratios, widen and sum, round once ties-even, add output zero point and saturate; fused ReLU clamps at output zero point |
+| Add (scalar core per lane) | Center both signed INT8/16/32 operands, multiply by their own scale/output-scale ratios, widen and sum, round once ties-even, add output zero point and saturate; fused ReLU clamps at output zero point |
 | Softmax / Tanh | Full-group quantized exponentials and rounded integer normalization / hardware lookup table |
 
 Software Conv/Linear accumulates in INT64 then casts to INT32; hardware has finite
