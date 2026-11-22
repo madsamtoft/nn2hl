@@ -7,14 +7,98 @@
 | Job | Selection | Coverage |
 | --- | --- | --- |
 | Python regressions and deterministic fixtures | `python -m ci.run_python` | All discovered Python modules: extraction/export, references/provenance, Make, mocked UART/FPGA orchestration, synthetic training and CI failure guards; runner reports actual counts |
-| Scala and Chisel unit/integration tests | `python -m ci.run_scala unit` | Every registered unit suite, including bounded load/drain failure regressions in `testutil.TensorTransferSpec`; actual case counts come from JUnit |
+| Scala/Chisel matrix | Eleven explicit `ci.run_scala <group>` selections below | All 58 non-model suites, each assigned exactly once; serial suites within each job, independent jobs on fresh hosted runners |
+| Scala and Chisel unit/integration tests | Aggregate of the Scala/Chisel matrix | Preserves the original required-check name; passes only when every group succeeds |
 | Generated model and node verification | Five `ci.run_scala model` invocations | Loader, every expanded node and complete model with inference-cycle measurements using two saved vectors. Chain/integer runs at P=1/2/4; chain/ONNX and Softmax/integer run at P=1 |
 
 All compiled Scala suite classes are classified in `ci/scala-suites.json`. `sbt ciDiscover` supplies compiled `Test / definedTests`; added, renamed, removed or unclassified suites fail the inventory check. Each invocation removes stale JUnit reports and requires exactly the selected suite names, positive case counts, complete case records, and no failures/errors/skips. Node test counts must equal the expanded model graph; complete-model reports must contain the reference and inference-cycle case. Python discovery visits every `test_*.py` module in tests/ and verification/, requires nonzero cases in each, and rejects skips, expected failures and failures.
 
+### Independent Scala/Chisel jobs
+
+The explicit matrix in `.github/workflows/tests.yml` matches every non-model key
+in [the suite inventory](../ci/scala-suites.json). Each entry downloads the same
+read-only fixture archive into its own checkout, uses the existing setup actions,
+and runs on a separate `ubuntu-24.04` hosted runner. Jobs can run concurrently
+up to the account's capacity. `fail-fast: false` lets successful groups finish
+and preserves their reports when a peer fails. Each group has a 60-minute timeout
+and unique `scala-test-results-<group>` / `scala-failed-simulations-<group>`
+artifacts, and can be rerun independently in Actions. The aggregate `scala` job
+uses `always()` and rejects failed, cancelled or skipped matrix results. Its
+unchanged check name avoids requiring a branch-protection migration; remote
+rulesets could not be inspected (GitHub returned 404).
+
+The original inventory was recorded before editing the workflow. Comparing its
+58 `unit` entries with the flattened matrix selections proved equal sets and
+exactly one membership per suite. The three `model` entries and all five model
+invocations remain unchanged. There are no ScalaTest case/name filters. Test
+counts, seeds, assertions, simulator selection, verification and numerical flags
+are preserved. The seven existing banked-memory suites already share one
+abstract behavior class; this change adds no suite splits or test-body edits.
+
+| Group (CLI argument) | Exact suites | Historical test time (minutes) |
+| --- | --- | ---: |
+| `operators` | `operators.ConvSerialSpec`, `operators.ConvTest`, `operators.ConvThroughputSpec`, `operators.FlattenTest`, `operators.LinearTest`, `operators.MaxPoolTest`, `operators.ParameterAddressSpec`, `operators.ReLUTest`, `operators.RequantizeTest`, `operators.ReshapeTest`, `operators.SoftmaxTest`, `operators.TanhTest`, `operators.common.DivideRoundEvenSpec`, `operators.common.MACTest`, `operators.QuantizedAddSpec` | 20.2 |
+| `control-memory` | `controller.ConvChannelAddressSpec`, `controller.LayerMemorySpec`, `controller.PoolAddressSpec`, `controller.ReadLayoutSpec`, `controller.SharedWindowControlSpec`, `controller.WindowControlSpec`, `controller.LaneTraversalSpec`, `generator.DirectMemoryReadSpec`, `generator.ExecutionPlanSpec`, `generator.MemoryHandlerSpec`, `memory.TensorMemoryTest`, `memory.ParameterMemorySpec`, `memory.MemoryPipeliningSpec` | 8.9 |
+| `stream-uart` | `fpga.UartSpec`, `fpga.InputQuantizerSpec`, `fpga.TensorUartBridgeSpec`, `top.InferenceCyclesSpec`, `testutil.ReferenceSourceSpec`, `testutil.SimulationBackendSpec`, `testutil.TensorTransferSpec` | Unknown; 1.6 for 1/7 suites |
+| `execution` | `model.TensorViewSpec`, `generator.SharedConvSpec`, `generator.StoredConvSpec`, `model.MemoryHandlerOperatorsSpec`, `model.QuantizationTransitionSpec`, `model.SequentialExecutionSpec` | Unknown; 3.6 for 4/6 suites |
+| `parallel-execution` | `model.ParallelExecutionSpec`, `model.ParallelLinearSpec` | 17.3 |
+| `parallel-conv` | `model.ParallelConvSpec` | 5.6 |
+| `residual-dispatch` | `generator.BankedReadDispatcherSpec`, `generator.BankedSkipDispatcherSpec`, `generator.BankedMetadataCapacitySpec`, `generator.SkipMemorySpec`, `model.ResidualExecutionPlanSpec`, `model.ResidualExecutionSpec`, `model.BankedResidualSpec` | Unknown; 3.0 for 4/7 suites |
+| `banked-low-p` | `memory.BankedActivationMemorySpec`, `memory.BankedActivationMemoryP1P2Spec`, `memory.BankedActivationMemoryP4Spec`, `memory.BankedActivationMemoryP8Spec` | 3.6 (64 cases) |
+| `banked-p16` | `memory.BankedActivationMemoryP16Spec` | 5.4 (18 cases) |
+| `banked-p32-single` | `memory.BankedActivationMemoryP32SinglePortSpec` | 8.3 (8 cases) |
+| `banked-p32-dual` | `memory.BankedActivationMemoryP32DualPortSpec` | 7.7 (9 cases) |
+
+Times sum the latest retained successful local JUnit `time` values per suite
+under `build/`, including reports from `build/analysis/o3-conv-address-dsp/`
+and `build/timing-investigation/`. These reports span revisions/configurations;
+they guide initial grouping, not hosted-runtime predictions. Banked-group times
+sum the corresponding cases from the old 99-case report (1497.642 seconds),
+using the existing registration predicates; they exclude the extra JVM starts.
+Unavailable reports are explicit above. Toolchain setup, fixture download,
+Scala compilation and sbt/JVM startup add time. Hosted jobs target roughly
+20–45 minutes, subject to measurement and rebalancing after the first run.
+The linked failing hosted job's logs also returned 404.
+
+`ci.run_scala` starts **one sbt session per invocation**. `ciCheckDiscovery`
+first compiles/discovers suites, then invokes the Python inventory guard before
+the queued `testOnly` commands can run. Compiled classes stay available for all
+suites in that job. Each suite still gets a fresh forked JVM and the same
+success/failure artifact lifecycle described below. Jobs share only the existing
+dependency/toolchain caches and fixture download; simulator directories and
+compiled project outputs are not cached or shared between jobs. Cold caches
+therefore repeat setup/compilation across runners, a cost of the isolation.
+
+Local entry points (from the repository root):
+
+```bash
+python -m ci.run_scala --list                 # Exact group membership, no sbt
+python -m ci.run_scala banked-p32-dual        # One independently runnable group
+python -m ci.run_scala unit                   # All non-model groups, one session
+python -m ci.run_scala all                    # Also model, using --model/--source
+```
+
+`all` uses one chosen model configuration; the five CI model configurations are
+still reproduced by the separate commands below. Local aggregates stop at the
+first failing suite. The hosted matrix lets other groups finish. Existing
+Make/sbt entry points remain available.
+
+Runner and workflow regression tests exercise every named group and both local
+aggregates with a simulated sbt process, exact command ordering, real JUnit
+validation and real cleanup. They also check matrix/inventory agreement,
+discovery drift, failure retention, shell pipeline status and aggregate failure
+on skipped/cancelled/failed dependencies. They do not establish Scala compilation
+or native simulation results: sbt and Verilator are unavailable in this editing
+environment. Hosted timing, cold-cache cost and per-group disk peaks remain
+pending. Existing per-fixture/per-suite cleanup already bounds retained simulator
+files; runner isolation additionally separates whole-filesystem consumption and
+limits each job's workload. A single expensive fixture or suite can still exhaust
+its runner, and failure diagnostics may remain large. Use uploaded JUnit and
+`disk-usage.jsonl` to rebalance from measured evidence.
+
 ## Artifacts without model training
 
-The Python job generates all required artifacts with `python -m ci.generate_models`, using NumPy/ONNX graph construction and the production extractor. No checkpoints, local model artifacts, datasets, network dataset downloads or training commands are used for hardware fixtures. The produced archive is uploaded once and downloaded into the two hardware jobs; numerical reports and JUnit results are retained separately.
+The fixtures job generates all required artifacts with `python -m ci.generate_models`, using NumPy/ONNX graph construction and the production extractor. No checkpoints, local model artifacts, datasets, network dataset downloads or training commands are used for hardware fixtures. The produced archive is uploaded once and downloaded into each hardware job; numerical reports and JUnit results are retained separately.
 
 Four fixtures are provisioned under `src/test/resources/models/` locations:
 

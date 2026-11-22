@@ -127,6 +127,7 @@ class SimulationArtifactsTest(unittest.TestCase):
         self.assertTrue(evidence.is_file())
 
     def test_overlapping_ci_invocations_are_rejected_before_starting_sbt(self):
+        self.write('ci/scala-suites.json', json.dumps({'operators': ['a.Spec'], 'model': ['b.Spec']}))
         Path('build').mkdir()
         with Path('build/ci-simulation.lock').open('w') as lock, \
                 patch('sys.argv', ['run_scala', 'unit']), patch('ci.run_scala.subprocess.run') as sbt:
@@ -139,12 +140,10 @@ class SimulationArtifactsTest(unittest.TestCase):
         self.write('ci/scala-suites.json', json.dumps({'unit': [], 'model': ['a.Spec']}))
 
         def sbt(command, check):
-            if command[-1] == 'ciDiscover':
-                self.write('target/ci-suites.txt', 'a.Spec\n')
-            else:
-                self.write('test_run_dir/active/verilated/VModel__pch.h.fast.gch')
-                self.suite_report('<testsuite name="a.Spec" tests="1" errors="1"><testcase/></testsuite>')
-                raise subprocess.CalledProcessError(1, command)
+            self.assertIn('ciCheckDiscovery', command)
+            self.write('test_run_dir/active/verilated/VModel__pch.h.fast.gch')
+            self.suite_report('<testsuite name="a.Spec" tests="1" errors="1"><testcase/></testsuite>')
+            raise subprocess.CalledProcessError(1, command)
 
         with patch('sys.argv', ['run_scala', 'model']), \
                 patch('ci.run_scala.subprocess.run', side_effect=sbt), \
@@ -179,11 +178,9 @@ class SimulationArtifactsTest(unittest.TestCase):
         self.write('ci/scala-suites.json', json.dumps({'unit': [], 'model': ['a.Spec']}))
 
         def sbt(command, check):
-            if command[-1] == 'ciDiscover':
-                self.write('target/ci-suites.txt', 'a.Spec\n')
-            else:
-                self.write('test_run_dir/active/model.gch')
-                raise KeyboardInterrupt
+            self.assertIn('ciCheckDiscovery', command)
+            self.write('test_run_dir/active/model.gch')
+            raise KeyboardInterrupt
 
         with patch('sys.argv', ['run_scala', 'model']), \
                 patch('ci.run_scala.subprocess.run', side_effect=sbt), \

@@ -91,6 +91,17 @@ ciDiscover := {
   IO.writeLines(target.value / "ci-suites.txt", names)
 }
 
+// The runner queues this before any testOnly in the same sbt session, so a
+// missing/unclassified/duplicate suite fails before simulation, without a
+// second sbt startup or compiling in a separate process.
+lazy val ciCheckDiscovery = taskKey[Unit]("Check compiled suites against the reviewed CI inventory")
+ciCheckDiscovery := {
+  ciDiscover.value
+  val command = Seq(sys.props("nn2hl.ciPython"), "-B", "-m", "ci.run_scala", "check-discovery")
+  require(scala.sys.process.Process(command, baseDirectory.value).! == 0,
+    "CI compiled suite inventory check failed")
+}
+
 // ci.run_scala queues testOnly / completion pairs in one sbt session. A failed
 // test aborts the command queue, retaining that suite's native build for diagnosis.
 lazy val ciCompleteSuite = inputKey[Unit]("Archive a successful CI suite and retire its simulator outputs")
