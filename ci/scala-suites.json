@@ -49,7 +49,9 @@
     "model.SequentialExecutionSpec"
   ],
   "parallel-execution": [
-    "model.ParallelExecutionSpec",
+    "model.ParallelExecutionSpec"
+  ],
+  "parallel-linear": [
     "model.ParallelLinearSpec"
   ],
   "parallel-conv": [

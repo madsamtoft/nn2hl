@@ -78,6 +78,11 @@ class CiTest(unittest.TestCase):
         self.assertEqual(set(groups), set(inventory) - {'model'})
         self.assertEqual(len(groups), len(set(groups)))
         self.assertTrue(all(inventory[group] for group in groups))
+        for group, suite in (('parallel-execution', 'model.ParallelExecutionSpec'),
+                             ('parallel-linear', 'model.ParallelLinearSpec')):
+            self.assertEqual(select_suites(group, inventory), [suite])
+            self.assertEqual(sum(inventory[name].count(suite) for name in groups), 1)
+        self.assertNotIn('max-parallel', matrix['strategy'])
         self.assertEqual(matrix['strategy']['fail-fast'], 'false')
         self.assertEqual(matrix['needs'], 'fixtures')
         self.assertEqual(matrix['runs-on'], 'ubuntu-24.04')

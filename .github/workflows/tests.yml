@@ -81,7 +81,9 @@ jobs:
           - group: execution
             name: Scalar execution
           - group: parallel-execution
-            name: Parallel execution and Linear
+            name: Parallel execution
+          - group: parallel-linear
+            name: Parallel Linear
           - group: parallel-conv
             name: Parallel Conv
           - group: residual-dispatch
