@@ -11,7 +11,7 @@ import model._
 object BankedExecutionStage {
   def parallel(stage: StagePlan): Boolean = stage.head.node match {
     case _: SoftmaxNode => false
-    case _: ConvNode | _: LinearNode | _: MaxPoolNode | _: ReLUNode | _: RequantizeNode | _: TanhNode | _: FlattenNode | _: ReshapeNode => true
+    case _: AddNode | _: ConvNode | _: LinearNode | _: MaxPoolNode | _: ReLUNode | _: RequantizeNode | _: TanhNode | _: FlattenNode | _: ReshapeNode => true
     case _ => false
   }
   /** Original logical IDs, never a replacement for the power-of-two assignment
@@ -61,7 +61,12 @@ class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, paralle
   require(parallelism > 0 && isPow2(parallelism))
   val activeLaneIds = BankedExecutionStage.directLaneIds(plan, parallelism)
   val io = IO(new BankedExecutionStageIO(parallelism, capacity, width))
-  val dispatcher = Module(new BankedReadDispatcher(capacity, parallelism, width, readReservations))
+  val dispatcher = Module(new BankedReadDispatcher(capacity, parallelism, width, readReservations, withSkip = plan.readSkip))
+  val skipRead = if (plan.readSkip) Some(IO(new StreamPort(new BankedReadRequest(capacity, parallelism, width, 8)))) else None
+  val skipResponse = if (plan.readSkip) Some(IO(Flipped(new StreamPort(new BankedReadResponse(parallelism, width, 8))))) else None
+  skipRead.foreach(_ <> dispatcher.skipRead.get)
+  skipResponse.foreach(dispatcher.skipResponse.get <> _)
+  dispatcher.skipAddresses.foreach(_ := 0.U.asTypeOf(dispatcher.skipAddresses.get))
   val started = RegInit(false.B)
   when(io.start) { started := true.B }
   io.read <> dispatcher.io.read
@@ -117,6 +122,18 @@ class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, paralle
         core.convParameters.get := delivery.io.parameters(lane)
       case None =>
         core.io.in <> dispatcher.io.operands(lane)
+    }
+    core.skipData.foreach(_ := dispatcher.skipData.get(lane))
+    if (plan.readSkip) {
+      val skipTraversal = Module(new LaneTraversal(plan.accessPattern, plan.output.elements,
+        lane, parallelism, capacity, width, plan.skipStorage.get))
+      skipTraversal.io.start := io.start
+      skipTraversal.io.advance := dispatcher.io.advance(lane)
+      dispatcher.skipAddresses.get(lane) := skipTraversal.io.request.address(0)
+      when(started) {
+        assert(skipTraversal.io.request.last === dispatcher.io.requests(lane).last,
+          "Add operand traversals must advance together")
+      }
     }
     io.laneInput(lane) := core.io.in.fire
     io.laneOutput(lane) := core.io.out.fire
@@ -215,6 +232,8 @@ class BankedExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: 
                            capacity: Int, width: Int, precision: NumericalPrecision,
                            readReservations: Int, pipelining: Boolean = config.MemoryPipelining.enabled) extends Module {
   val io = IO(new BankedExecutionStageIO(parallelism, capacity, width))
+  val skipRead = if (plan.readSkip) Some(IO(new StreamPort(new BankedReadRequest(capacity, parallelism, width, 8)))) else None
+  val skipResponse = if (plan.readSkip) Some(IO(Flipped(new StreamPort(new BankedReadResponse(parallelism, width, 8))))) else None
   val waitTraffic = if (Profiling.enabled) Some(IO(Output(new LaneWaitTraffic(parallelism)))) else None
   val parameterTraffic = if (Profiling.enabled) Some(IO(Output(new ConvParameterTraffic(parallelism)))) else None
   if (parallelism > 1 && plan.head.node.isInstanceOf[ConvNode]) {
@@ -225,6 +244,8 @@ class BankedExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: 
   } else {
     val stage = Module(new DirectBankedExecutionStage(model, plan, parallelism, capacity, width, precision, readReservations, pipelining))
     io <> stage.io
+    skipRead.foreach(_ <> stage.skipRead.get)
+    skipResponse.foreach(stage.skipResponse.get <> _)
     waitTraffic.foreach(_ := stage.waitTraffic.get)
     parameterTraffic.foreach(_ := stage.parameterTraffic.get)
   }

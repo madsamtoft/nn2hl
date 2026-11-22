@@ -72,6 +72,12 @@ logs and `MODEL/preparation/result.json` accompany configuration results.
 
 ## Physical validation status
 
+The 2026-11-21 [Small ResNet investigation](../investigations/small-resnet-parallel-20261121/REPORT.md)
+records exact saved-model simulation and routed 100 MHz results, with P=2/P=4/P=8
+accepted using the production Mini wrapper and unchanged constraints. Its table
+distinguishes functional results, routed acceptance and higher-P resource/timing
+limits. These results do not establish a new programmed-board inference run.
+
 Historical user captures demonstrated native 50 MHz and PLL 100 MHz UART operation,
 then integer-exact `simple_mnist_int8` P=1 and `mnist_int8` P=1/P=4 inference.
 They predate the consolidated runner. Retained captures include four matches and
