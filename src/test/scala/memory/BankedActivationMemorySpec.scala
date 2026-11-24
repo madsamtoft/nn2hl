@@ -340,6 +340,53 @@ abstract class BankedActivationMemoryBehaviors(
       .digest(trace.getBytes(java.nio.charset.StandardCharsets.UTF_8)).map(b => f"${b & 255}%02x").mkString
   }
 
+  if (accepts(16, true)) it should "isolate full request admission from downstream response readiness" in {
+    val p = 16
+    val capacity = 33
+    test(Verification.withEnabled(true) { new ObservedBankedMemory(capacity, p, 4, true, pipeline = true) })
+      .withAnnotations(testutil.SimulationBackend.select(Seq.empty, "verilator")) { dut =>
+        val d = new Driver(dut, capacity, p)
+        d.initialize()
+        val values = (0 until capacity).map(a => a -> (a - 16)).toMap
+        d.fill(values.toSeq.sortBy(_._1), load = true)
+        dut.io.response.ready.poke(false.B)
+        def present(tag: Int): Unit = d.present(Read(Vector.tabulate(p)(identity),
+          Vector.fill(p)(true), Vector.fill(p)(true), Vector.fill(p)(0), tag))
+        def expectResponse(tag: Int): Unit = {
+          dut.io.response.bits.tag.expect(tag.U)
+          for (lane <- 0 until p) {
+            dut.io.response.bits.laneValid(lane).expect(true.B)
+            dut.io.response.bits.data(lane).expect(values(lane).S)
+          }
+        }
+        for (tag <- 0 until 4) {
+          present(tag); dut.io.read.valid.poke(true.B)
+          dut.io.read.ready.expect(true.B); d.step()
+        }
+        dut.io.read.valid.poke(false.B)
+        var ticks = 0
+        while (!dut.io.response.valid.peek().litToBoolean && ticks < 32) { d.step(); ticks += 1 }
+        dut.io.response.valid.expect(true.B)
+        present(4); dut.io.read.valid.poke(true.B)
+        dut.io.read.ready.expect(false.B)
+        // Toggling the downstream ready cannot admit into a full reservation
+        // on this same edge. The queued fifth payload must survive that bubble.
+        dut.io.response.ready.poke(true.B)
+        dut.io.read.ready.expect(false.B)
+        expectResponse(0); d.step()
+        dut.io.read.ready.expect(true.B)
+        var received = 1
+        if (dut.io.response.valid.peek().litToBoolean) { expectResponse(received); received += 1 }
+        d.step(); dut.io.read.valid.poke(false.B)
+        while (received < 5 && ticks < 128) {
+          if (dut.io.response.valid.peek().litToBoolean) { expectResponse(received); received += 1 }
+          d.step(); ticks += 1
+        }
+        assert(received == 5, "Admission recovery must preserve every ordered reservation")
+        dut.io.readBusy.expect(false.B)
+      }
+  }
+
   for ((p, slots, dual) <- Seq((32, 4, false), (32, 4, true), (16, 8, true)) if accepts(p, dual)) {
     it should s"initialize reserved requests before padding delivery or issue at P=$p slots=$slots dual=$dual" in {
       val capacity = 1025

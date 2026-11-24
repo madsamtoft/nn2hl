@@ -36,6 +36,12 @@ proc run_hook::synth_pre {} {
 proc run_hook::route_post {} {
     build::verify_identity
     build::verify_constraints
+    if {[cfg::bool POST_ROUTE_PHYS_OPT 0]} {
+        # Measured on the P16 timing-first candidate. Keep the clock topology
+        # optimization disabled and evaluate the resulting design with the
+        # same reports and acceptance gate as an ordinary routed build.
+        phys_opt_design -routing_opt -critical_pin_opt -restruct_opt
+    }
     build::report route
     report_drc -file [file join [cfg::require BUILD_DIR] reports route_drc.rpt]
     build::accept_timing

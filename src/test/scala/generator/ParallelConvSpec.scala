@@ -29,8 +29,8 @@ class ConvFeederHarness(p: Window, lanes: Int, weights: Vector[BigInt], biases: 
 }
 
 /** Test-only observation ports; production elaboration has no overlap counters. */
-class ConvOverlapHarness(p: Window, lanes: Int)
-  extends control.BufferedConvControl(p, lanes, p.elements max 256, 8, StorageLayout.Packed, 8) {
+class ConvOverlapHarness(p: Window, lanes: Int, pipelineSnapshot: Boolean = false)
+  extends control.BufferedConvControl(p, lanes, p.elements max 256, 8, StorageLayout.Packed, 8, pipelineSnapshot) {
   val probe = IO(Output(new Bundle {
     val capture = Bool()
     val pending = Bool()
@@ -323,10 +323,10 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   for ((p, shape) <- Seq(Window(2, 5, 4, 5, 3, 1, 1), Window(1, 2, 4, 5, 2, 2, 0),
-    Window(1, 5, 4, 3, 3, 1, 1)).zipWithIndex) {
-    it should s"overlap snapshot capture with stalled replay and reset ownership shape=$shape" in {
+    Window(1, 5, 4, 3, 3, 1, 1)).zipWithIndex; pipeline <- Seq(false, true)) {
+    it should s"overlap snapshot capture with stalled replay and reset ownership shape=$shape pipeline=$pipeline" in {
       val lanes = 4
-      test(Verification.withEnabled(true) { new ConvOverlapHarness(p, lanes) })
+      test(Verification.withEnabled(true) { new ConvOverlapHarness(p, lanes, pipeline) })
         .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         case class Reply(data: Vector[BigInt], mask: Vector[Boolean], due: Int)
         dut.clock.setTimeout(0)
@@ -414,11 +414,11 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  for ((lanes, tail) <- Seq(4 -> false, 32 -> true)) {
+  for ((lanes, tail) <- Seq(4 -> false, 16 -> true, 32 -> true)) {
   it should s"retain a partial lane broadcast across an independent lane stall P=$lanes tail=$tail" in {
     // P32 exercises a selected snapshot-selection/broadcast boundary, including
     // a partial final channel group. P4 retains the direct delivery path.
-    val p = Window(if (lanes == 32) 5 else 1, lanes + 1, 3, 5, 2, 1, 0)
+    val p = Window(if (lanes >= 16) 5 else 1, lanes + 1, 3, 5, 2, 1, 0)
     val m = fixture(p, tail); val execution = ExecutionPlan.build(m); val plan = execution.stages.head
     test(Verification.withEnabled(true) { new ConvLanePauseHarness(m, plan, lanes, 256 max execution.capacity) })
       .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
@@ -459,7 +459,7 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
           if (tick < 100) {
             dut.io.laneInput(0).expect(false.B)
             partial += dut.io.laneInput.drop(1).count(_.peek().litToBoolean)
-            if (lanes == 32 && partial > 0) dut.replayPending.expect(true.B)
+            if (lanes >= 16 && partial > 0) dut.replayPending.expect(true.B)
           }
           if (dut.io.write.valid.peek().litToBoolean && dut.io.write.ready.peek().litToBoolean) {
             for (l <- 0 until lanes if dut.io.write.bits.enable(l).peek().litToBoolean) {
@@ -517,7 +517,7 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  for(lanes <- Seq(1,2,4,8); (p,i) <- shapes.zipWithIndex) {
+  for(lanes <- Seq(1,2,4,8,16); (p,i) <- shapes.zipWithIndex) {
     it should s"preserve exact reductions, wrapping, tails and repeated models case=$i P=$lanes" in {
       val m=fixture(p,tail=true)
       test(new ModelExecutor(m,lanes)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>

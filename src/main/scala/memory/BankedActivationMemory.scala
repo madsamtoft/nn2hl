@@ -118,8 +118,12 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
       io.response.bits.laneValid := requests(readHead).laneValid
       io.response.bits.tag := requests(readHead).tag
     }
-    io.read.ready := running && sourceFull && (!active || (!loading && !finalQueued)) &&
-      (readCount < slots.U || io.response.fire)
+    // At the wide response boundary, readiness uses retained occupancy only.
+    // A full queue frees credit on consumption, then admits on the next clock;
+    // response readiness cannot feed back through admission into wide payloads.
+    val readSpace = if (pipelinePlan.registerReadAdmission) readCount < slots.U
+      else readCount < slots.U || io.response.fire
+    io.read.ready := running && sourceFull && (!active || (!loading && !finalQueued)) && readSpace
 
     // Seed candidates from registered requests, never from the traversal bus.
     // Reservations include this preparation cycle, even before a bank can issue.
@@ -181,6 +185,11 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
       when(io.read.fire) { p(readTail) := false.B }
     }
 
+    // Local selection may update unowned payload on a reset/restart edge.
+    // Physical issue remains immediately gated by running; all ownership and
+    // pending-valid registers use the existing synchronous reset. Separating
+    // these enables avoids broadcasting restart into every mask/address CE.
+    val selectedCandidate = Wire(Vec(parallelism, Bool()))
     val readGrant = Wire(Vec(parallelism, Bool()))
     val grantSlots = Wire(Vec(parallelism, Vec(slots, Bool())))
     val slotMasks = Wire(Vec(parallelism, Vec(slots, Vec(parallelism, Bool()))))
@@ -217,6 +226,7 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
           // cannot own its lanes. Slot identity is static, not re-encoded.
           val replacing = io.read.fire && readTail === slot.U
           val consumed = readGrant(bank) && grantSlots(bank)(slot)
+          val captureCandidate = selectedCandidate(bank) && grantSlots(bank)(slot)
           val addresses = requests(slot).address
           val lanes = VecInit((0 until parallelism).map { lane =>
             // The first candidate uses all needed lanes; successor preparation
@@ -227,7 +237,7 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
               // exclude the new occupant. This avoids distributing admission to
               // every mask bit's reset pin; valid only qualifies this port/slot.
               readPortEligible.get(bank)(slot)(lane) && !(valid && mask(lane))
-            } else needed(slot)(lane) && !(prepared.get(slot) && mask(lane)) &&
+            } else needed(slot)(lane) && !(valid && mask(lane)) &&
               (if (pipelinePlan.registerReadClassification) {
                 classifiedBanks.get(slot)(lane) === (if (dualPortActivation) bank / 2 else bank).U &&
                   (!dualPortActivation || lane / bankCount == bank % 2).B
@@ -247,7 +257,7 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
           })
           // Hold stalled candidates; refill on consumption without an idle cycle.
           // New slot occupants enter only through registered preparation.
-          when(preparing.get(slot) || consumed) {
+          when(preparing.get(slot) || captureCandidate) {
             valid := lanes.asUInt.orR
             address := nextAddress
             mask := nextMask
@@ -298,12 +308,14 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
       grantSlots(bank) := selected.asBools
       grantAddress(bank) := Mux1H((0 until slots).map(s => selected(s) -> local(s)._2))
       grantMask(bank) := Mux1H((0 until slots).map(s => selected(s) -> slotMasks(bank)(s)))
-      readGrant(bank) := running && candidates.orR
+      selectedCandidate(bank) := candidates.orR
+      readGrant(bank) := running && selectedCandidate(bank)
       when(readGrant(bank)) { assert(PopCount(selected) === 1.U, "Read grant must select one reserved slot") }
       pending(bank) := RegNext(readGrant(bank), false.B)
-      pendingSlot(bank) := RegEnable(OHToUInt(selected).pad(pointerWidth), readGrant(bank))
-      pendingMask(bank) := RegEnable(grantMask(bank), readGrant(bank))
-      val bufferB = RegEnable(sourceIsB, readGrant(bank))
+      val captureIssuePayload = if (pipelinePlan.registerEligibility) selectedCandidate(bank) else readGrant(bank)
+      pendingSlot(bank) := RegEnable(OHToUInt(selected).pad(pointerWidth), captureIssuePayload)
+      pendingMask(bank) := RegEnable(grantMask(bank), captureIssuePayload)
+      val bufferB = RegEnable(sourceIsB, captureIssuePayload)
       responseData(bank) := (if (singleBuffer) {
         if (dualPortActivation) {
           if (bank % 2 == 0) dualBanks(0)(bank / 2).io.q_a else dualBanks(0)(bank / 2).io.q_b

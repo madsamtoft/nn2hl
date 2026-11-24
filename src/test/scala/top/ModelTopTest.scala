@@ -17,6 +17,10 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
   private val modelName = sys.props.getOrElse("model", "simple_mnist_int8")
   private val repetitions = sys.props.get("tests").map(_.toInt).getOrElse(3)
   private val parallelism = sys.props.get("parallelism").map(_.toInt).getOrElse(1)
+  // Repeat the same strict cohort without resetting the DUT. This exercises
+  // stage restart without inventing or overwriting numerical reference data.
+  private val consecutiveRuns = sys.env.get("NN2HL_MODEL_REPEATS").map(_.toInt).getOrElse(1)
+  require(consecutiveRuns > 0)
 
   private lazy val referenceVectors = {
     require(repetitions > 0)
@@ -79,8 +83,8 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
         dut.io.out.ready.poke(false.B)
         dut.clock.step()
 
-        for (((input, expected), index) <- vectors.zipWithIndex) {
-          val clue = s"model=$modelName P=$parallelism vector=$index"
+        for (round <- 0 until consecutiveRuns; ((input, expected), index) <- vectors.zipWithIndex) {
+          val clue = s"model=$modelName P=$parallelism round=$round vector=$index"
 
           val maxInputCycles = tensorTransferCount(input.size, parallelism) * 16L + 256L
 
@@ -90,12 +94,12 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
           dut.inferenceCycles.valid.expect(true.B)
 
           val executionCycles = dut.inferenceCycles.bits.peek().litValue
-          val transactionCycles = inputCycles + outputCycles + (if (index == 0) 1L else 0L)
+          val transactionCycles = inputCycles + outputCycles + (if (round == 0 && index == 0) 1L else 0L)
 
-          info(s"Vector $index: execution=$executionCycles cycles, " + s"transaction=$transactionCycles cycles")
+          info(s"Round $round vector $index: execution=$executionCycles cycles, " + s"transaction=$transactionCycles cycles")
         }
 
-        info(s"Model=$modelName P=$parallelism verified_vectors=${vectors.size}")
+        info(s"Model=$modelName P=$parallelism verified_vectors=${vectors.size} completed_inferences=${vectors.size * consecutiveRuns}")
       }
   }
 }

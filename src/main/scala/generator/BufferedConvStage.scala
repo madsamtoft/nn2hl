@@ -28,11 +28,12 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
   val io = IO(new BankedExecutionStageIO(lanes, capacity, width))
   val waitTraffic = if (Profiling.enabled) Some(IO(Output(new LaneWaitTraffic(lanes)))) else None
   val parameterTraffic = if (Profiling.enabled) Some(IO(Output(new ConvParameterTraffic(lanes)))) else None
-  val windows = Module(new BufferedConvControl(p, lanes, capacity, width, plan.inputStorage, plan.input.bitWidth))
+  val replayPlan = config.MemoryPipelining.replayPlan(pipelining, activeLaneIds.size, p.taps, plan.input.bitWidth)
+  val windows = Module(new BufferedConvControl(p, lanes, capacity, width, plan.inputStorage, plan.input.bitWidth,
+    pipelineSnapshot = replayPlan.registerSnapshot))
   windows.io.start := io.start
   io.read <> windows.io.read
   windows.io.response <> io.response
-  val replayPlan = config.MemoryPipelining.replayPlan(pipelining, activeLaneIds.size, p.taps, plan.input.bitWidth)
   // A shared elastic token separates snapshot selection from distributed lane
   // acceptance/parameter delivery. Snapshot ownership may advance only after
   // the whole operand and its identity have been captured here.
@@ -50,6 +51,10 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
       AttributeAnnotation(token.operand.toTarget, "dont_touch = \"yes\"") })
   }
   val replayValid = if (replayPlan.registered) Some(RegInit(false.B)) else None
+  // A second retained token cuts lane-ready feedback into snapshot traversal.
+  // The front register remains the shared physical cut before lane broadcast.
+  val replayBack = replay.map(token => Reg(chiselTypeOf(token)))
+  val replayBackValid = replayValid.map(_ => RegInit(false.B))
   val currentValid = replayValid.map(_ && !reset.asBool).getOrElse(windows.io.valid)
   val currentOperand = replay.map(_.operand).getOrElse(windows.io.operand)
   val currentTap = replay.map(_.tap).getOrElse(windows.io.tap)
@@ -62,16 +67,31 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
     activeLaneIds.indices.map(i => !enabled(i) || accepted(i) || fires(activeLaneIds(i))).reduce(_ && _)
     else windows.io.advance
   if (replayPlan.registered) {
-    val replace = !replayValid.get || allAccepted
-    windows.io.advance := replace && !reset.asBool
-    when(replace) {
-      replayValid.get := windows.io.valid
-      when(windows.io.valid) {
+    val retire = currentValid && allAccepted
+    windows.io.advance := !replayBackValid.get && !reset.asBool
+    val capture = windows.io.valid && windows.io.advance
+    when(retire) {
+      replayValid.get := replayBackValid.get
+      when(replayBackValid.get) { replay.get := replayBack.get }
+      replayBackValid.get := false.B
+    }
+    when(capture) {
+      when(!replayValid.get || (retire && !replayBackValid.get)) {
+        replayValid.get := true.B
         replay.get.operand := windows.io.operand
         replay.get.tap := windows.io.tap
         replay.get.group := windows.io.group
         replay.get.position := windows.io.position
+      }.otherwise {
+        replayBackValid.get := true.B
+        replayBack.get.operand := windows.io.operand
+        replayBack.get.tap := windows.io.tap
+        replayBack.get.group := windows.io.group
+        replayBack.get.position := windows.io.position
       }
+    }
+    when(!reset.asBool) {
+      assert(!replayBackValid.get || replayValid.get, "Back replay token requires front ownership")
     }
     val delivery = Wire(new StreamPort(chiselTypeOf(replay.get)))
     delivery.valid := currentValid
@@ -133,7 +153,14 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
     val spatial = RegInit(0.U(bits(plane).W))
     val channelGroup = RegInit(0.U(bits(laneGroups).W))
     val count = RegInit(0.U(bits(laneGroups * plane + 1).W))
-    val logical = (channelGroup * lanes.U + l.U) * plane.U + spatial
+    val logicalBase = (channelGroup * lanes.U + l.U) * plane.U
+    val logical = logicalBase + spatial
+    if (pipelining && config.MemoryPipelining.LogicConvResultAddresses) {
+      Seq(logicalBase, logical).foreach { address =>
+        annotate(new ChiselAnnotation { override def toFirrtl: AttributeAnnotation =
+          AttributeAnnotation(address.toTarget, "use_dsp = \"no\"") })
+      }
+    }
     val q = results(i)
     q.io.enq.valid := core.io.out.valid
     q.io.enq.bits.address := LaneTraversal.physical(logical, plan.output.elements, plan.outputStorage, capacity)
@@ -189,7 +216,7 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
   results.foreach(_.io.deq.ready := replace && !reset.asBool)
   io.write.valid := packetValid && !reset.asBool
   io.write.bits := packet
-  val windowsDrained = replayValid.map(v => windows.io.drained && !v).getOrElse(windows.io.drained)
+  val windowsDrained = replayValid.map(v => windows.io.drained && !v && !replayBackValid.get).getOrElse(windows.io.drained)
   io.drained := windowsDrained && packed === plan.output.elements.U && !packetValid &&
     !mask.asUInt.orR && !cores.map(_.io.control.busy).reduce(_ || _)
   StreamChecks.assertStable(io.write)

@@ -5,21 +5,38 @@ package config
   * has an explicit reservation/commit protocol; this is not arbitrary retiming.
   */
 object MemoryPipelining {
-  val version = 12
-  case class ReplayPlan(registered: Boolean, instances: Int, taps: Int, dataWidth: Int) {
+  val version = 23
+  // Current mapping spends 48 DSPs on replicated result addresses. Keep this
+  // non-arithmetic delivery calculation in logic under timing-oriented mode;
+  // actual LUT/packing/routing tradeoffs still require physical evaluation.
+  val LogicConvResultAddresses = true
+  // The measured wide snapshot enable network is split into local commands.
+  // Bound each command to 16 taps (128 data bits for INT8), independently of P.
+  val SnapshotCommandTaps = 16
+  val SnapshotPipelineBits = 128L
+  // The measured P16 tap-selector -> DSP path has 11 ns of routing. Cut the
+  // shared selector once both its storage and replicated delivery reach these
+  // budgets; include the 16 x INT8 equality case. These are structural budgets,
+  // not predictions of slack, and do not select by model or layer number.
+  val ReplaySelectionBits = 128L
+  val ReplayBroadcastBits = 128L
+  // Placed traversal -> needed capture spans 15 levels at a 960-term
+  // initialization footprint. Reuse the already reserved request payload as
+  // the range/padding initialization cut from this structural budget onward.
+  val ReadInitializationTermsBudget = 512L
+  case class ReplayPlan(registered: Boolean, instances: Int, taps: Int, dataWidth: Int,
+                        registerParameters: Boolean, registerSnapshot: Boolean) {
     def latency: Int = if (registered) 1 else 0
     def metadata: String = {
       val boundaries = if (registered) "[\"conv-replay\"]" else "[]"
-      s"""{"scalar_instances":$instances,"taps":$taps,"data_width":$dataWidth,"snapshot_bits":${taps.toLong * dataWidth},"broadcast_bits":${instances.toLong * dataWidth},"boundaries":$boundaries,"additional_latency":$latency}"""
+      s"""{"scalar_instances":$instances,"taps":$taps,"data_width":$dataWidth,"snapshot_bits":${taps.toLong * dataWidth},"broadcast_bits":${instances.toLong * dataWidth},"boundaries":$boundaries,"additional_latency":$latency,"capacity":${if (registered) 2 else 0},"registered_ready":$registered,"parameter_response_latency":${if (registerParameters) 1 else 0},"snapshot_commit_latency":${if (registerSnapshot) 1 else 0}}"""
     }
   }
   def replayPlan(enable: Boolean, instances: Int, taps: Int, dataWidth: Int): ReplayPlan = {
     require(instances > 0 && taps > 0 && dataWidth > 0)
-    // Reuse the delivery wiring budget for both snapshot selection and its
-    // replicated consumers. Capture one complete replay token before broadcast;
-    // per-lane copies would leave the measured selection -> long-wire path.
-    ReplayPlan(resultPlan(enable, instances, dataWidth).registered &&
-      resultPlan(enable, taps, dataWidth).registered, instances, taps, dataWidth)
+    ReplayPlan(enable && instances > 1 && instances.toLong * dataWidth >= ReplayBroadcastBits &&
+      taps.toLong * dataWidth >= ReplaySelectionBits, instances, taps, dataWidth,
+      registerParameters = enable, registerSnapshot = enable && taps.toLong * dataWidth >= SnapshotPipelineBits)
   }
   case class ResultPlan(registered: Boolean, instances: Int, dataWidth: Int) {
     val outputBits: Long = instances.toLong * dataWidth
@@ -75,9 +92,15 @@ object MemoryPipelining {
                   responseConnections: Long = 0L, ramResponseGroups: Int = 0,
                   registerReadInitialization: Boolean = false, readInitializationTerms: Long = 0L) {
     def registerRamResponse: Boolean = ramResponseGroups > 0
-    // Port-lane classification already provides independent registered candidate
-    // ownership. Reuse it instead of clearing each candidate mask on admission.
-    def localCandidateMaskOwnership: Boolean = registerReadPortEligibility
+    // Use existing occupancy for admission at the wide response boundary.
+    // This removes response.ready -> response.fire -> read.ready lookahead;
+    // full queues recover on the following clock, without new payload storage.
+    def registerReadAdmission: Boolean = registerEligibility && registerResponse
+    // Every registered candidate already has a port/slot-local valid bit. Use
+    // that ownership for exclusion feedback instead of distributing slot-wide
+    // prepared to every mask bit. Initial preparation and issue ordering retain
+    // their existing registered barriers; no extra storage or latency is added.
+    def localCandidateMaskOwnership: Boolean = registerEligibility
     def candidateMaskControlMetadata(lanes: Int, banks: Int, slots: Int): String = {
       val groups = if (localCandidateMaskOwnership) lanes.toLong * slots else 0L
       val exclusionLanes = if (localCandidateMaskOwnership) banks else 0
@@ -102,7 +125,7 @@ object MemoryPipelining {
       Option.when(registerRamResponse)("ram-response"),
       Option.when(registerResponse)("response-delivery")).flatten
     override def toString: String =
-      s"automatic-memory-pipeline-v$version depth=$depth additional-read-latency=$additionalReadLatency additional-write-latency=$additionalWriteLatency boundaries=${boundaries.mkString(",")} registered-write-completion=$registerWriteCompletion read-classification=$readClassificationFormat estimated-classification-terms=$classificationTerms estimated-selection-levels=$estimatedLevels estimated-completion-levels=$completionLevels ram-response-groups=$ramResponseGroups estimated-response-connections=$responseConnections estimated-read-initialization-terms=$readInitializationTerms local-candidate-mask-ownership=$localCandidateMaskOwnership"
+      s"automatic-memory-pipeline-v$version depth=$depth additional-read-latency=$additionalReadLatency additional-write-latency=$additionalWriteLatency boundaries=${boundaries.mkString(",")} registered-read-admission=$registerReadAdmission registered-write-completion=$registerWriteCompletion read-classification=$readClassificationFormat estimated-classification-terms=$classificationTerms estimated-selection-levels=$estimatedLevels estimated-completion-levels=$completionLevels ram-response-groups=$ramResponseGroups estimated-response-connections=$responseConnections estimated-read-initialization-terms=$readInitializationTerms local-candidate-mask-ownership=$localCandidateMaskOwnership"
   }
   private def bits(n: Int): Int = if (n <= 1) 0 else 32 - Integer.numberOfLeadingZeros(n - 1)
   def plan(enable: Boolean, lanes: Int, banks: Int, slots: Int, capacity: Int,
@@ -141,7 +164,7 @@ object MemoryPipelining {
     // Use the reserved request register as the cut at larger replicated range
     // decode footprints. This budget is structural, not a slack prediction.
     val readInitializationTerms = lanes.toLong * slots * bits(capacity)
-    val initializeRead = selection && (capacity & (capacity - 1)) != 0 && readInitializationTerms > 1024L
+    val initializeRead = selection && (capacity & (capacity - 1)) != 0 && readInitializationTerms >= ReadInitializationTermsBudget
     Plan(selection, levels, registerWriteCommand = selection,
       registerResponse = enable && slots > 1 && completion > 6,
       completionLevels = completion, registerWriteEligibility = selection && levels > 10,
@@ -167,7 +190,7 @@ object MemoryPipelining {
     val replay = replayStages.map { case (stage, plan) =>
       s"""{"stage":$stage,"pipeline":${plan.metadata}}"""
     }.mkString("[", ",", "]")
-    s"""{"version":$version,"enabled":$enabled,"lanes":$parallelism,"banks":$banks,"slots":${if (parallelism == 1) 0 else 4},"capacity":$capacity,"data_width":$dataWidth,"depth":${selected.depth},"stage_count":${selected.boundaries.size},"additional_read_latency":${selected.additionalReadLatency},"additional_write_latency":${selected.additionalWriteLatency},"boundaries":$boundaries,"estimated_read_initialization_terms":${selected.readInitializationTerms},"registered_write_completion":${selected.registerWriteCompletion},"read_classification_format":"${selected.readClassificationFormat}","candidate_mask_control":${selected.candidateMaskControlMetadata(parallelism, banks, 4)},"estimated_classification_terms":${selected.classificationTerms},"estimated_levels":${selected.estimatedLevels},"estimated_completion_levels":${selected.completionLevels},"ram_response_data_groups":${selected.ramResponseGroups},"estimated_response_connections":${selected.responseConnections},"stage_control":${control.metadata},"result_delivery":${resultStages.map(_.metadata).mkString("[", ",", "]")},"replay_delivery":$replay}"""
+    s"""{"version":$version,"enabled":$enabled,"lanes":$parallelism,"banks":$banks,"slots":${if (parallelism == 1) 0 else 4},"capacity":$capacity,"data_width":$dataWidth,"depth":${selected.depth},"stage_count":${selected.boundaries.size},"additional_read_latency":${selected.additionalReadLatency},"additional_write_latency":${selected.additionalWriteLatency},"boundaries":$boundaries,"estimated_read_initialization_terms":${selected.readInitializationTerms},"registered_read_admission":${selected.registerReadAdmission},"registered_write_completion":${selected.registerWriteCompletion},"read_classification_format":"${selected.readClassificationFormat}","candidate_mask_control":${selected.candidateMaskControlMetadata(parallelism, banks, 4)},"estimated_classification_terms":${selected.classificationTerms},"estimated_levels":${selected.estimatedLevels},"estimated_completion_levels":${selected.completionLevels},"ram_response_data_groups":${selected.ramResponseGroups},"estimated_response_connections":${selected.responseConnections},"stage_control":${control.metadata},"result_delivery":${resultStages.map(_.metadata).mkString("[", ",", "]")},"replay_delivery":$replay,"conv_result_addresses_in_logic":${enabled && parallelism > 1 && LogicConvResultAddresses}}"""
   }
 
 }

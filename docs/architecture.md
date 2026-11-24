@@ -219,6 +219,12 @@ A matching weight, plus bias on the first operand, arrives one cycle after input
 acceptance. Conv holds responses; Linear retains capture/commit/drain and exports
 `LinearParameterProgress` feature/consume events.
 
+Timing-oriented banked Conv captures a complete operand/weight/bias/flags token
+after the ROM response and live/held selection. Its valid bit owns the token
+through compute acceptance; stalls hold the whole token and reset cancels its
+ownership. This adds one initial clock, preserves the scalar MAC count and
+arithmetic, and is disabled for the legacy path.
+
 `generator.StoredConv`/`StoredLinear` own P=1 parameter ROMs/global traversal without
 extra registers or address changes; `NodeBuilder` uses these adapters. Banked
 lanes share external delivery instead of replicating full-ROM adapters.
@@ -249,17 +255,33 @@ omitted. Results retain destination addresses through lane queues and commit bar
 
 Preparation can overlap replay of the other entry. Release requires accepted final
 tap of the final group. When automatic pipelining selects replay delivery, a
-shared elastic register accepts the complete operand/tap/group/position before
-lane broadcast; this capture transfers ownership out of the snapshot. Each lane
+two-slot shared pipeline accepts the complete operand/tap/group/position before
+lane broadcast. Its front acceptance depends on registered occupancy, with a
+recovery bubble when full; capture transfers ownership out of the snapshot. Each lane
 still accepts the registered token independently, and parameter reads follow that
 lane's acceptance. A pending token prevents stage drain. Registered entry
 ownership prevents MAC-ready feedback
 into cache addressing; a release on the final-capture edge still takes `waitFree`.
+At the named snapshot footprint, per-entry commands capture at most 16 taps with
+local valid/index/data. Publication waits for the final physical register write;
+drain includes both response and command ownership. Payloads need no reset when
+their ownership is invalid. Buffered Conv result-address products and sums use
+`USE_DSP=no` in timing-oriented mode, reserving DSP resources for arithmetic
+without changing address widths, values, latency or operation order.
 P=1 retains `StoredConv`/`WindowControl`; `ConvLaneTraversal`/`ConvParameterDelivery`
 retain direct-window component coverage. The [snapshot](buffered-conv-snapshot-optimization.md),
 [overlap](buffered-conv-overlap-optimization.md) and
 [handover](buffered-conv-handover-optimization.md) reports document successive changes;
 older [parallel Conv](archive/parallel-conv.md) measurements describe the direct-window path.
+
+The [timing-first investigation](../build/timing-first-20261122/REPORT.md) records
+the selection budgets, full pipeline metadata and physical limits. Its selected
+P16 dual-port fabric reuses request storage before range/padding initialization,
+uses local candidate validity, and admits reads from registered occupancy.
+It adds three read clocks and two write clocks over the unpipelined fabric.
+Response reservations remain owned until consumption; physical write completion
+still precedes dependent execution and buffer reuse. The paired-Add and
+empty-only response-capture experiments are not selected.
 
 ### Parameter ROM partitioning
 

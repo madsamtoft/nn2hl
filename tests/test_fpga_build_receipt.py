@@ -84,6 +84,46 @@ if {$::opened_runs ne {synth_1 impl_1}} { error "Incorrect project runs opened" 
 
 
 class BuildReceiptTest(unittest.TestCase):
+    def test_post_route_optimization_is_opt_in_and_preserves_the_timing_gate(self):
+        harness = r'''
+set ::repo_root [lindex $argv 0]
+set mode [lindex $argv 1]
+set ::project_settings [list BUILD_DIR=/unused]
+if {$mode ne "default"} { lappend ::project_settings POST_ROUTE_PHYS_OPT=$mode }
+source [file join $::repo_root vivado scripts run_hook.tcl]
+set ::events {}
+proc build::verify_identity {} { lappend ::events identity }
+proc build::verify_constraints {} { lappend ::events constraints }
+proc phys_opt_design {args} {
+    if {$args ne {-routing_opt -critical_pin_opt -restruct_opt}} { error "Unexpected optimization options" }
+    lappend ::events optimize
+}
+proc build::report {stage} { lappend ::events report }
+proc report_drc {args} { lappend ::events drc }
+proc build::accept_timing {} {
+    lappend ::events timing
+    if {[lindex $::argv 2] eq "fail"} { error "Timing failed" }
+}
+proc write_checkpoint {args} { lappend ::events checkpoint }
+set failed [catch {run_hook::route_post} message]
+puts [list $failed $::events $message]
+'''
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / 'route-hook.tcl'
+            script.write_text(harness)
+            for mode, gate, expected in [
+                ('default', 'pass', '0 {identity constraints report drc timing checkpoint}'),
+                ('0', 'pass', '0 {identity constraints report drc timing checkpoint}'),
+                ('1', 'pass', '0 {identity constraints optimize report drc timing checkpoint}'),
+                ('1', 'fail', '1 {identity constraints optimize report drc timing}'),
+                ('invalid', 'pass', '1 {identity constraints}'),
+            ]:
+                with self.subTest(mode=mode, gate=gate):
+                    result = subprocess.run(['tclsh', str(script), str(ROOT), mode, gate],
+                                            capture_output=True, text=True, timeout=5)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertTrue(result.stdout.startswith(expected), result.stdout)
+
     def test_runs_reuse_completed_results_reset_stale_runs_and_propagate_failure(self):
         harness = r'''
 source [lindex $argv 0]

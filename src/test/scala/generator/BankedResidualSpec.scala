@@ -21,7 +21,7 @@ class BankedResidualSpec extends AnyFlatSpec with ChiselScalatestTester {
                     chain: Boolean = true, dual: Boolean = false): Unit = {
     val plan = ExecutionPlan.build(model, chainOperators = chain)
     test(new BankedModelExecutor(model, p, NumericalPrecision.Default, chainOperators = chain,
-      dualPortActivation = dual, pipelining = false))
+      dualPortActivation = dual, pipelining = config.MemoryPipelining.enabled))
       .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
       dut.clock.setTimeout(0)
       dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B)

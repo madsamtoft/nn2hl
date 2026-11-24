@@ -64,7 +64,8 @@ class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
       add.io.in.bits.last := inputPort.bits.last
       StreamTensor(add.io.out, node.outputShape, node.output.bits, 1)
     } else if (plan.hasMemoryOperator) {
-      NodeBuilder.buildTraversalNode(model, plan.head.node, input, parallelism, precision, linearLane, convParameters)
+      NodeBuilder.buildTraversalNode(model, plan.head.node, input, parallelism, precision, linearLane, convParameters,
+        pipelineConvParameters = pipelining && externalConv)
     } else {
       val port = Wire(new TensorStreamPort(parallelism, plan.input.bitWidth))
       port.valid := inputPort.valid

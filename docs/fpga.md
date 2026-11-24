@@ -72,11 +72,21 @@ logs and `MODEL/preparation/result.json` accompany configuration results.
 
 ## Physical validation status
 
-The 2026-11-21 [Small ResNet investigation](../investigations/small-resnet-parallel-20261121/REPORT.md)
+The 2026-11-21 [Small ResNet investigation](../build/small-resnet-parallel-20261121/REPORT.md)
 records exact saved-model simulation and routed 100 MHz results, with P=2/P=4/P=8
 accepted using the production Mini wrapper and unchanged constraints. Its table
 distinguishes functional results, routed acceptance and higher-P resource/timing
 limits. These results do not establish a new programmed-board inference run.
+
+The [timing-first refactor](../build/timing-first-20261122/REPORT.md) qualifies the
+current Small ResNet export at P16, dual-port, PIPELINING=1 using post-route
+routing/pin/restructure optimization: setup +0.063 ns, hold +0.048 ns, pulse
++3.870 ns, zero timing violations and zero routing errors. Strict model checks
+pass at 603,706 P16 inference clocks (6.03706 ms at the accepted 100 MHz).
+The margin is below the preferred +0.5 ns, slice packing is near full, and no
+programmed-board inference or physical support for other new configurations is
+established by this checkpoint. Model/parameter identities differ from the
+21 November physical baselines; consult the report before comparing resources.
 
 Historical user captures demonstrated native 50 MHz and PLL 100 MHz UART operation,
 then integer-exact `simple_mnist_int8` P=1 and `mnist_int8` P=1/P=4 inference.
@@ -339,6 +349,25 @@ Clock IP reuses its own version/part/settings/source signature.
 ### Worker threads and VM memory diagnosis
 
 `FPGA_THREADS=6`, `FPGA_PHYS_OPT=1`, `FPGA_FAIL_TIMING=1` are defaults.
+`FPGA_POST_ROUTE_PHYS_OPT=0` is the default. Setting it to `1` runs
+`phys_opt_design -routing_opt -critical_pin_opt -restruct_opt` in the route-post
+hook before the final reports and unchanged timing gate. It does not request
+clock optimization. This setting is included in project identity; changing it
+invalidates project reuse, so use a separate generated build root to retain
+failure evidence. The selected timing-first candidate requires it:
+
+```bash
+make fpga-build MODEL=small_resnet PARALLELISM=16 DUALPORT=true PIPELINING=1 \
+  FPGA_POST_ROUTE_PHYS_OPT=1 FPGA_THREADS=2 \
+  FPGA_RTL_DIR=build/timing-first-production/rtl \
+  FPGA_BUILD_ROOT=build/timing-first-production/fpga
+```
+
+Qualification continued the preserved routed checkpoint through this production
+hook and bitstream generation. This exact fresh end-to-end command has not been
+rerun after adding the option; the original route, continuation, source identities
+and signoff reports are retained separately in the investigation.
+
 `FPGA_THREADS` caps the supervisor before project/IP/report work;
 `FPGA_SYNTH_THREADS`/`FPGA_IMPL_THREADS` inherit it and hooks apply them to workers,
 including implementation initialization. Limits are 1–8. Example:

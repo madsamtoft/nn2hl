@@ -11,6 +11,70 @@ import java.nio.file.{Files, Paths}
 class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "Conv"
 
+  for (taps <- Seq(1, 4, 18)) {
+    it should s"align registered parameter responses through bubbles stalls and reset taps=$taps" in {
+      test(new Conv(taps, pipelineParameters = true))
+        .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        dut.clock.setTimeout(0)
+        def activation(i: Int): Int = (i * 37 + 5) % 256 - 128
+        def weight(i: Int): Int = (i * 19 + 1) % 256 - 128
+        def bias(group: Int): Int = if (group % 2 == 0) Int.MaxValue - group else Int.MinValue + group
+        def wrapped(x: BigInt): BigInt = ((x + (BigInt(1) << 31)) & ((BigInt(1) << 32) - 1)) - (BigInt(1) << 31)
+        val groups = 12
+        val expected = Vector.tabulate(groups)(g => wrapped(BigInt(bias(g)) +
+          (0 until taps).map(t => BigInt(activation(g * taps + t)) * weight(g * taps + t)).sum))
+        dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B)
+        dut.parameters.weight.poke(0.S); dut.parameters.bias.poke(0.S)
+        dut.clock.step()
+        // Cancel a pipeline containing accepted work, then run two complete
+        // tensors with a different response on every accepted tap.
+        for (run <- 0 until 3) {
+          var sent = 0; var received = 0; var tick = 0
+          var responseWeight = 0; var responseBias = 0
+          var offered = false
+          var held: Option[(BigInt, Boolean)] = None
+          val limit = if (run == 0) 5 else 5000
+          while (received < groups && tick < limit) {
+            if (!offered && sent < groups * taps && tick % 7 != 1) offered = true
+            dut.io.in.valid.poke(offered.B)
+            dut.io.in.bits.data(0).poke(activation(sent).S)
+            dut.io.in.bits.laneValid(0).poke(true.B)
+            dut.io.in.bits.first.poke((sent % taps == 0).B)
+            dut.io.in.bits.endGroup.poke((sent % taps == taps - 1).B)
+            dut.io.in.bits.last.poke((sent == groups * taps - 1).B)
+            dut.parameters.weight.poke(responseWeight.S)
+            dut.parameters.bias.poke(responseBias.S)
+            val ready = tick >= 12 && tick % 19 >= 8
+            dut.io.out.ready.poke(ready.B)
+            held.foreach { case (data, last) =>
+              dut.io.out.valid.expect(true.B)
+              dut.io.out.bits.data(0).expect(data.S); dut.io.out.bits.last.expect(last.B)
+            }
+            if (dut.io.out.valid.peek().litToBoolean) {
+              assert(received < groups)
+              dut.io.out.bits.data(0).expect(expected(received).S)
+              dut.io.out.bits.laneValid(0).expect(true.B)
+              dut.io.out.bits.last.expect((received == groups - 1).B)
+              held = if (ready) None else Some(expected(received) -> (received == groups - 1))
+              if (ready) received += 1
+            } else held = None
+            val fire = offered && dut.io.in.ready.peek().litToBoolean
+            val nextWeight = if (fire) weight(sent) else responseWeight
+            val nextBias = if (fire && sent % taps == 0) bias(sent / taps) else responseBias
+            dut.clock.step()
+            responseWeight = nextWeight; responseBias = nextBias
+            if (fire) { sent += 1; offered = false }
+            tick += 1
+          }
+          if (run > 0) { assert(received == groups && sent == groups * taps) }
+          dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B)
+          dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+          dut.io.out.valid.expect(false.B)
+        }
+      }
+    }
+  }
+
   it should "apply a diagonal 2x2 kernel to a 3x3 input" in {
     val parameterDir = Files.createDirectories(
       Paths.get("test_run_dir", "conv_parameters")
