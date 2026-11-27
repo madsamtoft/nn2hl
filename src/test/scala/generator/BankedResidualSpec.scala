@@ -18,10 +18,11 @@ class BankedResidualSpec extends AnyFlatSpec with ChiselScalatestTester {
       Map("input" -> QuantizationParams(1.0, 0, "int8")), parameters)
 
   private def check(model: QuantizedModel, p: Int, input: Seq[BigInt], expected: Seq[BigInt],
-                    chain: Boolean = true, dual: Boolean = false): Unit = {
+                    chain: Boolean = true, dual: Boolean = false,
+                    pipelining: Boolean = config.MemoryPipelining.enabled): Unit = {
     val plan = ExecutionPlan.build(model, chainOperators = chain)
     test(new BankedModelExecutor(model, p, NumericalPrecision.Default, chainOperators = chain,
-      dualPortActivation = dual, pipelining = config.MemoryPipelining.enabled))
+      dualPortActivation = dual, pipelining = pipelining))
       .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
       dut.clock.setTimeout(0)
       dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B)
@@ -80,6 +81,25 @@ class BankedResidualSpec extends AnyFlatSpec with ChiselScalatestTester {
       }
       check(fixture(nodes, Seq(n), Seq(n)), p, input, expected)
     }
+  }
+
+  it should "retain paired Add operands through stalls and reset at P16 dual-port with pipelining" in {
+    val n = 19
+    val nodes = Seq(
+      RequantizeNode("save", "input", q.copy(tensor = "skip"), RequantizationParams(1)),
+      RequantizeNode("main", "skip", q.copy(tensor = "main", zeroPoint = -2), RequantizationParams(.5)),
+      AddNode("add", q.copy(tensor = "main", scale = 1.5, zeroPoint = -2),
+        q.copy(tensor = "skip", scale = .5), q.copy(tensor = "sum", zeroPoint = -5), Seq(n), Some("relu")))
+    val model = fixture(nodes, Seq(n), Seq(n))
+    val stage = ExecutionPlan.build(model).stages.last
+    assert(generator.ExecutionStage.addOperandPipelinePlan(stage,
+      generator.BankedExecutionStage.lanes(stage, 16), enable = true).get.registered)
+    val input = (0 until n).map(i => BigInt(i * 13 - 128))
+    val expected = input.map { x =>
+      val main = clampSigned(divideRoundEven(x, 2) - 2, 8)
+      clampSigned((divideRoundEven((main + 2) * 3 + x, 2) - 5).max(-5), 8)
+    }
+    check(model, 16, input, expected, dual = true, pipelining = true)
   }
 
   for (p <- Seq(2, 4); dual <- Seq(false, true)) {

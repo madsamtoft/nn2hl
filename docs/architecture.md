@@ -214,6 +214,12 @@ outside this interval and retain their separate capacity/credit rules.
 
 ### Scalar cores and parameter delivery
 
+Timing-oriented residual Add captures primary and Skip operands, mask and last
+together before arithmetic when the active instances' aggregate input width is
+at least 256 bits. This elastic input slot adds one clock, retains one pair while
+the output stalls, and resets its ownership with the stage. P=1 and disabled
+pipelining retain the original path; the board sidecar records `operand_delivery`.
+
 `operators.Conv(taps)`/`Linear(inFeatures)` take external `ScalarParameterResponse`.
 A matching weight, plus bias on the first operand, arrives one cycle after input
 acceptance. Conv holds responses; Linear retains capture/commit/drain and exports

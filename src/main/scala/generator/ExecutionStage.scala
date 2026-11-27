@@ -7,6 +7,12 @@ import model.{AddNode, QuantizedModel}
 import stream.TensorStream
 
 object ExecutionStage {
+  def addOperandPipelinePlan(plan: StagePlan, instances: Int, enable: Boolean): Option[MemoryPipelining.AddOperandPlan] =
+    plan.head.node match {
+      case node: AddNode => Some(MemoryPipelining.addOperandPlan(enable, instances, node.input1.bits, node.input2.bits))
+      case _ => None
+    }
+
   def resultPipelinePlan(plan: StagePlan, instances: Int, enable: Boolean): MemoryPipelining.StageResultPlan =
     MemoryPipelining.StageResultPlan(plan.index, instances,
       plan.streamNodes.zipWithIndex.collect { case (entry, index) if entry.node.isInstanceOf[model.RequantizeNode] =>
@@ -55,7 +61,8 @@ class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
     val first = if (skipData.isDefined) {
       require(parallelism == 1, "Residual Add is supported only at P=1")
       val node = plan.head.node.asInstanceOf[AddNode]
-      val add = Module(new operators.QuantizedAdd(node, precision.requantizeFractionalBits))
+      val add = Module(new operators.QuantizedAdd(node, precision.requantizeFractionalBits,
+        pipelineOperands = ExecutionStage.addOperandPipelinePlan(plan, resultInstances, pipelining).get.registered))
       add.skip := skipData.get
       add.io.in.valid := inputPort.valid
       inputPort.ready := add.io.in.ready

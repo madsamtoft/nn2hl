@@ -81,12 +81,12 @@ bin/
 /nbdist/
 /.nb-gradle/
 build/
-!/build/
+#!/build/
 /build/**
-!/build/**/
-!/build/**/README*
-!/build/**/readme*
-!/vivado/build/
+#!/build/**/
+#!/build/**/README*
+#!/build/**/readme*
+#!/vivado/build/
 !**/src/main/**/build/
 !**/src/test/**/build/
 
@@ -105,14 +105,14 @@ investigations/
 /src/test/resources/models/
 test_run_dir/
 /verification/vectors/**
-!/verification/vectors/**/
-!/verification/vectors/**/README*
-!/verification/vectors/**/readme*
+#!/verification/vectors/**/
+#!/verification/vectors/**/README*
+#!/verification/vectors/**/readme*
 *.ses
 /generated/**
-!/generated/**/
-!/generated/**/README*
-!/generated/**/readme*
+#!/generated/**/
+#!/generated/**/README*
+#!/generated/**/readme*
 
 ### Vivado ###
 .Xil
@@ -125,8 +125,8 @@ test_run_dir/
 /vivado/vivado_pid*.str
 /vivado/messages/**
 !/vivado/messages/**/
-!/vivado/messages/**/README*
-!/vivado/messages/**/readme*
+#!/vivado/messages/**/README*
+#!/vivado/messages/**/readme*
 vivado/local.mk
 /docs/linear-fc1-optimization-2026-10-15.md
 /docs/linear-mac-investigation-2026-10-15.md

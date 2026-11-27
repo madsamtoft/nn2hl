@@ -16,7 +16,7 @@ def pipeline_identity(directory, enabled):
     if not path.exists() and not enabled:
         return {}  # Existing disabled artifacts remain readable.
     plan = read_json(path)
-    if plan.get('enabled') is not enabled or plan.get('version') != 23:
+    if plan.get('enabled') is not enabled or plan.get('version') != 25:
         raise ValueError('Memory pipeline selection differs from requested configuration')
     boundaries = plan.get('boundaries')
     supported = ['read-initialization', 'read-classification', 'bank-eligibility', 'write-eligibility', 'write-command', 'ram-response', 'response-delivery']
@@ -152,6 +152,28 @@ def pipeline_identity(directory, enabled):
                 (not enabled and any(local_latencies)) or
                 (selected and (not enabled or count <= 1))):
             raise ValueError('Invalid replay delivery pipeline identity')
+    operands = plan.get('operand_delivery')
+    if not isinstance(operands, list):
+        raise ValueError('Invalid paired Add operand identity')
+    previous = -1
+    for stage in operands:
+        if (not isinstance(stage, dict) or type(stage.get('stage')) is not int or
+                not previous < stage['stage'] < len(instances) or
+                not isinstance(stage.get('pipeline'), dict)):
+            raise ValueError('Invalid paired Add operand identity')
+        previous = stage['stage']
+        entry = stage['pipeline']
+        count, primary, skip = (entry.get(k) for k in ('scalar_instances', 'primary_width', 'skip_width'))
+        selected = entry.get('boundaries') == ['paired-add-operands']
+        if (any(type(n) is not int or n <= 0 for n in (count, primary, skip)) or
+                count != instances[previous] or
+                type(entry.get('aggregate_input_bits')) is not int or
+                entry['aggregate_input_bits'] != count * (primary + skip) or
+                entry.get('boundaries') not in ([], ['paired-add-operands']) or
+                type(entry.get('additional_latency')) is not int or
+                entry['additional_latency'] != int(selected) or
+                (selected and (not enabled or count <= 1))):
+            raise ValueError('Invalid paired Add operand identity')
     return {'memory_pipeline': plan}
 
 

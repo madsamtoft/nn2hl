@@ -5,7 +5,23 @@ package config
   * has an explicit reservation/commit protocol; this is not arbitrary retiming.
   */
 object MemoryPipelining {
-  val version = 23
+  val version = 25
+  // Split the measured operand-FIFO read -> Add arithmetic path when the
+  // aggregate paired-input width reaches the replicated INT8 P16 footprint.
+  val AddOperandBitsBudget = 256L
+  case class AddOperandPlan(registered: Boolean, instances: Int, primaryWidth: Int, skipWidth: Int) {
+    def latency: Int = if (registered) 1 else 0
+    def metadata: String = {
+      val boundaries = if (registered) "[\"paired-add-operands\"]" else "[]"
+      s"""{"scalar_instances":$instances,"primary_width":$primaryWidth,"skip_width":$skipWidth,"aggregate_input_bits":${instances.toLong * (primaryWidth + skipWidth)},"boundaries":$boundaries,"additional_latency":$latency}"""
+    }
+  }
+  def addOperandPlan(enable: Boolean, instances: Int, primaryWidth: Int, skipWidth: Int): AddOperandPlan = {
+    require(instances > 0 && primaryWidth > 0 && skipWidth > 0)
+    AddOperandPlan(enable && instances > 1 &&
+      instances.toLong * (primaryWidth + skipWidth) >= AddOperandBitsBudget,
+      instances, primaryWidth, skipWidth)
+  }
   // Current mapping spends 48 DSPs on replicated result addresses. Keep this
   // non-arithmetic delivery calculation in logic under timing-oriented mode;
   // actual LUT/packing/routing tradeoffs still require physical evaluation.
@@ -182,7 +198,8 @@ object MemoryPipelining {
                dataWidth: Int = HardwareConfig.activationBitWidth,
                stageInstances: Seq[Int] = Seq.empty,
                resultStages: Seq[StageResultPlan] = Seq.empty,
-               replayStages: Seq[(Int, ReplayPlan)] = Seq.empty): String = {
+               replayStages: Seq[(Int, ReplayPlan)] = Seq.empty,
+               operandStages: Seq[(Int, AddOperandPlan)] = Seq.empty): String = {
     val banks = if (dual) parallelism / 2 else parallelism
     val selected = if (parallelism == 1) Plan(false, 0) else plan(enabled, parallelism, banks, 4, capacity, dataWidth)
     val boundaries = selected.boundaries.map(b => s"\"$b\"").mkString("[", ",", "]")
@@ -190,7 +207,10 @@ object MemoryPipelining {
     val replay = replayStages.map { case (stage, plan) =>
       s"""{"stage":$stage,"pipeline":${plan.metadata}}"""
     }.mkString("[", ",", "]")
-    s"""{"version":$version,"enabled":$enabled,"lanes":$parallelism,"banks":$banks,"slots":${if (parallelism == 1) 0 else 4},"capacity":$capacity,"data_width":$dataWidth,"depth":${selected.depth},"stage_count":${selected.boundaries.size},"additional_read_latency":${selected.additionalReadLatency},"additional_write_latency":${selected.additionalWriteLatency},"boundaries":$boundaries,"estimated_read_initialization_terms":${selected.readInitializationTerms},"registered_read_admission":${selected.registerReadAdmission},"registered_write_completion":${selected.registerWriteCompletion},"read_classification_format":"${selected.readClassificationFormat}","candidate_mask_control":${selected.candidateMaskControlMetadata(parallelism, banks, 4)},"estimated_classification_terms":${selected.classificationTerms},"estimated_levels":${selected.estimatedLevels},"estimated_completion_levels":${selected.completionLevels},"ram_response_data_groups":${selected.ramResponseGroups},"estimated_response_connections":${selected.responseConnections},"stage_control":${control.metadata},"result_delivery":${resultStages.map(_.metadata).mkString("[", ",", "]")},"replay_delivery":$replay,"conv_result_addresses_in_logic":${enabled && parallelism > 1 && LogicConvResultAddresses}}"""
+    val operands = operandStages.map { case (stage, plan) =>
+      s"""{"stage":$stage,"pipeline":${plan.metadata}}"""
+    }.mkString("[", ",", "]")
+    s"""{"version":$version,"enabled":$enabled,"lanes":$parallelism,"banks":$banks,"slots":${if (parallelism == 1) 0 else 4},"capacity":$capacity,"data_width":$dataWidth,"depth":${selected.depth},"stage_count":${selected.boundaries.size},"additional_read_latency":${selected.additionalReadLatency},"additional_write_latency":${selected.additionalWriteLatency},"boundaries":$boundaries,"estimated_read_initialization_terms":${selected.readInitializationTerms},"registered_read_admission":${selected.registerReadAdmission},"registered_write_completion":${selected.registerWriteCompletion},"read_classification_format":"${selected.readClassificationFormat}","candidate_mask_control":${selected.candidateMaskControlMetadata(parallelism, banks, 4)},"estimated_classification_terms":${selected.classificationTerms},"estimated_levels":${selected.estimatedLevels},"estimated_completion_levels":${selected.completionLevels},"ram_response_data_groups":${selected.ramResponseGroups},"estimated_response_connections":${selected.responseConnections},"stage_control":${control.metadata},"result_delivery":${resultStages.map(_.metadata).mkString("[", ",", "]")},"replay_delivery":$replay,"operand_delivery":$operands,"conv_result_addresses_in_logic":${enabled && parallelism > 1 && LogicConvResultAddresses}}"""
   }
 
 }

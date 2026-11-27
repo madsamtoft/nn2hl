@@ -52,7 +52,10 @@ object ShengtengMiniTop extends App {
       val p = stage.accessPattern.asInstanceOf[control.Window]
       stage.index -> config.MemoryPipelining.replayPlan(config.MemoryPipelining.enabled && parallelism > 1,
         generator.BankedExecutionStage.lanes(stage, parallelism), p.taps, stage.input.bitWidth)
-    })
+    },
+    executionPlan.stages.flatMap(stage => generator.ExecutionStage.addOperandPipelinePlan(stage,
+      generator.BankedExecutionStage.lanes(stage, parallelism), config.MemoryPipelining.enabled)
+      .map(stage.index -> _)))
   println(s"Model: $modelName parallelism: $parallelism memory pipeline: $pipelineMetadata")
   Files.write(Paths.get(targetDir, "memory-pipeline.json"), pipelineMetadata.getBytes(StandardCharsets.UTF_8))
   // Direct Vivado builds must reject RTL with a stale UART clock divisor.

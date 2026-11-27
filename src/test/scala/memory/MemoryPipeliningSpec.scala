@@ -5,6 +5,14 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 class MemoryPipeliningSpec extends AnyFlatSpec {
   behavior of "structural memory pipeline selection"
+  it should "select paired Add operand delivery from aggregate input geometry" in {
+    assert(MemoryPipelining.addOperandPlan(true, 16, 8, 8).registered)
+    assert(MemoryPipelining.addOperandPlan(true, 8, 16, 16).registered)
+    assert(!MemoryPipelining.addOperandPlan(true, 8, 8, 8).registered)
+    assert(!MemoryPipelining.addOperandPlan(false, 16, 8, 8).registered)
+    assert(!MemoryPipelining.addOperandPlan(true, 1, 128, 128).registered)
+    assert(MemoryPipelining.addOperandPlan(true, 16, 8, 8).latency == 1)
+  }
   it should "localize snapshot commit using storage geometry" in {
     assert(MemoryPipelining.replayPlan(true, 16, 288, 8).registerSnapshot)
     assert(MemoryPipelining.replayPlan(true, 2, 16, 8).registerSnapshot)

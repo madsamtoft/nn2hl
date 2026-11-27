@@ -9,8 +9,48 @@ import testutil.TestUtils.{clampSigned, divideRoundEven}
 class QuantizedAddSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "quantized residual Add"
 
-  for (relu <- Seq(false, true); width <- Seq(8, 16, 32)) {
-    it should s"round a widened sum once and preserve stalled beats at INT$width with ReLU=$relu" in {
+  it should "retain the accepted Skip pair and cancel both occupied stages on reset" in {
+    val primary = QuantizedTensorSpec("main", "int8", 8, true, 0.5, 3)
+    val node = AddNode("paired", primary, primary.copy(tensor = "skip", scale = 1.5, zeroPoint = -2),
+      primary.copy(tensor = "out", scale = 1.0, zeroPoint = -5), Seq(3), None)
+    test(new QuantizedAdd(node, 32, pipelineOperands = true))
+      .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+      dut.io.out.ready.poke(false.B)
+      dut.io.in.valid.poke(true.B)
+      dut.io.in.bits.data(0).poke(4.S); dut.skip.poke((-2).S)
+      dut.io.in.bits.laneValid(0).poke(true.B); dut.io.in.bits.last.poke(false.B)
+      dut.io.in.ready.expect(true.B); dut.clock.step()
+      dut.io.out.valid.expect(false.B)
+      dut.io.in.bits.data(0).poke(6.S); dut.io.in.bits.last.poke(true.B)
+      dut.io.in.ready.expect(true.B); dut.clock.step()
+      dut.io.in.valid.poke(false.B)
+      for (value <- Seq(127, -128, 19)) {
+        dut.skip.poke(value.S)
+        dut.io.in.ready.expect(false.B)
+        dut.io.out.valid.expect(true.B)
+        dut.io.out.bits.data(0).expect((-5).S)
+        dut.io.out.bits.last.expect(false.B)
+        dut.clock.step()
+      }
+      dut.reset.poke(true.B); dut.clock.step(); dut.reset.poke(false.B)
+      dut.io.out.valid.expect(false.B)
+      dut.io.in.valid.poke(true.B)
+      dut.io.in.bits.data(0).poke(2.S); dut.skip.poke((-1).S)
+      dut.io.in.bits.laneValid(0).poke(false.B); dut.io.in.bits.last.poke(true.B)
+      dut.io.in.ready.expect(true.B); dut.clock.step()
+      dut.io.in.valid.poke(false.B); dut.skip.poke(127.S); dut.clock.step()
+      dut.io.out.valid.expect(true.B)
+      dut.io.out.bits.data(0).expect((-4).S)
+      dut.io.out.bits.laneValid(0).expect(false.B); dut.io.out.bits.last.expect(true.B)
+      dut.clock.step(2)
+      dut.io.out.bits.data(0).expect((-4).S)
+      dut.io.out.ready.poke(true.B); dut.clock.step()
+      dut.io.out.valid.expect(false.B)
+    }
+  }
+
+  for (pipeline <- Seq(false, true); relu <- Seq(false, true); width <- Seq(8, 16, 32)) {
+    it should s"round a widened sum once and preserve stalled beats at INT$width with ReLU=$relu and operands=$pipeline" in {
       val q = QuantizedTensorSpec("main", s"int$width", width, true, 0.5, 3)
       val node = AddNode("add", q, q.copy(tensor = "skip", scale = 1.5, zeroPoint = -2),
         q.copy(tensor = "out", dataType = "int8", bits = 8, scale = 1.0, zeroPoint = -5), Seq(7),
@@ -23,7 +63,7 @@ class QuantizedAddSpec extends AnyFlatSpec with ChiselScalatestTester {
         val shifted = divideRoundEven((a - 3) + 3 * (b + 2), 2) - 5
         clampSigned(if (relu) shifted.max(-5) else shifted, 8)
       }
-      test(new QuantizedAdd(node, 32)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+      test(new QuantizedAdd(node, 32, pipelineOperands = pipeline)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         var sent = 0
         var received = 0
         var cycles = 0
@@ -55,8 +95,8 @@ class QuantizedAddSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  for ((fractionalBits, relu) <- Seq((2, false), (32, false), (52, true))) {
-    it should s"match every INT8 operand pair with nonzero zero points at F=$fractionalBits and ReLU=$relu" in {
+  for (pipeline <- Seq(false, true); (fractionalBits, relu) <- Seq((2, false), (32, false), (52, true))) {
+    it should s"match every INT8 operand pair with nonzero zero points at F=$fractionalBits and ReLU=$relu and operands=$pipeline" in {
       val primary = QuantizedTensorSpec("main", "int8", 8, true, 0.31, -17)
       val secondary = primary.copy(tensor = "skip", scale = 0.17, zeroPoint = 27)
       val output = primary.copy(tensor = "out", scale = 0.93, zeroPoint = -3)
@@ -74,7 +114,7 @@ class QuantizedAddSpec extends AnyFlatSpec with ChiselScalatestTester {
         val shifted = divideRoundEven(sum, denominator) + output.zeroPoint
         clampSigned(if (relu) shifted.max(output.zeroPoint) else shifted, 8)
       }
-      test(new QuantizedAdd(node, fractionalBits)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+      test(new QuantizedAdd(node, fractionalBits, pipelineOperands = pipeline)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         var sent = 0
         var received = 0
         var cycles = 0
