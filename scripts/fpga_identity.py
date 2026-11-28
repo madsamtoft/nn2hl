@@ -16,8 +16,23 @@ def pipeline_identity(directory, enabled):
     if not path.exists() and not enabled:
         return {}  # Existing disabled artifacts remain readable.
     plan = read_json(path)
-    if plan.get('enabled') is not enabled or plan.get('version') != 25:
+    if plan.get('enabled') is not enabled or plan.get('version') != 26:
         raise ValueError('Memory pipeline selection differs from requested configuration')
+    architecture = plan.get('architecture')
+    if not isinstance(architecture, dict):
+        raise ValueError('Missing architectural pipeline identity')
+    latency = architecture.get('fabric_write_latency')
+    group = architecture.get('control_group_size')
+    if (type(latency) is not int or latency not in (0, 1) or
+            type(group) is not int or group not in (0, 8) or
+            type(architecture.get('registered_write_admission')) is not bool or
+            any(type(architecture.get(k)) is not int
+                for k in ('fabric_write_capacity', 'local_control_latency')) or
+            architecture != dict(fabric_write_latency=latency, fabric_write_capacity=2 * latency,
+                registered_write_admission=bool(latency), control_group_size=group,
+                local_control_latency=int(group > 0)) or
+            (not enabled and (latency or group)) or (group and not latency)):
+        raise ValueError('Invalid architectural pipeline identity')
     boundaries = plan.get('boundaries')
     supported = ['read-initialization', 'read-classification', 'bank-eligibility', 'write-eligibility', 'write-command', 'ram-response', 'response-delivery']
     if (not isinstance(boundaries, list) or

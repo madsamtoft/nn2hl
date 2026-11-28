@@ -112,6 +112,31 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
       if(tail) clampSigned(divideRoundEven(raw max BigInt(0),65536)-3,8) else raw
     }
 
+  it should "drain architectural delivery and grouped Conv controls across consecutive inferences" in {
+    val p = Window(2, 17, 3, 3, 3, 1, 1)
+    val m = fixture(p, tail = true)
+    test(Verification.withEnabled(true) {
+      new BankedModelExecutor(m, 16, NumericalPrecision.fromSystemProperties,
+        dualPortActivation = true, pipelining = true)
+    }).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+      assert(dut.architecturalPlan.controlGroupSize == 8)
+      assert(dut.writeDelivery.nonEmpty)
+      dut.clock.setTimeout(0)
+      dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B); dut.clock.step()
+      // Cancel with activation/replay work outstanding, then reload different data.
+      sendTensor(dut.clock, dut.io.in, values(p.elements))
+      dut.clock.step(24)
+      dut.reset.poke(true.B); dut.clock.step(); dut.reset.poke(false.B)
+      for (run <- 0 until 2) {
+        val input = values(p.elements).map(x => if (run == 0) x else -x - 1)
+        sendTensor(dut.clock, dut.io.in, input)
+        dut.clock.step(17)
+        receiveTensor(dut.clock, dut.io.out, golden(m, p, input, true), 30000, "Grouped Conv")
+        dut.clock.step(3)
+      }
+    }
+  }
+
   for (depth <- Seq(1, 2, 5)) {
     it should s"preserve enabled synchronous signed row-bank storage at depth=$depth" in {
       val lanes = 4

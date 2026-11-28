@@ -22,13 +22,14 @@ class Conv(taps: Int, pipelineParameters: Boolean = false) extends Module {
   private val operands = Reg(chiselTypeOf(io.in.bits))
   private val operandsValid = RegInit(false.B)
   private val resultValid = RegInit(false.B)
-  private val resultLast = RegInit(false.B)
-  private val resultLaneValid = RegInit(false.B)
+  private val resultLast = Reg(Bool())
+  private val resultLaneValid = Reg(Bool())
 
+  // First accepted tap initializes the reduction bias; resultValid owns output metadata.
   // Holds the active reduction's bias.
-  private val groupBias = RegInit(0.S(biasBitWidth.W))
+  private val groupBias = Reg(SInt(biasBitWidth.W))
   // Holds the completed reduction's bias through output acceptance.
-  private val resultBias = RegInit(0.S(biasBitWidth.W))
+  private val resultBias = Reg(SInt(biasBitWidth.W))
 
   private val step = !resultValid || io.out.ready
   // The optional compute token holds a complete operand and its synchronous

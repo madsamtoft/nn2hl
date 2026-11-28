@@ -186,7 +186,7 @@ help:
 	@echo "  reference                  Train/extract, then generate reference vectors"
 	@echo "  reference-only             Generate references from existing artifacts"
 	@echo "  compile-model              Generate FPGA RTL from existing artifacts"
-	@echo "  PIPELINING=0|1             Automatic memory pipelining (default 0)"
+	@echo "  PIPELINING=0|1             Automatic architectural pipelining (default 0)"
 	@echo "  DUALPORT=true PARALLELISM=2  Optional true dual-port activation memory (default false)"
 	@echo "  test-model / test-nodes     Verify existing artifacts and reference vectors"
 	@echo "  test-operators             Run operator suites without training"

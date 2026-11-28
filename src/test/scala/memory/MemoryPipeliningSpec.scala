@@ -5,6 +5,17 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 class MemoryPipeliningSpec extends AnyFlatSpec {
   behavior of "structural memory pipeline selection"
+  it should "add write delivery and topology-local lane controls only at high parallelism" in {
+    for (p <- Seq(1, 2, 4, 8, 16, 32, 64); enabled <- Seq(false, true)) {
+      val plan = MemoryPipelining.architecturalPlan(enabled, p, Seq(p, 1))
+      val selected = enabled && p >= 16
+      assert(plan.fabricWriteDepth == (if (selected) 1 else 0))
+      assert(plan.writeCapacity == (if (selected) 2 else 0))
+      assert(plan.controlGroupSize == (if (selected) 8 else 0))
+    }
+    assert(MemoryPipelining.architecturalPlan(true, 64, Seq(1)).controlLatency == 0)
+    assert(MemoryPipelining.architecturalPlan(true, 64, Seq.empty).writeCapacity == 0)
+  }
   it should "select paired Add operand delivery from aggregate input geometry" in {
     assert(MemoryPipelining.addOperandPlan(true, 16, 8, 8).registered)
     assert(MemoryPipelining.addOperandPlan(true, 8, 16, 16).registered)

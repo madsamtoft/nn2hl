@@ -59,6 +59,7 @@
   ],
   "residual-dispatch": [
     "generator.BankedReadDispatcherSpec",
+    "generator.StageWriteDeliverySpec",
     "generator.BankedSkipDispatcherSpec",
     "generator.BankedMetadataCapacitySpec",
     "generator.SkipMemorySpec",

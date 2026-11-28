@@ -5,7 +5,19 @@ package config
   * has an explicit reservation/commit protocol; this is not arbitrary retiming.
   */
 object MemoryPipelining {
-  val version = 25
+  val version = 26
+  case class ArchitecturalPlan(fabricWriteDepth: Int, controlGroupSize: Int) {
+    def writeCapacity: Int = if (fabricWriteDepth > 0) 2 else 0
+    def controlLatency: Int = if (controlGroupSize > 0) 1 else 0
+    def metadata: String =
+      s"""{"fabric_write_latency":$fabricWriteDepth,"fabric_write_capacity":$writeCapacity,"registered_write_admission":${writeCapacity > 0},"control_group_size":$controlGroupSize,"local_control_latency":$controlLatency}"""
+  }
+  def architecturalPlan(enable: Boolean, lanes: Int, instances: Seq[Int]): ArchitecturalPlan = {
+    require(lanes > 0 && instances.forall(_ > 0))
+    val selected = enable && lanes >= 16 && instances.nonEmpty
+    ArchitecturalPlan(if (selected) 1 else 0,
+      if (selected && instances.exists(_ > 8)) 8 else 0)
+  }
   // Split the measured operand-FIFO read -> Add arithmetic path when the
   // aggregate paired-input width reaches the replicated INT8 P16 footprint.
   val AddOperandBitsBudget = 256L
@@ -204,13 +216,14 @@ object MemoryPipelining {
     val selected = if (parallelism == 1) Plan(false, 0) else plan(enabled, parallelism, banks, 4, capacity, dataWidth)
     val boundaries = selected.boundaries.map(b => s"\"$b\"").mkString("[", ",", "]")
     val control = stageControlPlan(enabled && parallelism > 1, stageInstances)
+    val architecture = architecturalPlan(enabled, parallelism, stageInstances)
     val replay = replayStages.map { case (stage, plan) =>
       s"""{"stage":$stage,"pipeline":${plan.metadata}}"""
     }.mkString("[", ",", "]")
     val operands = operandStages.map { case (stage, plan) =>
       s"""{"stage":$stage,"pipeline":${plan.metadata}}"""
     }.mkString("[", ",", "]")
-    s"""{"version":$version,"enabled":$enabled,"lanes":$parallelism,"banks":$banks,"slots":${if (parallelism == 1) 0 else 4},"capacity":$capacity,"data_width":$dataWidth,"depth":${selected.depth},"stage_count":${selected.boundaries.size},"additional_read_latency":${selected.additionalReadLatency},"additional_write_latency":${selected.additionalWriteLatency},"boundaries":$boundaries,"estimated_read_initialization_terms":${selected.readInitializationTerms},"registered_read_admission":${selected.registerReadAdmission},"registered_write_completion":${selected.registerWriteCompletion},"read_classification_format":"${selected.readClassificationFormat}","candidate_mask_control":${selected.candidateMaskControlMetadata(parallelism, banks, 4)},"estimated_classification_terms":${selected.classificationTerms},"estimated_levels":${selected.estimatedLevels},"estimated_completion_levels":${selected.completionLevels},"ram_response_data_groups":${selected.ramResponseGroups},"estimated_response_connections":${selected.responseConnections},"stage_control":${control.metadata},"result_delivery":${resultStages.map(_.metadata).mkString("[", ",", "]")},"replay_delivery":$replay,"operand_delivery":$operands,"conv_result_addresses_in_logic":${enabled && parallelism > 1 && LogicConvResultAddresses}}"""
+    s"""{"version":$version,"enabled":$enabled,"architecture":${architecture.metadata},"lanes":$parallelism,"banks":$banks,"slots":${if (parallelism == 1) 0 else 4},"capacity":$capacity,"data_width":$dataWidth,"depth":${selected.depth},"stage_count":${selected.boundaries.size},"additional_read_latency":${selected.additionalReadLatency},"additional_write_latency":${selected.additionalWriteLatency},"boundaries":$boundaries,"estimated_read_initialization_terms":${selected.readInitializationTerms},"registered_read_admission":${selected.registerReadAdmission},"registered_write_completion":${selected.registerWriteCompletion},"read_classification_format":"${selected.readClassificationFormat}","candidate_mask_control":${selected.candidateMaskControlMetadata(parallelism, banks, 4)},"estimated_classification_terms":${selected.classificationTerms},"estimated_levels":${selected.estimatedLevels},"estimated_completion_levels":${selected.completionLevels},"ram_response_data_groups":${selected.ramResponseGroups},"estimated_response_connections":${selected.responseConnections},"stage_control":${control.metadata},"result_delivery":${resultStages.map(_.metadata).mkString("[", ",", "]")},"replay_delivery":$replay,"operand_delivery":$operands,"conv_result_addresses_in_logic":${enabled && parallelism > 1 && LogicConvResultAddresses}}"""
   }
 
 }

@@ -69,9 +69,10 @@ class Softmax(inputShape: Seq[Int], axis: Int, reductionWidth: Int, inputWidth: 
   val currentNormalizationSum = RegInit(0.U(sumWidth.W))
 
   // Output register allows stream backpressure during emitOutput.
-  val outputDataReg = RegInit(VecInit(Seq.fill(reductionWidth)(0.S(outputWidth.W))))
-  val outputLaneValidReg = RegInit(VecInit(Seq.fill(reductionWidth)(false.B)))
-  val outputLastReg = RegInit(false.B)
+  // emitCompute initializes the entire payload before emitOutput can expose it.
+  val outputDataReg = Reg(Vec(reductionWidth, SInt(outputWidth.W)))
+  val outputLaneValidReg = Reg(Vec(reductionWidth, Bool()))
+  val outputLastReg = Reg(Bool())
 
   // Arithmetic group/output indices address only reduction state, never TensorMemory.
   val groupIndex = RegInit(0.U(counterWidth(numGroups).W))

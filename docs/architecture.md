@@ -212,6 +212,68 @@ their existing capacity: enlarging them would change reachable full-queue
 backpressure and throughput. The packing queue and lane operand queues lie
 outside this interval and retain their separate capacity/credit rules.
 
+### Automatic architectural pipelining
+
+`PIPELINING=0` disables optional boundaries; `PIPELINING=1` selects aggressive,
+deterministic structural rules in `config.MemoryPipelining`. Version 26 expands
+the enabled setting; there is no separate legacy/aggressive mode. P=1 retains
+its existing scalar path. The emitted `memory-pipeline.json` records decisions,
+latency and capacity; the FPGA identity validator rejects older selections.
+
+| Boundary | Selection / retained contract |
+| --- | --- |
+| Traversal to banked requests | Existing two-entry packing queue, always present; per-lane operand credit spans reservation to scalar acceptance |
+| Fabric requests/returns | Existing geometry-based initialization, classification, bank eligibility, RAM-return capture and response delivery; every internal stage stays within the four fabric reservations |
+| Conv BRAM to MAC | Enabled banked Conv captures operand, weight, bias and flags together after synchronous parameter return; existing replay and snapshot rules remain independent |
+| Add operands / requantized results | Existing aggregate-width rules select paired Add operands and local result registers independently |
+| Stage packet to fabric | Enabled at requested P>=16 for nonempty stage plans; one-cycle forward latency and two shared packet slots, with registered-occupancy admission |
+| Stage control | Existing registered active/running/start selection when multiple stages total more than 128 scalar instances |
+| Lane control | Enabled at P>=16 within stages with more than eight actual lanes; groups follow original lane IDs divided by eight, including pruned/tail assignments |
+
+Stage output packets already carry addresses, data, masks and `last`. Enabled
+high-P delivery adds primary/Skip destination flags and selects payload with
+producer-local packet validity. A valid packet must belong to the running
+stage (checked by assertion); `stageRunning` is no longer a write-payload select
+or capture enable. One shared two-entry queue
+cuts both forward delivery and combinational fabric-ready feedback. Its second
+entry holds the one-cycle stopping allowance; no per-stage wide queues are added.
+Initial tensor loading uses this same ingress queue, adding one forward clock
+there too and keeping load/execute selection upstream of fabric capture.
+Mirrored packets retain independent destination acceptance until both halves
+transfer; later packets cannot overtake a partially accepted head.
+
+Delivery slots are upstream of fabric admission. Each fabric still reserves at
+most four writes from acceptance to physical commit; dispatcher metadata and
+operand credits retain their existing bounds. At most seven packets can occupy
+the stage output register, delivery queue and a destination fabric together
+(1+2+4). No reservation can be reused early. The executor's selected drain
+condition includes delivery emptiness and still waits for every destination's
+physical completion before transferring A/B or Skip ownership.
+
+Local group controls delay reset release and start equally by one clock.
+Shared request and packet owners cancel immediately on stage/hardware reset;
+lane groups finish invalidation one edge later, before their delayed start can
+resume execution. Cores, lane traversals, result queues and address/count state
+use the corresponding local scope. Only the small group active/start registers
+receive preservation attributes, to prevent equivalent-register merging from
+recreating the flat control net. Bank ownership, dispatcher credits and shared
+stage state retain their original immediate resets. Fabric read/response muxes
+and shared queue admission remain global control consumers.
+
+Payload reset removal is independent of pipeline selection: Conv bias/result
+metadata, Linear bias, requantization metadata and Softmax output payloads are
+initialized before valid/FSM ownership exposes them. Fabric needed/arrived and
+write remaining/unissued masks initialize at reservation/preparation and are
+unobservable without slot/candidate ownership. Hardware reset and per-inference
+restart invalidate ownership; neither clears activation RAM. Valid bits, FSMs,
+pointers, counts, credits, reservations and arithmetic accumulators retain reset.
+
+These changes establish transaction boundaries, not placement locality or
+timing closure. The added queue stores two full packets; reset removal reduces
+reset loads but does not itself reduce FF count. Preserved group roots also
+constrain some physical optimization. Compare routed resources and timing under
+identical board constraints before drawing a physical conclusion.
+
 ### Scalar cores and parameter delivery
 
 Timing-oriented residual Add captures primary and Skip operands, mask and last

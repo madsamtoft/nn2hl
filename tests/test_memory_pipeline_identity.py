@@ -14,7 +14,9 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
 
     @staticmethod
     def plan():
-        plan = dict(version=25, conv_result_addresses_in_logic=True, enabled=True, depth=5, stage_count=7, registered_write_completion=True, registered_read_admission=True, read_classification_format="port-lanes",
+        plan = dict(version=26, architecture=dict(fabric_write_latency=1, fabric_write_capacity=2,
+                    registered_write_admission=True, control_group_size=8, local_control_latency=1),
+                    conv_result_addresses_in_logic=True, enabled=True, depth=5, stage_count=7, registered_write_completion=True, registered_read_admission=True, read_classification_format="port-lanes",
                     additional_read_latency=5, additional_write_latency=2, estimated_read_initialization_terms=1920,
                     lanes=32, banks=16, slots=4, data_width=8, ram_response_data_groups=4, estimated_response_connections=16384,
                     candidate_mask_control=MemoryPipelineIdentityTest.mask_control(),
@@ -27,6 +29,24 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
         plan['replay_delivery'] = []
         plan['operand_delivery'] = []
         return plan
+
+    def test_architectural_delivery_requires_coherent_capacity_latency_and_control_identity(self):
+        plan = self.plan()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for patch in (dict(fabric_write_capacity=1), dict(fabric_write_latency=2),
+                          dict(registered_write_admission=False), dict(control_group_size=4),
+                          dict(local_control_latency=0), dict(local_control_latency=True),
+                          dict(registered_write_admission=1)):
+                changed = plan | dict(architecture=plan['architecture'] | patch)
+                (root / 'memory-pipeline.json').write_text(json.dumps(changed))
+                with self.assertRaises(ValueError):
+                    pipeline_identity(root, True)
+            changed = dict(plan)
+            del changed['architecture']
+            (root / 'memory-pipeline.json').write_text(json.dumps(changed))
+            with self.assertRaises(ValueError):
+                pipeline_identity(root, True)
 
     def test_pipeline_identity_is_bound_to_emitted_selection(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -80,8 +80,10 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
     val readCount = RegInit(0.U(slotCountWidth.W))
     val readUsed = RegInit(VecInit(Seq.fill(slots)(false.B)))
     val requests = Reg(Vec(slots, new BankedReadRequest(capacity, parallelism, dataWidth, tagWidth)))
-    val needed = RegInit(VecInit(Seq.fill(slots)(VecInit(Seq.fill(parallelism)(false.B)))))
-    val arrived = RegInit(VecInit(Seq.fill(slots)(VecInit(Seq.fill(parallelism)(false.B)))))
+    // Slot ownership/preparation gates all uses; initialize masks on reservation,
+    // never broadcast hardware/model restart into unowned mask datapaths.
+    val needed = Reg(Vec(slots, Vec(parallelism, Bool())))
+    val arrived = Reg(Vec(slots, Vec(parallelism, Bool())))
     val results = Reg(Vec(slots, Vec(parallelism, SInt(dataWidth.W))))
     // Reserve the full request first, then initialize its lane state from that
     // immutable payload. Uninitialized reservations cannot issue or deliver,
@@ -433,7 +435,7 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
     val writeCount = RegInit(0.U(slotCountWidth.W))
     val writeUsed = RegInit(VecInit(Seq.fill(slots)(false.B)))
     val writes = Reg(Vec(slots, new BankedWriteRequest(capacity, parallelism, dataWidth)))
-    val remaining = RegInit(VecInit(Seq.fill(slots)(VecInit(Seq.fill(parallelism)(false.B)))))
+    val remaining = Reg(Vec(slots, Vec(parallelism, Bool())))
     val writeGrant = Wire(Vec(parallelism, Bool()))
     val writeSelect = Wire(Vec(parallelism, Vec(parallelism, Bool())))
     val writeAddress = Wire(Vec(parallelism, UInt(math.max(1, log2Ceil(capacity)).W)))
@@ -480,7 +482,7 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
         // selection. Unissued tracks command reservations; remaining still
         // tracks physical commits. Neither stage can retire a packet early.
         val writePrepared = RegInit(VecInit(Seq.fill(slots)(false.B)))
-        val unissued = RegInit(VecInit(Seq.fill(slots)(VecInit(Seq.fill(parallelism)(false.B)))))
+        val unissued = Reg(Vec(slots, Vec(parallelism, Bool())))
         val preparingWrite = VecInit((0 until slots).map(s => writeUsed(s) && !writePrepared(s)))
         val consumed = Wire(Vec(parallelism, Vec(slots, Bool())))
         val captured = if (pipelinePlan.registerWriteCompletion) Some(Wire(Vec(parallelism, Bool()))) else None

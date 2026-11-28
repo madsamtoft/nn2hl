@@ -270,6 +270,91 @@ evidence stays unverified: projections/watchdog bounds are not measured cycles,
 synthesis/improved WNS alone is not routed closure/faster execution. Reuse reference
 metadata logic; substantial manifest automation is a separate task.
 
+### Architectural pipeline verification and comparison
+
+`PIPELINING` remains binary: `0` disables optional pipelining, `1` selects the
+aggressive automatic rules, including the high-P write-delivery/control cuts.
+The earlier enabled implementation is no longer a separate selectable mode.
+An old implementation requires its old source revision and cannot be presented
+as a same-revision comparison. Use off/on below for a controlled comparison;
+preserve existing historical enabled reports separately.
+
+Run from the repository root with the tools in [requirements](requirements.md).
+These commands reuse saved artifacts/vectors and do not train, regenerate
+references or program hardware.
+
+```bash
+# Fast planner smoke; the packet/control tests use the bundled Scala simulator.
+sbt 'testOnly memory.MemoryPipeliningSpec -- -z "add write delivery"'
+sbt -Dnn2hl.verify=true 'testOnly generator.StageWriteDeliverySpec'
+
+# Targeted integrated checks: mirrored Add, buffered Conv, stage transitions/reset.
+make_env='CXX=clang++ CFG_CXXFLAGS_PCH_I=-include-pch CFG_GCH_IF_CLANG=.gch'
+env PATH="$HOME/.local/verilator-5.044/bin:$PATH" CC=clang CXX=clang++ \
+  CXXFLAGS=-Wno-unused-command-line-argument MAKEFLAGS="$make_env" \
+  sbt -Dsimulator=verilator -DverilatorJobs=2 -Dnn2hl.verify=true -Dnn2hl.pipelining=1 \
+  'testOnly model.BankedResidualSpec -- -z "P16 dual-port"' \
+  'testOnly model.ParallelConvSpec -- -z "architectural delivery"' \
+  'testOnly model.ParallelExecutionSpec -- -z "registered stage control across stalls and repeated models at P=32 dual=true pool=false"' \
+  'testOnly model.ParallelExecutionSpec -- -z "cancel registered stage control"'
+
+# Small saved-model smoke on the existing integer cohort (one vector per setting).
+make test-model MODEL=simple_mnist TEST_VECTORS=1 PARALLELISM=1 PIPELINING=0
+make test-model MODEL=simple_mnist TEST_VECTORS=1 PARALLELISM=2 PIPELINING=0
+make test-model MODEL=simple_mnist TEST_VECTORS=1 PARALLELISM=4 PIPELINING=0
+make test-model MODEL=simple_mnist TEST_VECTORS=1 PARALLELISM=4 PIPELINING=1
+NN2HL_MODEL_REPEATS=2 make test-model MODEL=simple_mnist TEST_VECTORS=1 \
+  PARALLELISM=16 DUALPORT=true PIPELINING=1
+
+# Complete saved MNIST cohort at P32, plus every expanded node.
+# ModelTopTest repeats the cohort twice without reset. Nodes use integer references.
+mnist_vectors=$(.venv/bin/python -c 'import json; m=json.load(open("verification/vectors/mnist_int8/reference.json")); n=len(m["test_indices"]); assert m["test_indices"] == list(range(n)); print(n)')
+NN2HL_MODEL_REPEATS=2 make test-model test-nodes MODEL=mnist \
+  PARALLELISM=32 DUALPORT=true PIPELINING=1 TEST_VECTORS="$mnist_vectors" \
+  REFERENCE_SOURCE=integer REQUANTIZE_FRACTIONAL_BITS=32 SOFTMAX_FRACTIONAL_BITS=24
+```
+
+The following runs synthesis and implementation for P16/P32, off/on, in a fresh
+comparison directory. Each variant has distinct RTL, checkpoints and reports.
+Keep the checkout/diff, artifacts, vectors, tool version and effective constraints
+fixed until all runs finish. A failed timing gate is retained as a failure; the
+loop continues to collect the other variants and returns nonzero if any failed.
+
+```bash
+mkdir -p build
+comparison=$(mktemp -d build/architectural-pipeline-XXXXXXXX)
+git rev-parse HEAD > "$comparison/revision.txt"
+git diff --binary HEAD > "$comparison/source.diff"
+git ls-files --others --exclude-standard -z -- src/main/scala src/test/scala \
+  | xargs -0 -r sha256sum > "$comparison/untracked-source.sha256"
+failures=0
+for p in 16 32; do
+  for pipeline in 0 1; do
+    make fpga-synth fpga-build MODEL=mnist PARALLELISM="$p" \
+      DUALPORT=true PIPELINING="$pipeline" \
+      FPGA_PART=xc7a200tfbv484-2 FPGA_FAIL_TIMING=1 \
+      REQUANTIZE_FRACTIONAL_BITS=32 SOFTMAX_FRACTIONAL_BITS=24 \
+      FPGA_RTL_DIR="$comparison/p$p/pipeline$pipeline/rtl" \
+      FPGA_BUILD_ROOT="$comparison/p$p/pipeline$pipeline/vivado" \
+      || failures=$((failures + 1))
+  done
+done
+(exit "$failures")
+
+# Optional P64 structural/physical exploration; no assertion of device support.
+make fpga-synth fpga-build MODEL=mnist PARALLELISM=64 DUALPORT=true PIPELINING=1 \
+  FPGA_PART=xc7a200tfbv484-2 FPGA_FAIL_TIMING=1 \
+  REQUANTIZE_FRACTIONAL_BITS=32 SOFTMAX_FRACTIONAL_BITS=24 \
+  FPGA_RTL_DIR="$comparison/p64/pipeline1/rtl" \
+  FPGA_BUILD_ROOT="$comparison/p64/pipeline1/vivado"
+```
+
+Board defaults enforce the same 50→100 MHz PLL, Mini top and clock constraints.
+The commands neither relax synchronous paths nor change arithmetic precision.
+Inspect each variant's `vivado/board/reports/` and logs for actual routed setup
+and hold results, fanout/path families, LUT/FF/DSP/BRAM and slice occupancy.
+Simulation and structural register cuts do not establish routed 100 MHz closure.
+
 ## Persistent project and inspection
 
 ```bash

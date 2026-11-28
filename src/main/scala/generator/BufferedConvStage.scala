@@ -113,76 +113,79 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
     val address = UInt(bits(capacity).W)
     val data = SInt(width.W)
   }
-  val results = activeLaneIds.map(_ => Module(new Queue(new Result, 2)))
+  val laneControls = LaneControlDistribution(activeLaneIds, lanes, pipelining, io.start)
+  val results = activeLaneIds.map(l => withReset(laneControls(l).reset) { Module(new Queue(new Result, 2)) })
   val resultByLane = activeLaneIds.zip(results).toMap
   val weights = ConvParameterBanks.partition(model.parameter(node.weight.name).values, p.outChannels, p.taps, lanes)
   val biases = ConvParameterBanks.partition(model.parameter(node.bias.name).values, p.outChannels, 1, lanes)
   val cores = activeLaneIds.zipWithIndex.map { case (l, i) =>
-    val laneGroups = biases(l).size
-    val core = Module(new ExecutionStage(model, plan, 1, precision, externalConv = true,
-      resultInstances = activeLaneIds.size, pipelining = pipelining))
-    core.suggestName(s"lane_$l")
-    core.io.control.start := io.start && (laneGroups > 0).B
-    core.io.in.valid := currentValid && enabled(i) && !accepted(i)
-    core.io.in.bits.data(0) := currentOperand
-    core.io.in.bits.laneValid(0) := true.B
-    core.io.in.bits.first := currentTap === 0.U
-    core.io.in.bits.endGroup := currentTap === (p.taps - 1).U
-    core.io.in.bits.last := currentPosition === (plane - 1).U &&
-      currentGroup === (laneGroups - 1 max 0).U && core.io.in.bits.endGroup
-    fires(l) := core.io.in.fire
-    core.convParameters.get := 0.U.asTypeOf(core.convParameters.get)
-    if (laneGroups > 0) {
-      val weight = Module(new ParameterMemory(weightBitWidth, weights(l).size,
-        LinearParameterBanks.file(weights(l), weightBitWidth, ConvParameterBanks.directory)))
-      val bias = Module(new ParameterMemory(biasBitWidth, biases(l).size,
-        LinearParameterBanks.file(biases(l), biasBitWidth, ConvParameterBanks.directory)))
-      weight.io.clock := clock; bias.io.clock := clock
-      weight.io.enable := fires(l)
-      weight.io.address := currentGroup * p.taps.U + currentTap
-      bias.io.enable := fires(l) && core.io.in.bits.first
-      bias.io.address := currentGroup
-      core.convParameters.get.weight := weight.io.data.asSInt
-      core.convParameters.get.bias := bias.io.data.asSInt
-      if (replayPlan.registered) {
-        when(fires(l)) { assert(currentGroup < laneGroups.U) }
-      } else {
-        when(fires(l)) { assert(windows.io.group < laneGroups.U) }
+    withReset(laneControls(l).reset) {
+      val laneGroups = biases(l).size
+      val core = Module(new ExecutionStage(model, plan, 1, precision, externalConv = true,
+        resultInstances = activeLaneIds.size, pipelining = pipelining))
+      core.suggestName(s"lane_$l")
+      core.io.control.start := laneControls(l).start && (laneGroups > 0).B
+      core.io.in.valid := currentValid && enabled(i) && !accepted(i)
+      core.io.in.bits.data(0) := currentOperand
+      core.io.in.bits.laneValid(0) := true.B
+      core.io.in.bits.first := currentTap === 0.U
+      core.io.in.bits.endGroup := currentTap === (p.taps - 1).U
+      core.io.in.bits.last := currentPosition === (plane - 1).U &&
+        currentGroup === (laneGroups - 1 max 0).U && core.io.in.bits.endGroup
+      fires(l) := core.io.in.fire
+      core.convParameters.get := 0.U.asTypeOf(core.convParameters.get)
+      if (laneGroups > 0) {
+        val weight = Module(new ParameterMemory(weightBitWidth, weights(l).size,
+          LinearParameterBanks.file(weights(l), weightBitWidth, ConvParameterBanks.directory)))
+        val bias = Module(new ParameterMemory(biasBitWidth, biases(l).size,
+          LinearParameterBanks.file(biases(l), biasBitWidth, ConvParameterBanks.directory)))
+        weight.io.clock := clock; bias.io.clock := clock
+        weight.io.enable := fires(l)
+        weight.io.address := currentGroup * p.taps.U + currentTap
+        bias.io.enable := fires(l) && core.io.in.bits.first
+        bias.io.address := currentGroup
+        core.convParameters.get.weight := weight.io.data.asSInt
+        core.convParameters.get.bias := bias.io.data.asSInt
+        if (replayPlan.registered) {
+          when(fires(l)) { assert(currentGroup < laneGroups.U) }
+        } else {
+          when(fires(l)) { assert(windows.io.group < laneGroups.U) }
+        }
       }
-    }
-    val spatial = RegInit(0.U(bits(plane).W))
-    val channelGroup = RegInit(0.U(bits(laneGroups).W))
-    val count = RegInit(0.U(bits(laneGroups * plane + 1).W))
-    val logicalBase = (channelGroup * lanes.U + l.U) * plane.U
-    val logical = logicalBase + spatial
-    if (pipelining && config.MemoryPipelining.LogicConvResultAddresses) {
-      Seq(logicalBase, logical).foreach { address =>
-        annotate(new ChiselAnnotation { override def toFirrtl: AttributeAnnotation =
-          AttributeAnnotation(address.toTarget, "use_dsp = \"no\"") })
+      val spatial = RegInit(0.U(bits(plane).W))
+      val channelGroup = RegInit(0.U(bits(laneGroups).W))
+      val count = RegInit(0.U(bits(laneGroups * plane + 1).W))
+      val logicalBase = (channelGroup * lanes.U + l.U) * plane.U
+      val logical = logicalBase + spatial
+      if (pipelining && config.MemoryPipelining.LogicConvResultAddresses) {
+        Seq(logicalBase, logical).foreach { address =>
+          annotate(new ChiselAnnotation { override def toFirrtl: AttributeAnnotation =
+            AttributeAnnotation(address.toTarget, "use_dsp = \"no\"") })
+        }
       }
+      val q = results(i)
+      q.io.enq.valid := core.io.out.valid
+      q.io.enq.bits.address := LaneTraversal.physical(logical, plan.output.elements, plan.outputStorage, capacity)
+      q.io.enq.bits.data := core.io.out.bits.data(0)
+      core.io.out.ready := q.io.enq.ready
+      when(core.io.out.fire) {
+        assert(core.io.out.bits.laneValid(0) && count < (laneGroups * plane).U)
+        assert(core.io.out.bits.last === (count === (laneGroups * plane - 1 max 0).U))
+        count := count + 1.U
+        when(channelGroup === (laneGroups - 1 max 0).U) {
+          channelGroup := 0.U; spatial := spatial + 1.U
+        }.otherwise { channelGroup := channelGroup + 1.U }
+      }
+      io.laneInput(l) := fires(l)
+      io.laneOutput(l) := core.io.out.fire
+      io.laneBusy(l) := core.io.control.busy
+      waitTraffic.foreach { t =>
+        t.activation(l) := core.io.control.busy && core.io.in.ready && !core.io.in.valid
+        t.result(l) := core.io.out.stalled
+      }
+      StreamChecks.assertStable(core.io.in)
+      core
     }
-    val q = results(i)
-    q.io.enq.valid := core.io.out.valid
-    q.io.enq.bits.address := LaneTraversal.physical(logical, plan.output.elements, plan.outputStorage, capacity)
-    q.io.enq.bits.data := core.io.out.bits.data(0)
-    core.io.out.ready := q.io.enq.ready
-    when(core.io.out.fire) {
-      assert(core.io.out.bits.laneValid(0) && count < (laneGroups * plane).U)
-      assert(core.io.out.bits.last === (count === (laneGroups * plane - 1 max 0).U))
-      count := count + 1.U
-      when(channelGroup === (laneGroups - 1 max 0).U) {
-        channelGroup := 0.U; spatial := spatial + 1.U
-      }.otherwise { channelGroup := channelGroup + 1.U }
-    }
-    io.laneInput(l) := fires(l)
-    io.laneOutput(l) := core.io.out.fire
-    io.laneBusy(l) := core.io.control.busy
-    waitTraffic.foreach { t =>
-      t.activation(l) := core.io.control.busy && core.io.in.ready && !core.io.in.valid
-      t.result(l) := core.io.out.stalled
-    }
-    StreamChecks.assertStable(core.io.in)
-    core
   }
   parameterTraffic.foreach { t =>
     t.weights := PopCount(fires)
