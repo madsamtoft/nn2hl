@@ -504,7 +504,7 @@ abstract class BankedActivationMemoryBehaviors(
           dut.io.committed.expect(0.U)
           d.step(); dut.io.write.valid.poke(false.B)
           dut.io.enqueued.expect(p.U); dut.io.committed.expect(0.U)
-          for (_ <- 0 until p + 8) {
+          for (_ <- 0 until 2 * p + 8) {
             dut.io.sourceIsB.expect(false.B); dut.io.completed.expect(false.B); d.step()
           }
           dut.io.committed.expect(p.U); dut.io.writeActive.expect(true.B)
@@ -561,6 +561,44 @@ abstract class BankedActivationMemoryBehaviors(
           val d = new Driver(dut, 1, p); d.initialize()
           d.fill(Seq(0 -> -123), load = true)
           d.reads(Vector.tabulate(7)(i => Read(Vector.fill(p)(0), Vector.fill(p)(true), Vector.fill(p)(true), Vector.fill(p)(0), i)), Map(0 -> -123), stall = true)
+        }
+    }
+  }
+
+  for ((p, dual, depth) <- Seq((8, false, 4), (16, true, 4), (32, true, 4), (32, true, 8))
+       if accepts(p, dual)) {
+    it should s"refill conflicting write candidates from registered reservations at P=$p dual=$dual slots=$depth" in {
+      val bankCount = if (dual) p / 2 else p
+      val capacity = p * bankCount + 1
+      test(Verification.withEnabled(true) { new ObservedBankedMemory(capacity, p, depth, dual, pipeline = true) })
+        .withAnnotations(testutil.SimulationBackend.select(Seq.empty, "verilator")) { dut =>
+          val d = new Driver(dut, capacity, p)
+          d.initialize()
+          for (repeat <- 0 until 2) {
+            d.configure(p, load = repeat == 0)
+            d.presentWrite((0 until p).map(l => (l * bankCount) -> (repeat * 1000 + l)), last = true)
+            dut.io.write.valid.poke(true.B); dut.io.write.ready.expect(true.B)
+            d.step(); dut.io.write.valid.poke(false.B)
+            val start = d.writeOps.size
+            var ticks = 0
+            var issues = Vector.empty[Int]
+            while (!dut.io.completed.peek().litToBoolean && ticks < 4 * p + 16) {
+              if ((0 until 2 * p).exists(i => dut.probe.write(i).peek().litToBoolean)) issues :+= ticks
+              d.step(); ticks += 1
+            }
+            dut.io.completed.expect(true.B); dut.io.committed.expect(p.U)
+            assert(d.writeOps.size - start == p)
+            assert(issues.size == bankCount)
+            assert(issues.sliding(2).forall(pair => pair.size < 2 || pair(1) == pair(0) + 2),
+              "A conflicting group must refill only after registered reservation clears")
+            info(s"CONSERVATIVE-WRITE P=$p dual=$dual slots=$depth repeat=$repeat cycles=$ticks issues=${issues.mkString(",")}")
+            d.step()
+            // An empty fabric must never replay stale candidate payloads.
+            for (_ <- 0 until 8) {
+              assert(!(0 until 2 * p).exists(i => dut.probe.write(i).peek().litToBoolean))
+              d.step()
+            }
+          }
         }
     }
   }

@@ -16,7 +16,7 @@ def pipeline_identity(directory, enabled):
     if not path.exists() and not enabled:
         return {}  # Existing disabled artifacts remain readable.
     plan = read_json(path)
-    if plan.get('enabled') is not enabled or plan.get('version') != 26:
+    if plan.get('enabled') is not enabled or plan.get('version') != 27:
         raise ValueError('Memory pipeline selection differs from requested configuration')
     architecture = plan.get('architecture')
     if not isinstance(architecture, dict):
@@ -47,6 +47,9 @@ def pipeline_identity(directory, enabled):
     if (type(admission) is not bool or
             admission != ('bank-eligibility' in boundaries and 'response-delivery' in boundaries)):
         raise ValueError('Invalid memory read admission identity')
+    refill = plan.get('write_candidate_refill_interval')
+    if type(refill) is not int or refill != (2 if 'write-eligibility' in boundaries else 1):
+        raise ValueError('Invalid write candidate refill identity')
     completion = plan.get('registered_write_completion')
     classification = plan.get('read_classification_format')
     groups = plan.get('ram_response_data_groups')

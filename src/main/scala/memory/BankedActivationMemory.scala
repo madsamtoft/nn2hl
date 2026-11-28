@@ -478,9 +478,11 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
         }
       }
       if (pipelinePlan.registerWriteEligibility) {
-        // Separate per-slot port priority/payload preparation from head
-        // selection. Unissued tracks command reservations; remaining still
-        // tracks physical commits. Neither stage can retire a packet early.
+        // Prepare only from registered unissued state. Consuming a group
+        // invalidates its preparation; refill waits one edge for reservation
+        // clears instead of excluding the current candidate combinationally.
+        // Other slots prepare independently. Remaining still tracks physical
+        // commits, so the refill bubble cannot retire or release a packet.
         val writePrepared = RegInit(VecInit(Seq.fill(slots)(false.B)))
         val unissued = Reg(Vec(slots, Vec(parallelism, Bool())))
         val preparingWrite = VecInit((0 until slots).map(s => writeUsed(s) && !writePrepared(s)))
@@ -489,6 +491,9 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
         val portLast = if (pipelinePlan.registerWriteCompletion) Some(Wire(Vec(parallelism, Bool()))) else None
         for (s <- 0 until slots) {
           when(preparingWrite(s)) { writePrepared(s) := true.B }
+          when(VecInit((0 until parallelism).map(b => consumed(b)(s))).asUInt.orR) {
+            writePrepared(s) := false.B
+          }
         }
         for (bank <- 0 until parallelism) {
           val candidates = (0 until slots).map { slot =>
@@ -499,21 +504,16 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
             val writeCandidateLast = if (pipelinePlan.registerWriteCompletion)
               Some(RegInit(false.B).suggestName("writeCandidateLast")) else None
             val lanes = VecInit((0 until parallelism).map { lane =>
-              // Prepare the successor without a grant in its data cone. The
-              // first preparation ignores metadata left by the prior occupant.
-              unissued(slot)(lane) &&
-                !(writePrepared(slot) && writeCandidateValid && writeCandidateLane === lane.U) &&
-                matchesPort(writes(slot).address(lane), lane, bank)
+              unissued(slot)(lane) && matchesPort(writes(slot).address(lane), lane, bank)
             })
             val chosen = PriorityEncoderOH(lanes.asUInt)
-            when(preparingWrite(slot) || consumed(bank)(slot)) {
+            when(preparingWrite(slot)) {
               writeCandidateValid := lanes.asUInt.orR
               writeCandidateLane := OHToUInt(chosen)
               writeCandidateAddress := Mux1H(chosen.asBools, writes(slot).address)
               writeCandidateData := Mux1H(chosen.asBools, writes(slot).data)
-              // Co-capture whether this port's candidate exhausts its lanes.
-              // The current candidate is excluded above when preparing a
-              // successor, independently of the eventual arbitration grant.
+              // All ports co-capture their final-lane status from the same
+              // registered reservation snapshot, including empty ports.
               writeCandidateLast.foreach(_ := !(lanes.asUInt & ~chosen).orR)
             }
             for (lane <- 0 until parallelism) {
@@ -523,19 +523,21 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
             }
             when(io.write.fire && writeTail === slot.U) { writeCandidateValid := false.B }
             Verification {
-              when(writeCandidateValid && running) {
+              when(writePrepared(slot) && writeCandidateValid && running) {
                 assert(writeUsed(slot) && writePrepared(slot), "Write candidate lost slot ownership")
                 assert(unissued(slot)(writeCandidateLane) && remaining(slot)(writeCandidateLane),
                   "Write candidate was already reserved or committed")
                 writeCandidateLast.foreach { last =>
-                  assert(last === !lanes.asUInt.orR, "Write candidate completion metadata is stale")
+                  assert(last === !(lanes.asUInt & ~UIntToOH(writeCandidateLane, parallelism)).orR,
+                    "Write candidate completion metadata is stale")
                 }
               }
             }
             (writeCandidateValid, writeCandidateAddress, writeCandidateData, writeCandidateLane,
               writeCandidateLast.getOrElse(true.B))
           }
-          val valid = running && active && writeUsed(selectionHead) && VecInit(candidates.map(_._1))(selectionHead)
+          val valid = running && active && writeUsed(selectionHead) && writePrepared(selectionHead) &&
+            VecInit(candidates.map(_._1))(selectionHead)
           commandValid(bank) := valid
           captured.foreach(_(bank) := valid)
           portLast.foreach(_(bank) := !valid || VecInit(candidates.map(_._5))(selectionHead))

@@ -106,6 +106,12 @@ operators instead of approximate fused kernels. Use the same seed for matching
 inputs across modes. Hardware compares exactly against the selected source.
 **Node vectors always use integer references**, even in ONNX directories; passing
 nodes does not establish ONNX intermediate equivalence.
+Isolated Add tests read the primary operand from the Add node's saved input and
+the Skip operand from its producer's saved output (or the model input when it is
+the named source). Both files pass the existing strict cohort validation. Add
+runs one production arithmetic core per lane, with the selected operand pipeline;
+its node cycle count measures this paired stream. Full-model and residual suites
+separately verify A/B and Skip memory ownership and scheduling.
 
 A cohort contains canonical `input_000.hex`/`output_000.hex` pairs, subsequent
 indices, `nodes/<sanitized-expanded-node>/input_000.hex` and corresponding outputs,
