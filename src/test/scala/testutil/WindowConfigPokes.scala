@@ -31,9 +31,8 @@ object WindowConfigPokes {
     config.address.outputChannelAddressDelta.poke(v.outputChannelAddressDelta.S)
     config.address.initialCoordinate.poke(v.initialCoordinate.S)
     config.address.kernelResetCoordinateDelta.poke(v.kernelResetCoordinateDelta.S)
-    config.address.outputXCoordinateDelta.poke(v.outputXCoordinateDelta.S)
+    config.address.outputCoordinateDelta.poke(v.outputCoordinateDelta.S)
     config.address.outputYCoordinateXDelta.poke(v.outputYCoordinateXDelta.S)
-    config.address.outputYCoordinateYDelta.poke(v.outputYCoordinateYDelta.S)
     config.output.channelStride.poke(v.outputChannelStride.U)
     config.output.lastPosition.poke(v.lastOutputPosition.U)
   }

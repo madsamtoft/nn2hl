@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.util.log2Ceil
 import interfaces.StreamPort
 
-/** Variable-latency transactions, deliberately separate from TensorReadPort's
+/** Variable-latency read request packet, deliberately separate from TensorReadPort's
   * one-cycle-after-acceptance contract. Masks may be sparse. tag is caller-owned
   * metadata (for example an index into per-lane traversal descriptors).
   */
@@ -16,13 +16,14 @@ class BankedReadRequest(capacity: Int, lanes: Int, width: Int, tagWidth: Int) ex
   val tag = UInt(tagWidth.W)
 }
 
+/** Response packet carrying the values, lane mask, and tag for one read request. */
 class BankedReadResponse(lanes: Int, width: Int, tagWidth: Int) extends Bundle {
   val data = Vec(lanes, SInt(width.W))
   val laneValid = Vec(lanes, Bool())
   val tag = UInt(tagWidth.W)
 }
 
-/** Enabled destinations must be distinct across the configured tensor fill.
+/** Write packet whose enabled destinations must be distinct across the configured tensor fill.
   * last closes the write stream; enqueue is not a physical commit.
   */
 class BankedWriteRequest(capacity: Int, lanes: Int, width: Int) extends Bundle {
