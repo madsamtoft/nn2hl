@@ -7,7 +7,7 @@ import generator._
 import interfaces._
 import org.scalatest.flatspec.AnyFlatSpec
 import testutil.TestUtils.{clampSigned, divideRoundEven}
-import testutil.TestUtils.{sendTensor, receiveTensor}
+import testutil.TestUtils.{expectTensorTransfer, receiveTensor, sendTensor}
 import java.nio.file.Paths
 import chisel3.stage.ChiselStage
 import scala.collection.mutable
@@ -358,6 +358,64 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
       .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         exercise(dut.clock, dut.io, model, 4, dut.metrics, pool = false, stalls = true)
       }
+  }
+
+  for ((p, dual) <- Seq(2 -> false, 4 -> false, 4 -> true)) {
+    it should s"refill buffered MaxPool without read conflicts at P=$p dual=$dual" in {
+      val (channels, height, width) = (3, 5, 15)
+      val outputShape = Seq(channels, height / 2, width / 2)
+      val pool = MaxPoolNode("pool", q, q.copy(tensor = "output"), outputShape,
+        MaxPoolAttributes(Seq(2, 2), Seq(0, 0, 0, 0), Seq(2, 2)))
+      val model = new QuantizedModel("buffered_pool", "test", ParameterFormat("twos_complement", 1),
+        Seq(ModelPort("input", Seq(1, channels, height, width), "int8", None)),
+        Seq(ModelPort("output", 1 +: outputShape, "int8", Some("output"))), Seq(pool),
+        Map("input" -> QuantizationParams(1.0, 0, "int8")), Map.empty)
+      test(Verification.withEnabled(true) {
+        Profiling.withEnabled(true) {
+          new BankedModelExecutor(model, p, NumericalPrecision.Default, dualPortActivation = dual)
+        }
+      }).withAnnotations(if (dual) testutil.SimulationBackend.select(Seq.empty, "verilator")
+        else testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        dut.clock.setTimeout(0)
+        dut.io.out.ready.poke(false.B)
+        val input = Vector.tabulate(channels * height * width)(i => BigInt((i * 37) % 256 - 128))
+        sendTensor(dut.clock, dut.io.in, input)
+        var refillWait = 0
+        while (dut.metrics.get.physicalReads.peek().litValue == 0 && refillWait < 100) {
+          dut.clock.step()
+          refillWait += 1
+        }
+        assert(refillWait < 100, "Expected to reset with a refill in flight")
+        dut.reset.poke(true.B); dut.clock.step(); dut.reset.poke(false.B)
+        for (offset <- Seq(0, 5)) {
+          val data = input.map(v => BigInt((v.toInt + 128 + offset) % 256 - 128))
+          val expected = for (c <- 0 until channels; y <- 0 until height / 2; x <- 0 until width / 2)
+            yield (for (ky <- 0 until 2; kx <- 0 until 2)
+              yield data((c * height + 2 * y + ky) * width + 2 * x + kx)).max
+          sendTensor(dut.clock, dut.io.in, data)
+          val metrics = dut.metrics.get
+          var cycle = 0
+          var packet = 0
+          var reads = 0L
+          while (packet * p < expected.size && cycle < 1000) {
+            val ready = cycle % 11 >= 5
+            dut.io.out.ready.poke(ready.B)
+            metrics.readConflict.expect(false.B)
+            reads += metrics.physicalReads.peek().litValue.toLong
+            if (dut.io.out.valid.peek().litToBoolean) {
+              expectTensorTransfer(dut.io.out, expected, packet)
+              if (ready) packet += 1
+            }
+            dut.clock.step()
+            cycle += 1
+          }
+          assert(packet * p >= expected.size)
+          assert(reads == 5L * expected.size, "Each used activation and each output must be read once")
+          dut.io.status.done.expect(true.B)
+          dut.io.out.ready.poke(false.B)
+        }
+      }
+    }
   }
 
   for (p <- Seq(1, 2, 4, 8)) {

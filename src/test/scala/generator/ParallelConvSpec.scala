@@ -112,6 +112,30 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
       if(tail) clampSigned(divideRoundEven(raw max BigInt(0),65536)-3,8) else raw
     }
 
+  it should "refill buffered MaxPool from channel-spaced Conv output at P=4" in {
+    val geometry = Window(1, 3, 7, 17, 2, 2, 0)
+    val conv = fixture(geometry, tail = false)
+    val pooledShape = Seq(3, 1, 4)
+    val sum = QuantizedTensorSpec("sum", "int32", 32, true, 1.0, 0)
+    val pool = MaxPoolNode("pool", sum, sum.copy(tensor = "pooled"), pooledShape,
+      MaxPoolAttributes(Seq(2, 2), Seq(0, 0, 0, 0), Seq(2, 2)))
+    val model = new QuantizedModel(conv.name, conv.source, conv.parameterFormat, conv.inputs,
+      Seq(ModelPort("pooled", 1 +: pooledShape, "int32", Some("pooled"))),
+      conv.nodes :+ pool, conv.quantization, conv.parameters)
+    assert(ExecutionPlan.build(model).stages.last.inputStorage == StorageLayout.ChannelSpaced(24, 119))
+    val input = values(geometry.elements)
+    val convOutput = golden(conv, geometry, input, tail = false)
+    val expected = for (c <- 0 until 3; x <- 0 until 4)
+      yield Seq(0, 1, 8, 9).map(offset => convOutput(c * 24 + 2 * x + offset)).max
+    test(new ModelExecutor(model, 4)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+      dut.io.in.valid.poke(false.B)
+      dut.io.out.ready.poke(false.B)
+      dut.clock.step()
+      sendTensor(dut.clock, dut.io.in, input)
+      receiveTensor(dut.clock, dut.io.out, expected, 5000)
+    }
+  }
+
   for (depth <- Seq(1, 2, 5)) {
     it should s"preserve enabled synchronous signed row-bank storage at depth=$depth" in {
       val lanes = 4

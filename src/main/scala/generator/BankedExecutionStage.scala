@@ -61,18 +61,36 @@ class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, paralle
   require(parallelism > 0 && isPow2(parallelism))
   val activeLaneIds = BankedExecutionStage.directLaneIds(plan, parallelism)
   val io = IO(new BankedExecutionStageIO(parallelism, capacity, width))
-  val dispatcher = Module(new BankedReadDispatcher(capacity, parallelism, width, readReservations))
-  val started = RegInit(false.B)
-  when(io.start) { started := true.B }
-  io.read <> dispatcher.io.read
-  dispatcher.io.response <> io.response
-  dispatcher.io.requests := 0.U.asTypeOf(dispatcher.io.requests)
+  val bufferedPool = plan.accessPattern match {
+    case p: PoolWindow if parallelism > 1 && BufferedPoolControl.supports(p) =>
+      Some(Module(new BufferedPoolControl(p, parallelism, capacity, width, plan.inputStorage)))
+    case _ => None
+  }
+  val dispatcher = if (bufferedPool.isEmpty)
+    Some(Module(new BankedReadDispatcher(capacity, parallelism, width, readReservations))) else None
+  val started = dispatcher.map { _ =>
+    val running = RegInit(false.B)
+    when(io.start) { running := true.B }
+    running
+  }
+  bufferedPool.foreach { pool =>
+    pool.io.start := io.start
+    io.read <> pool.io.read
+    pool.io.response <> io.response
+  }
+  dispatcher.foreach { dispatch =>
+    io.read <> dispatch.io.read
+    dispatch.io.response <> io.response
+    dispatch.io.requests := 0.U.asTypeOf(dispatch.io.requests)
+  }
+  val operands = bufferedPool.map(_.io.operands).getOrElse(dispatcher.get.io.operands)
+  val readBusy = bufferedPool.map(_.io.busy).getOrElse(dispatcher.get.io.busy)
   io.laneInput := VecInit(Seq.fill(parallelism)(false.B))
   io.laneOutput := VecInit(Seq.fill(parallelism)(false.B))
   io.laneBusy := VecInit(Seq.fill(parallelism)(false.B))
   val waitTraffic = if (Profiling.enabled) Some(IO(Output(new LaneWaitTraffic(parallelism)))) else None
   waitTraffic.foreach(t => t := 0.U.asTypeOf(t))
-  for (l <- 0 until parallelism if !activeLaneIds.contains(l)) dispatcher.io.operands(l).ready := false.B
+  for (l <- 0 until parallelism if !activeLaneIds.contains(l)) operands(l).ready := false.B
 
   class AddressedResult extends Bundle {
     val address = UInt(math.max(1, log2Ceil(capacity)).W)
@@ -112,56 +130,58 @@ class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, paralle
     core.io.control.start := io.start && (assigned > 0).B
     convDelivery match {
       case Some(delivery) =>
-        delivery.io.in(lane) <> dispatcher.io.operands(lane)
+        delivery.io.in(lane) <> operands(lane)
         core.io.in <> delivery.io.out(lane)
         core.convParameters.get := delivery.io.parameters(lane)
       case None =>
-        core.io.in <> dispatcher.io.operands(lane)
+        core.io.in <> operands(lane)
     }
     io.laneInput(lane) := core.io.in.fire
     io.laneOutput(lane) := core.io.out.fire
     io.laneBusy(lane) := core.io.control.busy
     waitTraffic.foreach { t =>
-      t.activation(lane) := core.io.control.busy && core.io.in.ready && !dispatcher.io.operands(lane).valid
+      t.activation(lane) := core.io.control.busy && core.io.in.ready && !operands(lane).valid
       t.result(lane) := core.io.out.stalled
     }
 
-    if (BankedExecutionStage.parallel(plan)) {
-      val traversal = Module(new LaneTraversal(plan.accessPattern, plan.output.elements,
-        lane, parallelism, capacity, width, plan.inputStorage))
-      traversal.io.start := io.start
-      traversal.io.advance := dispatcher.io.advance(lane)
-      dispatcher.io.requests(lane) := traversal.io.request
-    } else {
-      // Compile-time fallback retains the original scalar traversal while using
-      // the shared bank fabric and reserved responses.
-      val tap = Wire(new TraversalRequest(1, capacity, width))
-      plan.accessPattern match {
-        case p: Window =>
-          val traversal = Module(new WindowControl(WindowLimits(Seq(p)), capacity, width))
-          WindowConfig.assign(traversal.io.config, p,
-            plan.inputStorage.channelStride(plan.head.input.shape).getOrElse(p.height * p.width))
-          traversal.io.traversal.start := io.start
-          traversal.io.traversal.advance := dispatcher.io.advance(lane)
-          traversal.io.output.advance := core.io.out.fire
-          tap := traversal.io.traversal.request
-        case p: Sequential =>
-          val traversal = Module(new SequentialTraversal(p, 1, capacity, width, staticLayout = plan.inputStorage))
-          traversal.io.start := io.start
-          traversal.io.advance := dispatcher.io.advance(lane)
-          tap := traversal.io.request
-        case _ => throw new IllegalArgumentException(s"Unsupported scalar fallback: ${plan.head.node.nodeType}")
+    dispatcher.foreach { dispatch =>
+      if (BankedExecutionStage.parallel(plan)) {
+        val traversal = Module(new LaneTraversal(plan.accessPattern, plan.output.elements,
+          lane, parallelism, capacity, width, plan.inputStorage))
+        traversal.io.start := io.start
+        traversal.io.advance := dispatch.io.advance(lane)
+        dispatch.io.requests(lane) := traversal.io.request
+      } else {
+        // Compile-time fallback retains the original scalar traversal while using
+        // the shared bank fabric and reserved responses.
+        val tap = Wire(new TraversalRequest(1, capacity, width))
+        plan.accessPattern match {
+          case p: Window =>
+            val traversal = Module(new WindowControl(WindowLimits(Seq(p)), capacity, width))
+            WindowConfig.assign(traversal.io.config, p,
+              plan.inputStorage.channelStride(plan.head.input.shape).getOrElse(p.height * p.width))
+            traversal.io.traversal.start := io.start
+            traversal.io.traversal.advance := dispatch.io.advance(lane)
+            traversal.io.output.advance := core.io.out.fire
+            tap := traversal.io.traversal.request
+          case p: Sequential =>
+            val traversal = Module(new SequentialTraversal(p, 1, capacity, width, staticLayout = plan.inputStorage))
+            traversal.io.start := io.start
+            traversal.io.advance := dispatch.io.advance(lane)
+            tap := traversal.io.request
+          case _ => throw new IllegalArgumentException(s"Unsupported scalar fallback: ${plan.head.node.nodeType}")
+        }
+        // Legacy traversal descriptors wrap after last; explicitly fence them.
+        val ended = RegInit(false.B)
+        when(io.start) { ended := false.B }
+        when(dispatch.io.advance(lane) && tap.last) { ended := true.B }
+        dispatch.io.requests(lane) := tap
+        dispatch.io.requests(lane).laneValid(0) := tap.laneValid(0) && !ended
       }
-      // Legacy traversal descriptors wrap after last; explicitly fence them.
-      val ended = RegInit(false.B)
-      when(io.start) { ended := false.B }
-      when(dispatcher.io.advance(lane) && tap.last) { ended := true.B }
-      dispatcher.io.requests(lane) := tap
-      dispatcher.io.requests(lane).laneValid(0) := tap.laneValid(0) && !ended
+      // Legacy SequentialTraversal is combinationally valid even before start.
+      // Do not reserve its reset address on the same edge that resets traversal.
+      when(!started.get) { dispatch.io.requests(lane).laneValid(0) := false.B }
     }
-    // Legacy SequentialTraversal is combinationally valid even before start.
-    // Do not reserve its reset address on the same edge that resets traversal.
-    when(!started) { dispatcher.io.requests(lane).laneValid(0) := false.B }
 
     val position = RegInit(work.firstOutput.U(math.max(1, log2Ceil(plan.output.elements + parallelism)).W))
     val count = RegInit(0.U(math.max(1, log2Ceil(plan.output.elements + 1)).W))
@@ -203,13 +223,13 @@ class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, paralle
   results.foreach(_.io.deq.ready := replace && !reset.asBool)
   io.write.valid := packetValid && !reset.asBool
   io.write.bits := packet
-  io.drained := packed === plan.output.elements.U && !packetValid && !dispatcher.io.busy &&
+  io.drained := packed === plan.output.elements.U && !packetValid && !readBusy &&
     !cores.map(_.io.control.busy).reduce(_ || _) && !mask.asUInt.orR
   StreamChecks.assertStable(io.write)
 }
 
-/** Select buffered output-channel scheduling for banked Conv; other operators
-  * retain their scalar-lane traversal. P=1 never enters this boundary.
+/** Select buffered output-channel scheduling for banked Conv and reuse the
+  * direct scalar-lane chains for the remaining operators.
   */
 class BankedExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
                            capacity: Int, width: Int, precision: NumericalPrecision,
