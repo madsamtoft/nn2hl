@@ -202,6 +202,7 @@ help:
 	@echo "  fpga-clock-sim             Mini vendor PLL/reset simulation"
 	@echo "  verify-uart                Verify the programmed Mini against all trusted vectors"
 	@echo "  fpga-verify                Prepare missing data, build, program SRAM and verify"
+	@echo "  fpga-verify-existing       Program existing bitstream and verify existing vectors"
 	@echo "  fpga-sweep                 Prepare each model, then sequential MODELS x PARALLELISMS"
 	@echo "  TEST_VECTORS=10 REFERENCE_SEED=0  Physical preparation defaults; verify all existing vectors"
 	@echo "  UART_PORT=<port> UART_BAUD=115200 FPGA_REPORT_DIR=build/<new-run>"

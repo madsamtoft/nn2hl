@@ -19,6 +19,10 @@ for clock/constraint problems.
 # Existing FPGA image; no programming/reset or artifact/reference generation.
 make verify-uart MODEL=mnist
 
+# Program an existing accepted build, then test all existing trusted vectors.
+# No training, extraction, reference generation, elaboration or FPGA build.
+make fpga-verify-existing MODEL=mnist PARALLELISM=4 DUALPORT=true PIPELINING=0
+
 # Prepare missing data, build/check, program SRAM, verify one configuration.
 make fpga-verify MODEL=mnist PARALLELISM=4
 
@@ -40,7 +44,36 @@ without replacing permanent fixtures.
 
 ### Artifact and reference preparation
 
-`verify-uart` requires existing trusted vectors and never prepares data. Full
+`fpga-verify-existing` uses `fpga-program-only` under the programming/UART lock.
+It validates saved RTL/model identities, dual-port/pipelining selection, build
+receipt, bitstream/checkpoint hashes and routed acceptance before programming.
+It fails on missing or incompatible evidence without preparing data or rebuilding.
+Default paths are the same as `fpga-program-only`; override `FPGA_BUILD_ROOT` and
+`FPGA_RTL_DIR` together for a build saved elsewhere in the repository. Reports
+mark the build `REUSED` and retain its original verification token separately.
+Recovery reloads the same validated bitstream using `fpga-program-only`.
+
+For an explicitly requested sequential SRAM campaign using existing builds:
+
+```bash
+# Defaults match model_sweep.sh: all six models, P=2/4/8/16/32, dual-port, PIPELINING=0.
+./fpga_test_sweep.sh UART_PORT=/dev/ttyUSB0
+
+# Select just the builds to test; both base and quantized model names work.
+MODELS="mnist small_resnet" PARALLELISMS="2 4" DUALPORTS=true PIPELININGS="0 1" \
+  ./fpga_test_sweep.sh UART_PORT=/dev/ttyUSB0 FPGA_RECOVERIES=0
+```
+
+The wrapper continues after failures and returns nonzero if any configuration
+fails. `LOG_DIR` selects a new repository-local directory; otherwise reports go
+under `build/fpga_test_sweep_<timestamp>_<id>/`. Its `summary.md` links each
+configuration's standard Markdown/JSON/CSV reports and UART traces; `summary.tsv`
+and `summary.log` record configuration outcomes, exit codes and durations.
+No pipelining fallback is attempted. Higher P values require their own accepted
+saved build; allowing verification does not establish general physical support.
+
+`verify-uart` and `fpga-verify-existing` require existing trusted vectors and never
+prepare data. Full
 workflows prepare each model before any build:
 
 | Existing state | Action |

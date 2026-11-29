@@ -47,22 +47,32 @@ FPGA_RECOVERIES ?= 1
 
 # Python serializes stages and holds an interprocess lock across programming/UART.
 # Prevent independent root goals from racing when invoked with make -j.
-ifneq ($(filter verify-uart fpga-verify fpga-sweep,$(MAKECMDGOALS)),)
+ifneq ($(filter verify-uart fpga-verify fpga-verify-existing fpga-sweep,$(MAKECMDGOALS)),)
 .NOTPARALLEL:
 endif
-.PHONY: verify-uart fpga-verify fpga-sweep
+.PHONY: verify-uart fpga-verify fpga-verify-existing fpga-sweep
 # The runner clears Make's jobserver/override flags. Preserve selected training
 # options and the Python environment for the existing preparation recipes.
-fpga-verify fpga-sweep: export PYTHON := $(PYTHON)
-fpga-verify fpga-sweep: export PIPELINING := $(PIPELINING)
-fpga-verify fpga-sweep: export DUALPORT := $(DUALPORT)
+fpga-verify fpga-verify-existing fpga-sweep: export PYTHON := $(PYTHON)
+fpga-verify fpga-verify-existing fpga-sweep: export PIPELINING := $(PIPELINING)
+fpga-verify fpga-verify-existing fpga-sweep: export DUALPORT := $(DUALPORT)
+# Preserve programming connection/tool overrides after the runner clears Make flags.
+fpga-verify-existing: export FPGA_RUNTIME := $(FPGA_RUNTIME)
+fpga-verify-existing: export FPGA_VIVADO_LINUX := $(FPGA_VIVADO_LINUX)
+fpga-verify-existing: export FPGA_VIVADO_WINDOWS := $(FPGA_VIVADO_WINDOWS)
+fpga-verify-existing: export FPGA_VIVADO_WSL := $(FPGA_VIVADO_WSL)
+fpga-verify-existing: export FPGA_HW_SERVER := $(FPGA_HW_SERVER)
+fpga-verify-existing: export FPGA_HW_TARGET := $(FPGA_HW_TARGET)
+fpga-verify-existing: export FPGA_HW_DEVICE := $(FPGA_HW_DEVICE)
+fpga-verify-existing: export FPGA_OPENFPGALOADER := $(FPGA_OPENFPGALOADER)
 fpga-verify fpga-sweep: export DATASET := $(DATASET)
 fpga-verify fpga-sweep: export BATCH_SIZE := $(BATCH_SIZE)
 fpga-verify fpga-sweep: export EPOCHS := $(EPOCHS)
 fpga-verify fpga-sweep: export LEARNING_RATE := $(LEARNING_RATE)
 fpga-verify fpga-sweep: export DEVICE := $(DEVICE)
-verify-uart fpga-verify fpga-sweep:
-	$(PYTHON) -m scripts.fpga_verify $(if $(filter verify-uart,$@),uart,$(if $(filter fpga-verify,$@),verify,sweep)) \
+verify-uart fpga-verify fpga-verify-existing fpga-sweep:
+	$(PYTHON) -m scripts.fpga_verify $(if $(filter verify-uart,$@),uart,$(if $(filter fpga-verify-existing,$@),program,$(if $(filter fpga-verify,$@),verify,sweep))) \
+		$(if $(filter fpga-verify-existing,$@),--build-root "$(FPGA_BUILD_ROOT)" --rtl-dir "$(FPGA_RTL_DIR)" --dualport $(DUALPORT)) \
 		--input-mode $(FPGA_INPUT_MODE) $(if $(FPGA_INPUT_CONTRACT),--input-contract $(FPGA_INPUT_CONTRACT)) \
 		$(if $(FPGA_UART_SAMPLES),--samples "$(FPGA_UART_SAMPLES)") $(if $(FPGA_UART_IDENTITY),--identity "$(FPGA_UART_IDENTITY)") \
 		--models $(if $(filter fpga-sweep,$@),$(MODELS),$(MODEL)) \
@@ -71,5 +81,5 @@ verify-uart fpga-verify fpga-sweep:
 		$(if $(strip $(UART_PORT)),--port "$(UART_PORT)") --baud $(UART_BAUD) \
 		--timeout $(UART_TIMEOUT) --stage-timeout $(FPGA_STAGE_TIMEOUT) \
 		--recoveries $(FPGA_RECOVERIES) --requantize $(REQUANTIZE_FRACTIONAL_BITS) --softmax $(SOFTMAX_FRACTIONAL_BITS) \
-		$(if $(filter verify-uart,$@),,--prepare-vectors $(TEST_VECTORS) --prepare-seed $(if $(strip $(REFERENCE_SEED)),$(REFERENCE_SEED),0)) \
+		$(if $(filter fpga-verify fpga-sweep,$@),--prepare-vectors $(TEST_VECTORS) --prepare-seed $(if $(strip $(REFERENCE_SEED)),$(REFERENCE_SEED),0)) \
 		$(if $(strip $(FPGA_REPORT_DIR)),--report-dir "$(FPGA_REPORT_DIR)")
