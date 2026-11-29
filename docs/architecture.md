@@ -212,12 +212,86 @@ their existing capacity: enlarging them would change reachable full-queue
 backpressure and throughput. The packing queue and lane operand queues lie
 outside this interval and retain their separate capacity/credit rules.
 
+### Automatic architectural pipelining
+
+`PIPELINING=0` disables optional boundaries; `PIPELINING=1` selects aggressive,
+deterministic structural rules in `config.MemoryPipelining`. Version 26 expands
+the enabled setting; there is no separate legacy/aggressive mode. P=1 retains
+its existing scalar path. The emitted `memory-pipeline.json` records decisions,
+latency and capacity; the FPGA identity validator rejects older selections.
+
+| Boundary | Selection / retained contract |
+| --- | --- |
+| Traversal to banked requests | Existing two-entry packing queue, always present; per-lane operand credit spans reservation to scalar acceptance |
+| Fabric requests/returns | Existing geometry-based initialization, classification, bank eligibility, RAM-return capture and response delivery; every internal stage stays within the four fabric reservations |
+| Conv BRAM to MAC | Enabled banked Conv captures operand, weight, bias and flags together after synchronous parameter return; existing replay and snapshot rules remain independent |
+| Add operands / requantized results | Existing aggregate-width rules select paired Add operands and local result registers independently |
+| Stage packet to fabric | Enabled at requested P>=16 for nonempty stage plans; one-cycle forward latency and two shared packet slots, with registered-occupancy admission |
+| Stage control | Existing registered active/running/start selection when multiple stages total more than 128 scalar instances |
+| Lane control | Enabled at P>=16 within stages with more than eight actual lanes; groups follow original lane IDs divided by eight, including pruned/tail assignments |
+
+Stage output packets already carry addresses, data, masks and `last`. Enabled
+high-P delivery adds primary/Skip destination flags and selects payload with
+producer-local packet validity. A valid packet must belong to the running
+stage (checked by assertion); `stageRunning` is no longer a write-payload select
+or capture enable. One shared two-entry queue
+cuts both forward delivery and combinational fabric-ready feedback. Its second
+entry holds the one-cycle stopping allowance; no per-stage wide queues are added.
+Initial tensor loading uses this same ingress queue, adding one forward clock
+there too and keeping load/execute selection upstream of fabric capture.
+Mirrored packets retain independent destination acceptance until both halves
+transfer; later packets cannot overtake a partially accepted head.
+
+Delivery slots are upstream of fabric admission. Each fabric still reserves at
+most four writes from acceptance to physical commit; dispatcher metadata and
+operand credits retain their existing bounds. At most seven packets can occupy
+the stage output register, delivery queue and a destination fabric together
+(1+2+4). No reservation can be reused early. The executor's selected drain
+condition includes delivery emptiness and still waits for every destination's
+physical completion before transferring A/B or Skip ownership.
+
+Local group controls delay reset release and start equally by one clock.
+Shared request and packet owners cancel immediately on stage/hardware reset;
+lane groups finish invalidation one edge later, before their delayed start can
+resume execution. Cores, lane traversals, result queues and address/count state
+use the corresponding local scope. Only the small group active/start registers
+receive preservation attributes, to prevent equivalent-register merging from
+recreating the flat control net. Bank ownership, dispatcher credits and shared
+stage state retain their original immediate resets. Fabric read/response muxes
+and shared queue admission remain global control consumers.
+
+Payload reset removal is independent of pipeline selection: Conv bias/result
+metadata, Linear bias, requantization metadata and Softmax output payloads are
+initialized before valid/FSM ownership exposes them. Fabric needed/arrived and
+write remaining/unissued masks initialize at reservation/preparation and are
+unobservable without slot/candidate ownership. Hardware reset and per-inference
+restart invalidate ownership; neither clears activation RAM. Valid bits, FSMs,
+pointers, counts, credits, reservations and arithmetic accumulators retain reset.
+
+These changes establish transaction boundaries, not placement locality or
+timing closure. The added queue stores two full packets; reset removal reduces
+reset loads but does not itself reduce FF count. Preserved group roots also
+constrain some physical optimization. Compare routed resources and timing under
+identical board constraints before drawing a physical conclusion.
+
 ### Scalar cores and parameter delivery
+
+Timing-oriented residual Add captures primary and Skip operands, mask and last
+together before arithmetic when the active instances' aggregate input width is
+at least 256 bits. This elastic input slot adds one clock, retains one pair while
+the output stalls, and resets its ownership with the stage. P=1 and disabled
+pipelining retain the original path; the board sidecar records `operand_delivery`.
 
 `operators.Conv(taps)`/`Linear(inFeatures)` take external `ScalarParameterResponse`.
 A matching weight, plus bias on the first operand, arrives one cycle after input
 acceptance. Conv holds responses; Linear retains capture/commit/drain and exports
 `LinearParameterProgress` feature/consume events.
+
+Timing-oriented banked Conv captures a complete operand/weight/bias/flags token
+after the ROM response and live/held selection. Its valid bit owns the token
+through compute acceptance; stalls hold the whole token and reset cancels its
+ownership. This adds one initial clock, preserves the scalar MAC count and
+arithmetic, and is disabled for the legacy path.
 
 `generator.StoredConv`/`StoredLinear` own P=1 parameter ROMs/global traversal without
 extra registers or address changes; `NodeBuilder` uses these adapters. Banked
@@ -249,17 +323,33 @@ omitted. Results retain destination addresses through lane queues and commit bar
 
 Preparation can overlap replay of the other entry. Release requires accepted final
 tap of the final group. When automatic pipelining selects replay delivery, a
-shared elastic register accepts the complete operand/tap/group/position before
-lane broadcast; this capture transfers ownership out of the snapshot. Each lane
+two-slot shared pipeline accepts the complete operand/tap/group/position before
+lane broadcast. Its front acceptance depends on registered occupancy, with a
+recovery bubble when full; capture transfers ownership out of the snapshot. Each lane
 still accepts the registered token independently, and parameter reads follow that
 lane's acceptance. A pending token prevents stage drain. Registered entry
 ownership prevents MAC-ready feedback
 into cache addressing; a release on the final-capture edge still takes `waitFree`.
+At the named snapshot footprint, per-entry commands capture at most 16 taps with
+local valid/index/data. Publication waits for the final physical register write;
+drain includes both response and command ownership. Payloads need no reset when
+their ownership is invalid. Buffered Conv result-address products and sums use
+`USE_DSP=no` in timing-oriented mode, reserving DSP resources for arithmetic
+without changing address widths, values, latency or operation order.
 P=1 retains `StoredConv`/`WindowControl`; `ConvLaneTraversal`/`ConvParameterDelivery`
 retain direct-window component coverage. The [snapshot](buffered-conv-snapshot-optimization.md),
 [overlap](buffered-conv-overlap-optimization.md) and
 [handover](buffered-conv-handover-optimization.md) reports document successive changes;
 older [parallel Conv](archive/parallel-conv.md) measurements describe the direct-window path.
+
+The [timing-first investigation](../build/timing-first-20261122/REPORT.md) records
+the selection budgets, full pipeline metadata and physical limits. Its selected
+P16 dual-port fabric reuses request storage before range/padding initialization,
+uses local candidate validity, and admits reads from registered occupancy.
+It adds three read clocks and two write clocks over the unpipelined fabric.
+Response reservations remain owned until consumption; physical write completion
+still precedes dependent execution and buffer reuse. The paired-Add and
+empty-only response-capture experiments are not selected.
 
 ### Parameter ROM partitioning
 

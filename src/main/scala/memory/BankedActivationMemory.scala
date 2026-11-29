@@ -80,8 +80,10 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
     val readCount = RegInit(0.U(slotCountWidth.W))
     val readUsed = RegInit(VecInit(Seq.fill(slots)(false.B)))
     val requests = Reg(Vec(slots, new BankedReadRequest(capacity, parallelism, dataWidth, tagWidth)))
-    val needed = RegInit(VecInit(Seq.fill(slots)(VecInit(Seq.fill(parallelism)(false.B)))))
-    val arrived = RegInit(VecInit(Seq.fill(slots)(VecInit(Seq.fill(parallelism)(false.B)))))
+    // Slot ownership/preparation gates all uses; initialize masks on reservation,
+    // never broadcast hardware/model restart into unowned mask datapaths.
+    val needed = Reg(Vec(slots, Vec(parallelism, Bool())))
+    val arrived = Reg(Vec(slots, Vec(parallelism, Bool())))
     val results = Reg(Vec(slots, Vec(parallelism, SInt(dataWidth.W))))
     // Reserve the full request first, then initialize its lane state from that
     // immutable payload. Uninitialized reservations cannot issue or deliver,
@@ -118,8 +120,12 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
       io.response.bits.laneValid := requests(readHead).laneValid
       io.response.bits.tag := requests(readHead).tag
     }
-    io.read.ready := running && sourceFull && (!active || (!loading && !finalQueued)) &&
-      (readCount < slots.U || io.response.fire)
+    // At the wide response boundary, readiness uses retained occupancy only.
+    // A full queue frees credit on consumption, then admits on the next clock;
+    // response readiness cannot feed back through admission into wide payloads.
+    val readSpace = if (pipelinePlan.registerReadAdmission) readCount < slots.U
+      else readCount < slots.U || io.response.fire
+    io.read.ready := running && sourceFull && (!active || (!loading && !finalQueued)) && readSpace
 
     // Seed candidates from registered requests, never from the traversal bus.
     // Reservations include this preparation cycle, even before a bank can issue.
@@ -181,6 +187,11 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
       when(io.read.fire) { p(readTail) := false.B }
     }
 
+    // Local selection may update unowned payload on a reset/restart edge.
+    // Physical issue remains immediately gated by running; all ownership and
+    // pending-valid registers use the existing synchronous reset. Separating
+    // these enables avoids broadcasting restart into every mask/address CE.
+    val selectedCandidate = Wire(Vec(parallelism, Bool()))
     val readGrant = Wire(Vec(parallelism, Bool()))
     val grantSlots = Wire(Vec(parallelism, Vec(slots, Bool())))
     val slotMasks = Wire(Vec(parallelism, Vec(slots, Vec(parallelism, Bool()))))
@@ -217,6 +228,7 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
           // cannot own its lanes. Slot identity is static, not re-encoded.
           val replacing = io.read.fire && readTail === slot.U
           val consumed = readGrant(bank) && grantSlots(bank)(slot)
+          val captureCandidate = selectedCandidate(bank) && grantSlots(bank)(slot)
           val addresses = requests(slot).address
           val lanes = VecInit((0 until parallelism).map { lane =>
             // The first candidate uses all needed lanes; successor preparation
@@ -227,7 +239,7 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
               // exclude the new occupant. This avoids distributing admission to
               // every mask bit's reset pin; valid only qualifies this port/slot.
               readPortEligible.get(bank)(slot)(lane) && !(valid && mask(lane))
-            } else needed(slot)(lane) && !(prepared.get(slot) && mask(lane)) &&
+            } else needed(slot)(lane) && !(valid && mask(lane)) &&
               (if (pipelinePlan.registerReadClassification) {
                 classifiedBanks.get(slot)(lane) === (if (dualPortActivation) bank / 2 else bank).U &&
                   (!dualPortActivation || lane / bankCount == bank % 2).B
@@ -247,7 +259,7 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
           })
           // Hold stalled candidates; refill on consumption without an idle cycle.
           // New slot occupants enter only through registered preparation.
-          when(preparing.get(slot) || consumed) {
+          when(preparing.get(slot) || captureCandidate) {
             valid := lanes.asUInt.orR
             address := nextAddress
             mask := nextMask
@@ -298,12 +310,14 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
       grantSlots(bank) := selected.asBools
       grantAddress(bank) := Mux1H((0 until slots).map(s => selected(s) -> local(s)._2))
       grantMask(bank) := Mux1H((0 until slots).map(s => selected(s) -> slotMasks(bank)(s)))
-      readGrant(bank) := running && candidates.orR
+      selectedCandidate(bank) := candidates.orR
+      readGrant(bank) := running && selectedCandidate(bank)
       when(readGrant(bank)) { assert(PopCount(selected) === 1.U, "Read grant must select one reserved slot") }
       pending(bank) := RegNext(readGrant(bank), false.B)
-      pendingSlot(bank) := RegEnable(OHToUInt(selected).pad(pointerWidth), readGrant(bank))
-      pendingMask(bank) := RegEnable(grantMask(bank), readGrant(bank))
-      val bufferB = RegEnable(sourceIsB, readGrant(bank))
+      val captureIssuePayload = if (pipelinePlan.registerEligibility) selectedCandidate(bank) else readGrant(bank)
+      pendingSlot(bank) := RegEnable(OHToUInt(selected).pad(pointerWidth), captureIssuePayload)
+      pendingMask(bank) := RegEnable(grantMask(bank), captureIssuePayload)
+      val bufferB = RegEnable(sourceIsB, captureIssuePayload)
       responseData(bank) := (if (singleBuffer) {
         if (dualPortActivation) {
           if (bank % 2 == 0) dualBanks(0)(bank / 2).io.q_a else dualBanks(0)(bank / 2).io.q_b
@@ -421,7 +435,7 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
     val writeCount = RegInit(0.U(slotCountWidth.W))
     val writeUsed = RegInit(VecInit(Seq.fill(slots)(false.B)))
     val writes = Reg(Vec(slots, new BankedWriteRequest(capacity, parallelism, dataWidth)))
-    val remaining = RegInit(VecInit(Seq.fill(slots)(VecInit(Seq.fill(parallelism)(false.B)))))
+    val remaining = Reg(Vec(slots, Vec(parallelism, Bool())))
     val writeGrant = Wire(Vec(parallelism, Bool()))
     val writeSelect = Wire(Vec(parallelism, Vec(parallelism, Bool())))
     val writeAddress = Wire(Vec(parallelism, UInt(math.max(1, log2Ceil(capacity)).W)))
@@ -464,17 +478,22 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
         }
       }
       if (pipelinePlan.registerWriteEligibility) {
-        // Separate per-slot port priority/payload preparation from head
-        // selection. Unissued tracks command reservations; remaining still
-        // tracks physical commits. Neither stage can retire a packet early.
+        // Prepare only from registered unissued state. Consuming a group
+        // invalidates its preparation; refill waits one edge for reservation
+        // clears instead of excluding the current candidate combinationally.
+        // Other slots prepare independently. Remaining still tracks physical
+        // commits, so the refill bubble cannot retire or release a packet.
         val writePrepared = RegInit(VecInit(Seq.fill(slots)(false.B)))
-        val unissued = RegInit(VecInit(Seq.fill(slots)(VecInit(Seq.fill(parallelism)(false.B)))))
+        val unissued = Reg(Vec(slots, Vec(parallelism, Bool())))
         val preparingWrite = VecInit((0 until slots).map(s => writeUsed(s) && !writePrepared(s)))
         val consumed = Wire(Vec(parallelism, Vec(slots, Bool())))
         val captured = if (pipelinePlan.registerWriteCompletion) Some(Wire(Vec(parallelism, Bool()))) else None
         val portLast = if (pipelinePlan.registerWriteCompletion) Some(Wire(Vec(parallelism, Bool()))) else None
         for (s <- 0 until slots) {
           when(preparingWrite(s)) { writePrepared(s) := true.B }
+          when(VecInit((0 until parallelism).map(b => consumed(b)(s))).asUInt.orR) {
+            writePrepared(s) := false.B
+          }
         }
         for (bank <- 0 until parallelism) {
           val candidates = (0 until slots).map { slot =>
@@ -485,21 +504,16 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
             val writeCandidateLast = if (pipelinePlan.registerWriteCompletion)
               Some(RegInit(false.B).suggestName("writeCandidateLast")) else None
             val lanes = VecInit((0 until parallelism).map { lane =>
-              // Prepare the successor without a grant in its data cone. The
-              // first preparation ignores metadata left by the prior occupant.
-              unissued(slot)(lane) &&
-                !(writePrepared(slot) && writeCandidateValid && writeCandidateLane === lane.U) &&
-                matchesPort(writes(slot).address(lane), lane, bank)
+              unissued(slot)(lane) && matchesPort(writes(slot).address(lane), lane, bank)
             })
             val chosen = PriorityEncoderOH(lanes.asUInt)
-            when(preparingWrite(slot) || consumed(bank)(slot)) {
+            when(preparingWrite(slot)) {
               writeCandidateValid := lanes.asUInt.orR
               writeCandidateLane := OHToUInt(chosen)
               writeCandidateAddress := Mux1H(chosen.asBools, writes(slot).address)
               writeCandidateData := Mux1H(chosen.asBools, writes(slot).data)
-              // Co-capture whether this port's candidate exhausts its lanes.
-              // The current candidate is excluded above when preparing a
-              // successor, independently of the eventual arbitration grant.
+              // All ports co-capture their final-lane status from the same
+              // registered reservation snapshot, including empty ports.
               writeCandidateLast.foreach(_ := !(lanes.asUInt & ~chosen).orR)
             }
             for (lane <- 0 until parallelism) {
@@ -509,19 +523,21 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
             }
             when(io.write.fire && writeTail === slot.U) { writeCandidateValid := false.B }
             Verification {
-              when(writeCandidateValid && running) {
+              when(writePrepared(slot) && writeCandidateValid && running) {
                 assert(writeUsed(slot) && writePrepared(slot), "Write candidate lost slot ownership")
                 assert(unissued(slot)(writeCandidateLane) && remaining(slot)(writeCandidateLane),
                   "Write candidate was already reserved or committed")
                 writeCandidateLast.foreach { last =>
-                  assert(last === !lanes.asUInt.orR, "Write candidate completion metadata is stale")
+                  assert(last === !(lanes.asUInt & ~UIntToOH(writeCandidateLane, parallelism)).orR,
+                    "Write candidate completion metadata is stale")
                 }
               }
             }
             (writeCandidateValid, writeCandidateAddress, writeCandidateData, writeCandidateLane,
               writeCandidateLast.getOrElse(true.B))
           }
-          val valid = running && active && writeUsed(selectionHead) && VecInit(candidates.map(_._1))(selectionHead)
+          val valid = running && active && writeUsed(selectionHead) && writePrepared(selectionHead) &&
+            VecInit(candidates.map(_._1))(selectionHead)
           commandValid(bank) := valid
           captured.foreach(_(bank) := valid)
           portLast.foreach(_(bank) := !valid || VecInit(candidates.map(_._5))(selectionHead))

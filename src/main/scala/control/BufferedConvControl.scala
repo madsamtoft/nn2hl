@@ -11,7 +11,8 @@ import memory._
   * independent of circular-slot numbering. All counters advance on acceptance.
   */
 class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
-                          storage: StorageLayout, inputWidth: Int) extends Module {
+                          storage: StorageLayout, inputWidth: Int,
+                          pipelineSnapshot: Boolean = false) extends Module {
   require(lanes >= 2 && isPow2(lanes))
   require(inputWidth > 0 && inputWidth <= width)
   private def bits(n: Int): Int = math.max(1, log2Ceil(n max 1))
@@ -52,7 +53,7 @@ class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
   val prepared = RegInit(VecInit(Seq.fill(2)(false.B)))
   val prepareEntry = RegInit(false.B)
   val replayEntry = RegInit(false.B)
-  val cache = Module(new ConvWindowStorage(p, lanes, inputWidth))
+  val cache = Module(new ConvWindowStorage(p, lanes, inputWidth, pipelineSnapshot))
   val top = (oy * p.stride.U).zext - p.padding.S
   val row = top + scan.zext
   val rowInside = row >= 0.S && row < p.height.S
@@ -132,6 +133,11 @@ class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
   cache.io.snapshotIndex := responseIndex
   cache.io.snapshotData := Mux(responseInside, cache.io.readData, 0.S)
   cache.io.tap := tap
+  // Snapshot commands commit one clock after local capture when selected.
+  // Publish ownership on that physical write edge, never the command edge.
+  val snapshotCommit = if (pipelineSnapshot) RegNext(snapshotPending, false.B) else snapshotPending
+  val commitIndex = if (pipelineSnapshot) RegEnable(responseIndex, snapshotPending) else responseIndex
+  val commitEntry = if (pipelineSnapshot) RegEnable(responseEntry, snapshotPending) else responseEntry
   when(issueSnapshot) {
     when(inside) { assert(matches.asUInt.orR, "Window row must be loaded before snapshot") }
     when(index === (p.taps - 1).U) {
@@ -148,8 +154,8 @@ class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
   }
   // Publish only after the final capture edge. There are no outstanding local
   // reads when the producer advances coordinates or starts refilling new rows.
-  when(snapshotPending && !reset.asBool && responseIndex === (p.taps - 1).U) {
-    prepared(responseEntry) := true.B
+  when(snapshotCommit && !reset.asBool && commitIndex === (p.taps - 1).U) {
+    prepared(commitEntry) := true.B
     prepareEntry := !prepareEntry
     when(ox === (p.outputWidth - 1).U && oy === (p.outputHeight - 1).U) {
       state := done
@@ -173,7 +179,7 @@ class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
   io.operand := cache.io.operand
   io.tap := tap; io.group := group; io.position := position
   io.drained := state === done && !prepared.asUInt.orR &&
-    !snapshotPending && !metadata.io.deq.valid
+    !snapshotPending && !snapshotCommit && !metadata.io.deq.valid
   when(io.valid && io.advance) {
     when(tap === (p.taps - 1).U) {
       tap := 0.U
@@ -193,7 +199,7 @@ class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
       assert(!prepared(responseEntry), "Snapshot capture cannot overwrite a ready entry")
       assert(!io.valid || responseEntry =/= replayEntry, "Snapshot capture cannot overwrite replay")
     }
-    when(snapshotPending && responseIndex === (p.taps - 1).U && !reset.asBool) {
+    when(snapshotCommit && commitIndex === (p.taps - 1).U && !reset.asBool) {
       assert(state === snapshotDrain)
     }
     assert(!(cache.io.read && cache.io.write), "Row refill and snapshot RAM reads remain exclusive")

@@ -12,7 +12,7 @@ import config.HardwareConfig._
   * The completed MAC result is consumed while the next window starts.
   * last marks the final assigned window, independent of its global identity.
   */
-class Conv(taps: Int) extends Module {
+class Conv(taps: Int, pipelineParameters: Boolean = false) extends Module {
   require(taps > 0)
   require(activationBitWidth == weightBitWidth)
   val io = IO(new TraversalOperatorIO(1, activationBitWidth, accumulatorBitWidth))
@@ -22,23 +22,29 @@ class Conv(taps: Int) extends Module {
   private val operands = Reg(chiselTypeOf(io.in.bits))
   private val operandsValid = RegInit(false.B)
   private val resultValid = RegInit(false.B)
-  private val resultLast = RegInit(false.B)
-  private val resultLaneValid = RegInit(false.B)
+  private val resultLast = Reg(Bool())
+  private val resultLaneValid = Reg(Bool())
 
+  // First accepted tap initializes the reduction bias; resultValid owns output metadata.
   // Holds the active reduction's bias.
-  private val groupBias = RegInit(0.S(biasBitWidth.W))
+  private val groupBias = Reg(SInt(biasBitWidth.W))
   // Holds the completed reduction's bias through output acceptance.
-  private val resultBias = RegInit(0.S(biasBitWidth.W))
+  private val resultBias = Reg(SInt(biasBitWidth.W))
 
   private val step = !resultValid || io.out.ready
-  io.in.ready := step
+  // The optional compute token holds a complete operand and its synchronous
+  // parameter response. ROM selection and stalled-response muxing end here,
+  // before the MAC/bias datapath; no arithmetic unit is duplicated.
+  private val computeValid = if (pipelineParameters) Some(RegInit(false.B)) else None
+  private val computeReady = computeValid.map(v => !v || step).getOrElse(step)
+  io.in.ready := (if (pipelineParameters) !operandsValid || computeReady else step)
   val weightRead = parameters.weight
   val biasRead = parameters.bias
 
   private val parametersHeld = RegInit(false.B)
   private val savedWeight = Reg(SInt(weightBitWidth.W))
   private val savedBias = Reg(SInt(biasBitWidth.W))
-  private val capture = operandsValid && !step && !parametersHeld
+  private val capture = operandsValid && !computeReady && !parametersHeld
 
   // Preserve a parameter response if output backpressure freezes its operand.
   when(capture) {
@@ -46,17 +52,22 @@ class Conv(taps: Int) extends Module {
     savedBias := biasRead
     parametersHeld := true.B
   }
-  private val weight = Mux(parametersHeld, savedWeight, weightRead)
-  private val bias = Mux(parametersHeld, savedBias, biasRead)
-  private val activation = operands.data(0)
-  private val macEnable = step && operandsValid && operands.laneValid(0)
-  private val startGroup = step && operandsValid && operands.first
-  private val finishGroup = step && operandsValid && operands.endGroup
+  private val selectedWeight = Mux(parametersHeld, savedWeight, weightRead)
+  private val selectedBias = Mux(parametersHeld, savedBias, biasRead)
+  private val computeOperands = if (pipelineParameters) RegEnable(operands, computeReady && operandsValid) else operands
+  private val weight = if (pipelineParameters) RegEnable(selectedWeight, computeReady && operandsValid) else selectedWeight
+  private val bias = if (pipelineParameters) RegEnable(selectedBias, computeReady && operandsValid) else selectedBias
+  private val valid = computeValid.getOrElse(operandsValid)
+  private val activation = computeOperands.data(0)
+  private val macEnable = step && valid && computeOperands.laneValid(0)
+  private val startGroup = step && valid && computeOperands.first
+  private val finishGroup = step && valid && computeOperands.endGroup
+  computeValid.foreach { v => when(computeReady) { v := operandsValid } }
 
   val mac = Module(new MAC(activationBitWidth, accumulatorBitWidth))
   mac.io.xInput := activation
   mac.io.yInput := weight
-  mac.io.first := operands.first
+  mac.io.first := computeOperands.first
   mac.io.enable := macEnable
 
   io.out.valid := resultValid
@@ -64,25 +75,24 @@ class Conv(taps: Int) extends Module {
   io.out.bits.laneValid(0) := resultLaneValid
   io.out.bits.last := resultLast
 
-  when(step) {
-    parametersHeld := false.B
+  when(computeReady) { parametersHeld := false.B }
+  when(io.in.ready) {
     operandsValid := io.in.fire
 
     when(io.in.fire) {
       operands := io.in.bits
     }
-
-    resultValid := operandsValid && operands.endGroup
   }
+  when(step) { resultValid := valid && computeOperands.endGroup }
 
   when(startGroup) {
     groupBias := bias
   }
 
   when(finishGroup) {
-    resultBias := Mux(operands.first, bias, groupBias)
-    resultLaneValid := operands.laneValid(0)
-    resultLast := operands.last
+    resultBias := Mux(computeOperands.first, bias, groupBias)
+    resultLaneValid := computeOperands.laneValid(0)
+    resultLast := computeOperands.last
   }
 
   when(io.in.fire) {

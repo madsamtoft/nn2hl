@@ -30,10 +30,11 @@ object NodeBuilder {
   def buildTraversalNode(model: QuantizedModel, node: ModelNode, input: TraversalTensor,
                          parallelism: Int, precision: NumericalPrecision,
                          linearLane: Option[LinearLane] = None,
-                         convParameters: Option[ScalarParameterResponse] = None): StreamTensor = {
+                         convParameters: Option[ScalarParameterResponse] = None,
+                         pipelineConvParameters: Boolean = false): StreamTensor = {
     require(input.lanes == parallelism)
     node match {
-      case n: ConvNode => buildConv(model, n, input, convParameters)
+      case n: ConvNode => buildConv(model, n, input, convParameters, pipelineConvParameters)
       case n: LinearNode => buildLinear(model, n, input, linearLane)
       case n: MaxPoolNode => buildMaxPool(n, input)
       case n: SoftmaxNode => buildSoftMax(n, input, precision)
@@ -55,7 +56,7 @@ object NodeBuilder {
   }
 
   private def buildConv(model: QuantizedModel, node: ConvNode, input: TraversalTensor,
-                        parameters: Option[ScalarParameterResponse]): StreamTensor = {
+                        parameters: Option[ScalarParameterResponse], pipelineParameters: Boolean): StreamTensor = {
     require(input.bitWidth == node.input.bits, s"Conv '${node.name}' expects ${node.input.bits}-bit input, got ${input.bitWidth}-bit")
     require(input.shape.length == 3, s"Conv expects input shape [C, H, W], got ${input.shape.mkString("[", ", ", "]")}")
     val inChannels = input.shape(0)
@@ -101,7 +102,7 @@ object NodeBuilder {
           weightData, biasData))
         connectTraversalOperator(input, conv.io.in, conv.io.out, outputShape, node.accumulator.bits)
       case Some(response) =>
-        val conv = Module(new Conv(inChannels * kernelSize * kernelSize))
+        val conv = Module(new Conv(inChannels * kernelSize * kernelSize, pipelineParameters))
         conv.parameters := response
         connectTraversalOperator(input, conv.io.in, conv.io.out, outputShape, node.accumulator.bits)
     }

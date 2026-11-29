@@ -67,8 +67,6 @@ class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, paralle
   skipRead.foreach(_ <> dispatcher.skipRead.get)
   skipResponse.foreach(dispatcher.skipResponse.get <> _)
   dispatcher.skipAddresses.foreach(_ := 0.U.asTypeOf(dispatcher.skipAddresses.get))
-  val started = RegInit(false.B)
-  when(io.start) { started := true.B }
   io.read <> dispatcher.io.read
   dispatcher.io.response <> io.response
   dispatcher.io.requests := 0.U.asTypeOf(dispatcher.io.requests)
@@ -83,7 +81,14 @@ class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, paralle
     val address = UInt(math.max(1, log2Ceil(capacity)).W)
     val data = SInt(width.W)
   }
-  val results = activeLaneIds.map(_ => Module(new Queue(new AddressedResult, 2)))
+  val laneControls = LaneControlDistribution(activeLaneIds, parallelism, pipelining, io.start)
+  val sharedStarted = if (config.MemoryPipelining.architecturalPlan(pipelining, parallelism,
+    Seq(activeLaneIds.size)).controlGroupSize == 0) {
+    val started = RegInit(false.B)
+    when(io.start) { started := true.B }
+    Some(started)
+  } else None
+  val results = activeLaneIds.map(l => withReset(laneControls(l).reset) { Module(new Queue(new AddressedResult, 2)) })
   val resultByLane = activeLaneIds.zip(results).toMap
   val convDelivery = plan.head.node match {
     case n: ConvNode if BankedExecutionStage.parallel(plan) => Some(Module(new ConvParameterDelivery(plan.accessPattern.asInstanceOf[Window],
@@ -103,96 +108,103 @@ class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, paralle
     convDelivery.foreach(d => t := d.traffic.get)
   }
   val cores = activeLaneIds.zip(results).map { case (lane, q) =>
-    val linearLane = plan.head.node match {
-      case _: LinearNode => Some(LinearLane(lane, parallelism))
-      case _ => None
-    }
-    val core = Module(new ExecutionStage(model, plan, 1, precision, linearLane, convDelivery.nonEmpty,
-      resultInstances = activeLaneIds.size, pipelining = pipelining))
-    core.suggestName(s"lane_$lane")
-    val work = if (BankedExecutionStage.parallel(plan))
-      plan.laneWork(lane, parallelism)
-      else LaneWork(0, 1, plan.output.elements)
-    val assigned = work.outputs
-    core.io.control.start := io.start && (assigned > 0).B
-    convDelivery match {
-      case Some(delivery) =>
-        delivery.io.in(lane) <> dispatcher.io.operands(lane)
-        core.io.in <> delivery.io.out(lane)
-        core.convParameters.get := delivery.io.parameters(lane)
-      case None =>
-        core.io.in <> dispatcher.io.operands(lane)
-    }
-    core.skipData.foreach(_ := dispatcher.skipData.get(lane))
-    if (plan.readSkip) {
-      val skipTraversal = Module(new LaneTraversal(plan.accessPattern, plan.output.elements,
-        lane, parallelism, capacity, width, plan.skipStorage.get))
-      skipTraversal.io.start := io.start
-      skipTraversal.io.advance := dispatcher.io.advance(lane)
-      dispatcher.skipAddresses.get(lane) := skipTraversal.io.request.address(0)
-      when(started) {
-        assert(skipTraversal.io.request.last === dispatcher.io.requests(lane).last,
-          "Add operand traversals must advance together")
+    withReset(laneControls(lane).reset) {
+      val started = sharedStarted.getOrElse {
+        val local = RegInit(false.B)
+        when(laneControls(lane).start) { local := true.B }
+        local
       }
-    }
-    io.laneInput(lane) := core.io.in.fire
-    io.laneOutput(lane) := core.io.out.fire
-    io.laneBusy(lane) := core.io.control.busy
-    waitTraffic.foreach { t =>
-      t.activation(lane) := core.io.control.busy && core.io.in.ready && !dispatcher.io.operands(lane).valid
-      t.result(lane) := core.io.out.stalled
-    }
-
-    if (BankedExecutionStage.parallel(plan)) {
-      val traversal = Module(new LaneTraversal(plan.accessPattern, plan.output.elements,
-        lane, parallelism, capacity, width, plan.inputStorage))
-      traversal.io.start := io.start
-      traversal.io.advance := dispatcher.io.advance(lane)
-      dispatcher.io.requests(lane) := traversal.io.request
-    } else {
-      // Compile-time fallback retains the original scalar traversal while using
-      // the shared bank fabric and reserved responses.
-      val tap = Wire(new TraversalRequest(1, capacity, width))
-      plan.accessPattern match {
-        case p: Window =>
-          val traversal = Module(new WindowControl(WindowLimits(Seq(p)), capacity, width))
-          WindowConfig.assign(traversal.io.config, p,
-            plan.inputStorage.channelStride(plan.head.input.shape).getOrElse(p.height * p.width))
-          traversal.io.traversal.start := io.start
-          traversal.io.traversal.advance := dispatcher.io.advance(lane)
-          traversal.io.output.advance := core.io.out.fire
-          tap := traversal.io.traversal.request
-        case p: Sequential =>
-          val traversal = Module(new SequentialTraversal(p, 1, capacity, width, staticLayout = plan.inputStorage))
-          traversal.io.start := io.start
-          traversal.io.advance := dispatcher.io.advance(lane)
-          tap := traversal.io.request
-        case _ => throw new IllegalArgumentException(s"Unsupported scalar fallback: ${plan.head.node.nodeType}")
+      val linearLane = plan.head.node match {
+        case _: LinearNode => Some(LinearLane(lane, parallelism))
+        case _ => None
       }
-      // Legacy traversal descriptors wrap after last; explicitly fence them.
-      val ended = RegInit(false.B)
-      when(io.start) { ended := false.B }
-      when(dispatcher.io.advance(lane) && tap.last) { ended := true.B }
-      dispatcher.io.requests(lane) := tap
-      dispatcher.io.requests(lane).laneValid(0) := tap.laneValid(0) && !ended
-    }
-    // Legacy SequentialTraversal is combinationally valid even before start.
-    // Do not reserve its reset address on the same edge that resets traversal.
-    when(!started) { dispatcher.io.requests(lane).laneValid(0) := false.B }
+      val core = Module(new ExecutionStage(model, plan, 1, precision, linearLane, convDelivery.nonEmpty,
+        resultInstances = activeLaneIds.size, pipelining = pipelining))
+      core.suggestName(s"lane_$lane")
+      val work = if (BankedExecutionStage.parallel(plan))
+        plan.laneWork(lane, parallelism)
+        else LaneWork(0, 1, plan.output.elements)
+      val assigned = work.outputs
+      core.io.control.start := laneControls(lane).start && (assigned > 0).B
+      convDelivery match {
+        case Some(delivery) =>
+          delivery.io.in(lane) <> dispatcher.io.operands(lane)
+          core.io.in <> delivery.io.out(lane)
+          core.convParameters.get := delivery.io.parameters(lane)
+        case None =>
+          core.io.in <> dispatcher.io.operands(lane)
+      }
+      core.skipData.foreach(_ := dispatcher.skipData.get(lane))
+      if (plan.readSkip) {
+        val skipTraversal = Module(new LaneTraversal(plan.accessPattern, plan.output.elements,
+          lane, parallelism, capacity, width, plan.skipStorage.get))
+        skipTraversal.io.start := laneControls(lane).start
+        skipTraversal.io.advance := dispatcher.io.advance(lane)
+        dispatcher.skipAddresses.get(lane) := skipTraversal.io.request.address(0)
+        when(started) {
+          assert(skipTraversal.io.request.last === dispatcher.io.requests(lane).last,
+            "Add operand traversals must advance together")
+        }
+      }
+      io.laneInput(lane) := core.io.in.fire
+      io.laneOutput(lane) := core.io.out.fire
+      io.laneBusy(lane) := core.io.control.busy
+      waitTraffic.foreach { t =>
+        t.activation(lane) := core.io.control.busy && core.io.in.ready && !dispatcher.io.operands(lane).valid
+        t.result(lane) := core.io.out.stalled
+      }
 
-    val position = RegInit(work.firstOutput.U(math.max(1, log2Ceil(plan.output.elements + parallelism)).W))
-    val count = RegInit(0.U(math.max(1, log2Ceil(plan.output.elements + 1)).W))
-    q.io.enq.valid := core.io.out.valid
-    q.io.enq.bits.address := LaneTraversal.physical(position, plan.output.elements, plan.outputStorage, capacity)
-    q.io.enq.bits.data := core.io.out.bits.data(0)
-    core.io.out.ready := q.io.enq.ready
-    when(core.io.out.fire) {
-      assert(core.io.out.bits.laneValid(0) && count < assigned.U)
-      assert(core.io.out.bits.last === (count === (assigned - 1 max 0).U), "Lane-local final result mismatch")
-      position := position + work.outputStride.U
-      count := count + 1.U
+      if (BankedExecutionStage.parallel(plan)) {
+        val traversal = Module(new LaneTraversal(plan.accessPattern, plan.output.elements,
+          lane, parallelism, capacity, width, plan.inputStorage))
+        traversal.io.start := laneControls(lane).start
+        traversal.io.advance := dispatcher.io.advance(lane)
+        dispatcher.io.requests(lane) := traversal.io.request
+      } else {
+        // Compile-time fallback retains the original scalar traversal while using
+        // the shared bank fabric and reserved responses.
+        val tap = Wire(new TraversalRequest(1, capacity, width))
+        plan.accessPattern match {
+          case p: Window =>
+            val traversal = Module(new WindowControl(WindowLimits(Seq(p)), capacity, width))
+            WindowConfig.assign(traversal.io.config, p,
+              plan.inputStorage.channelStride(plan.head.input.shape).getOrElse(p.height * p.width))
+            traversal.io.traversal.start := laneControls(lane).start
+            traversal.io.traversal.advance := dispatcher.io.advance(lane)
+            traversal.io.output.advance := core.io.out.fire
+            tap := traversal.io.traversal.request
+          case p: Sequential =>
+            val traversal = Module(new SequentialTraversal(p, 1, capacity, width, staticLayout = plan.inputStorage))
+            traversal.io.start := laneControls(lane).start
+            traversal.io.advance := dispatcher.io.advance(lane)
+            tap := traversal.io.request
+          case _ => throw new IllegalArgumentException(s"Unsupported scalar fallback: ${plan.head.node.nodeType}")
+        }
+        // Legacy traversal descriptors wrap after last; explicitly fence them.
+        val ended = RegInit(false.B)
+        when(laneControls(lane).start) { ended := false.B }
+        when(dispatcher.io.advance(lane) && tap.last) { ended := true.B }
+        dispatcher.io.requests(lane) := tap
+        dispatcher.io.requests(lane).laneValid(0) := tap.laneValid(0) && !ended
+      }
+      // Legacy SequentialTraversal is combinationally valid even before start.
+      // Do not reserve its reset address on the same edge that resets traversal.
+      when(!started) { dispatcher.io.requests(lane).laneValid(0) := false.B }
+
+      val position = RegInit(work.firstOutput.U(math.max(1, log2Ceil(plan.output.elements + parallelism)).W))
+      val count = RegInit(0.U(math.max(1, log2Ceil(plan.output.elements + 1)).W))
+      q.io.enq.valid := core.io.out.valid
+      q.io.enq.bits.address := LaneTraversal.physical(position, plan.output.elements, plan.outputStorage, capacity)
+      q.io.enq.bits.data := core.io.out.bits.data(0)
+      core.io.out.ready := q.io.enq.ready
+      when(core.io.out.fire) {
+        assert(core.io.out.bits.laneValid(0) && count < assigned.U)
+        assert(core.io.out.bits.last === (count === (assigned - 1 max 0).U), "Lane-local final result mismatch")
+        position := position + work.outputStride.U
+        count := count + 1.U
+      }
+      core
     }
-    core
   }
 
   val packetValid = RegInit(false.B)

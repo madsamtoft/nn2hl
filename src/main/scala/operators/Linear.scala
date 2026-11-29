@@ -35,7 +35,8 @@ class Linear(inFeatures: Int) extends Module {
   parameterProgress.last := finalOutputBeat
   val weightRead = parameters.weight
   val biasRead = parameters.bias
-  val biasReg = RegInit(0.S(biasBitWidth.W))
+  // First accumulated operand initializes bias before waitMacResult exposes it.
+  val biasReg = Reg(SInt(biasBitWidth.W))
 
   // Bias arrives one cycle after the first read request.
   when(state === accumulate && firstAcc) {

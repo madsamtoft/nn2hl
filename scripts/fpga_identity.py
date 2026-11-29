@@ -16,8 +16,23 @@ def pipeline_identity(directory, enabled):
     if not path.exists() and not enabled:
         return {}  # Existing disabled artifacts remain readable.
     plan = read_json(path)
-    if plan.get('enabled') is not enabled or plan.get('version') != 12:
+    if plan.get('enabled') is not enabled or plan.get('version') != 27:
         raise ValueError('Memory pipeline selection differs from requested configuration')
+    architecture = plan.get('architecture')
+    if not isinstance(architecture, dict):
+        raise ValueError('Missing architectural pipeline identity')
+    latency = architecture.get('fabric_write_latency')
+    group = architecture.get('control_group_size')
+    if (type(latency) is not int or latency not in (0, 1) or
+            type(group) is not int or group not in (0, 8) or
+            type(architecture.get('registered_write_admission')) is not bool or
+            any(type(architecture.get(k)) is not int
+                for k in ('fabric_write_capacity', 'local_control_latency')) or
+            architecture != dict(fabric_write_latency=latency, fabric_write_capacity=2 * latency,
+                registered_write_admission=bool(latency), control_group_size=group,
+                local_control_latency=int(group > 0)) or
+            (not enabled and (latency or group)) or (group and not latency)):
+        raise ValueError('Invalid architectural pipeline identity')
     boundaries = plan.get('boundaries')
     supported = ['read-initialization', 'read-classification', 'bank-eligibility', 'write-eligibility', 'write-command', 'ram-response', 'response-delivery']
     if (not isinstance(boundaries, list) or
@@ -28,6 +43,13 @@ def pipeline_identity(directory, enabled):
                     int('read-classification' in boundaries) + int('bank-eligibility' in boundaries) +
                     int('ram-response' in boundaries) + int('response-delivery' in boundaries))
     write_latency = int('write-command' in boundaries) + int('write-eligibility' in boundaries)
+    admission = plan.get('registered_read_admission')
+    if (type(admission) is not bool or
+            admission != ('bank-eligibility' in boundaries and 'response-delivery' in boundaries)):
+        raise ValueError('Invalid memory read admission identity')
+    refill = plan.get('write_candidate_refill_interval')
+    if type(refill) is not int or refill != (2 if 'write-eligibility' in boundaries else 1):
+        raise ValueError('Invalid write candidate refill identity')
     completion = plan.get('registered_write_completion')
     classification = plan.get('read_classification_format')
     groups = plan.get('ram_response_data_groups')
@@ -36,8 +58,12 @@ def pipeline_identity(directory, enabled):
     connections = plan.get('estimated_response_connections')
     initialization_terms = plan.get('estimated_read_initialization_terms')
     mask_control = plan.get('candidate_mask_control')
-    local_mask = classification == 'port-lanes'
+    local_mask = 'bank-eligibility' in boundaries
     lanes, banks = plan.get('lanes'), plan.get('banks')
+    logic_addresses = plan.get('conv_result_addresses_in_logic')
+    if (type(logic_addresses) is not bool or
+            (logic_addresses and (not enabled or type(lanes) is not int or lanes <= 1))):
+        raise ValueError('Invalid Conv result-address resource identity')
     if local_mask and any(type(n) is not int or n <= 0 for n in (lanes, banks, slots)):
         raise ValueError('Invalid candidate mask ownership geometry')
     local_groups = lanes * slots if local_mask else 0
@@ -129,6 +155,7 @@ def pipeline_identity(directory, enabled):
         entry = stage['pipeline']
         count, taps, width = (entry.get(k) for k in ('scalar_instances', 'taps', 'data_width'))
         selected = entry.get('boundaries') == ['conv-replay']
+        local_latencies = [entry.get(k) for k in ('parameter_response_latency', 'snapshot_commit_latency')]
         # Check emitted transaction geometry; do not duplicate Scala selection.
         if (any(type(n) is not int or n <= 0 for n in (count, taps, width)) or
                 count != instances[previous] or
@@ -137,8 +164,34 @@ def pipeline_identity(directory, enabled):
                 entry.get('boundaries') not in ([], ['conv-replay']) or
                 type(entry.get('additional_latency')) is not int or
                 entry['additional_latency'] != int(selected) or
+                type(entry.get('capacity')) is not int or entry['capacity'] != (2 if selected else 0) or
+                type(entry.get('registered_ready')) is not bool or entry['registered_ready'] is not selected or
+                any(type(n) is not int or n not in (0, 1) for n in local_latencies) or
+                (not enabled and any(local_latencies)) or
                 (selected and (not enabled or count <= 1))):
             raise ValueError('Invalid replay delivery pipeline identity')
+    operands = plan.get('operand_delivery')
+    if not isinstance(operands, list):
+        raise ValueError('Invalid paired Add operand identity')
+    previous = -1
+    for stage in operands:
+        if (not isinstance(stage, dict) or type(stage.get('stage')) is not int or
+                not previous < stage['stage'] < len(instances) or
+                not isinstance(stage.get('pipeline'), dict)):
+            raise ValueError('Invalid paired Add operand identity')
+        previous = stage['stage']
+        entry = stage['pipeline']
+        count, primary, skip = (entry.get(k) for k in ('scalar_instances', 'primary_width', 'skip_width'))
+        selected = entry.get('boundaries') == ['paired-add-operands']
+        if (any(type(n) is not int or n <= 0 for n in (count, primary, skip)) or
+                count != instances[previous] or
+                type(entry.get('aggregate_input_bits')) is not int or
+                entry['aggregate_input_bits'] != count * (primary + skip) or
+                entry.get('boundaries') not in ([], ['paired-add-operands']) or
+                type(entry.get('additional_latency')) is not int or
+                entry['additional_latency'] != int(selected) or
+                (selected and (not enabled or count <= 1))):
+            raise ValueError('Invalid paired Add operand identity')
     return {'memory_pipeline': plan}
 
 

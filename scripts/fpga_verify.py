@@ -19,7 +19,7 @@ import uuid
 from contextlib import contextmanager
 
 from scripts import fpga_uart as host
-from scripts.fpga_identity import pipeline_identity, model_identity, rtl_hashes
+from scripts.fpga_identity import pipeline_identity, model_identity, rtl_hashes, receipt_hashes
 from scripts.input_quantization import input_configuration, MNIST_CONTRACT, MODELS
 from verification.reference.provenance import ProvenanceError, read_json, sha256, validate_references
 
@@ -292,6 +292,8 @@ def save_report(directory, report):
               'training', 'extraction', 'references', 'reference_manifest', 'reference_manifest_sha256']
     if sweep:
         fields += ['pipelining', 'required_pipelining', 'selected_implementation', 'verification_id']
+    elif report['mode'] == 'program':
+        fields += ['dualport', 'pipelining', 'source_verification_id', 'source_rtl_dir', 'source_build_root']
     writer = csv.DictWriter(output, fields)
     writer.writeheader()
     for config in report['configurations']:
@@ -420,6 +422,10 @@ class Campaign:
                         REQUANTIZE_FRACTIONAL_BITS=self.args.requantize, SOFTMAX_FRACTIONAL_BITS=self.args.softmax,
                         FPGA_OPENFPGALOADER_ARGS='-c digilent')
         settings.update(overrides)
+        if self.args.mode == 'program':
+            settings.update(FPGA_RTL_DIR=str(self.args.rtl_dir),
+                            FPGA_BUILD_ROOT=str(self.args.build_root),
+                            DUALPORT=self.args.dualport)
         self.make_stage(c, target, category, settings)
 
     def make_stage(self, record, target, category, settings):
@@ -576,7 +582,7 @@ class Campaign:
     def validate_rtl(self, refs):
         c = self.attempt or self.config
         base = self.directory / c['directory']
-        rtl = base / 'rtl'
+        rtl = self.args.rtl_dir if self.args.mode == 'program' else base / 'rtl'
         identity = read_json(rtl / 'identity.json')
         expected = dict(refs['identity'], model=c['quantized_model'], parallelism=c['parallelism'],
                         top=TOP, profile=PROFILE, clock_input_mhz=50, clock_output_mhz=100,
@@ -585,23 +591,32 @@ class Campaign:
         expected['input_configuration'] = input_configuration(c['quantized_model'], self.args.input_mode, self.args.input_contract)
         if identity != expected:
             raise Failure('build_identity_failure', 'Emitted RTL identity differs from selected model/configuration')
+        if self.args.mode == 'program':
+            elaboration = read_json(rtl / 'elaboration.json')
+            if (elaboration.get('identity') != identity or
+                    elaboration.get('dual_port_activation') is not (self.args.dualport == 'true')):
+                raise Failure('build_identity_failure', 'Saved RTL dual-port selection differs from requested configuration')
         return identity
 
     def validate_build(self, refs):
         c = self.attempt or self.config
         base = self.directory / c['directory']
         rtl, board = base / 'rtl', base / 'vivado/board'
+        if self.args.mode == 'program':
+            rtl, board = self.args.rtl_dir, self.args.build_root / 'board'
+            receipt_hashes(board, check=True)
         identity = self.validate_rtl(refs)
         receipt = dict(line.split('=', 1) for line in (board / 'build-receipt.txt').read_text().splitlines())
         required = {'top': TOP, 'part': PART, 'profile': PROFILE, 'model': c['quantized_model'],
                     'sources_top': TOP, 'synthesized_hierarchy': 'PASS',
                     'parallelism': str(c['parallelism']), 'pipelining': str(int(c['pipelining'])),
-                    'verification_id': c['verification_id'],
                     'clock_input_mhz': '50', 'clock_output_mhz': '100', 'primitive': 'PLL',
                     'timing': 'PASS', 'implementation': 'PASS',
                     'rtl_identity_sha256': sha256(rtl / 'identity.json'),
                     'project': (board / 'project' / ('nn_' + c['quantized_model'] + '.xpr')).relative_to(self.root).as_posix(),
                     'xdc': XDC.as_posix(), 'async_io_tcl': ASYNC_IO.as_posix()}
+        if self.args.mode != 'program':
+            required['verification_id'] = c['verification_id']
         if any(receipt.get(k) != v for k, v in required.items()):
             raise Failure('build_identity_failure', f'Vivado receipt does not match requested configuration: {receipt}')
         # Inspect actual routed reports, including pulse width and constraint
@@ -616,7 +631,8 @@ class Campaign:
         methodology = (board / 'reports/route_methodology.rpt').read_text()
         if not re.search(r'Design State\s*:\s*Fully Routed', methodology):
             raise Failure('fpga_build_or_timing_failure', 'Implementation is not fully routed')
-        c['routed_report_sha256'] = {str(p.relative_to(base)): sha256(p) for p in (board / 'reports').glob('*.rpt')}
+        report_base = self.root if self.args.mode == 'program' else base
+        c['routed_report_sha256'] = {str(p.relative_to(report_base)): sha256(p) for p in (board / 'reports').glob('*.rpt')}
         bitstream = board / ('nn_' + c['quantized_model'] + '.bit')
         if not bitstream.is_file() or bitstream.stat().st_size == 0:
             raise Failure('missing_vector_or_artifact', f'Missing/empty bitstream: {bitstream}')
@@ -627,6 +643,9 @@ class Campaign:
         c.update(bitstream=str(bitstream), bitstream_sha256=sha256(bitstream), build_identity=identity,
                  build_receipt=receipt, timing_status='PASS', build_status='PASS',
                  xdc_sha256=sha256(XDC), async_io_sha256=sha256(ASYNC_IO))
+        if self.args.mode == 'program':
+            c.update(build_status='REUSED', source_verification_id=receipt.get('verification_id'),
+                     source_rtl_dir=str(rtl), source_build_root=str(self.args.build_root))
         self.checkpoint()
 
     def routed_timing_failure(self, refs, error):
@@ -723,7 +742,8 @@ class Campaign:
         c['programming_records'].append(record)
         self.checkpoint()
         try:
-            self.stage('fpga-program', 'fpga_programming_failure', FPGA_REUSE_BUILD=1)
+            target = 'fpga-program-only' if self.args.mode == 'program' else 'fpga-program'
+            self.stage(target, 'fpga_programming_failure', FPGA_REUSE_BUILD=1)
         except BaseException as error:
             record.update(status='INTERRUPTED' if isinstance(error, KeyboardInterrupt) else 'FAIL', error=str(error))
             self.checkpoint()
@@ -823,6 +843,8 @@ class Campaign:
             'programming_records': [], 'recoveries': [], 'build_status': 'NOT_RUN', 'timing_status': 'NOT_RUN',
             'programming_status': 'EXTERNAL_UNKNOWN' if self.args.mode == 'uart' else 'NOT_RUN',
             'bitstream_sha256': None, 'result': 'RUNNING', 'elapsed_seconds': 0}
+        if self.args.mode == 'program':
+            c['dualport'] = self.args.dualport == 'true'
         self.report['configurations'].append(c)
         prep = self.preparations.get(c['quantized_model'])
         if prep:
@@ -831,7 +853,7 @@ class Campaign:
             c['preparation'] = prep['directory'] + '/result.json'
         self.checkpoint()
         try:
-            if parallelism not in (PARALLELISMS):
+            if self.args.mode != 'program' and parallelism not in PARALLELISMS:
                 raise Failure('unsupported', f'Physical campaign supports PARALLELISM={", ".join(map(str, sorted(PARALLELISMS)))}')
             if self.args.input_mode == 'raw-uint8' and not self.args.samples:
                 raise Failure('unsupported', 'Raw input requires --samples with paired original MNIST pixels')
@@ -859,7 +881,13 @@ class Campaign:
                 raise Failure('invalid_reference_provenance', str(error)) from error
             if self.args.mode != 'uart':
                 # fpga-build already depends on compile-model: exactly one elaboration/build.
-                if self.args.mode == 'sweep':
+                if self.args.mode == 'program':
+                    c['build_status'] = 'RUNNING'
+                    try:
+                        self.validate_build(refs)
+                    except (OSError, ValueError, ProvenanceError) as error:
+                        raise Failure('build_identity_failure', f'Existing build validation failed: {error}') from error
+                elif self.args.mode == 'sweep':
                     self.sweep_build(refs)
                 else:
                     c['build_status'] = 'RUNNING'
@@ -900,7 +928,7 @@ class Campaign:
         try:
             with hardware_lock(self.root):
                 for model in self.args.models:
-                    if self.args.mode != 'uart' and not self.args.samples and any(p in PARALLELISMS for p in self.args.parallelisms):
+                    if self.args.mode in ('verify', 'sweep') and not self.args.samples and any(p in PARALLELISMS for p in self.args.parallelisms):
                         self.prepare_model(model, self.args.quant_model or resolve_model(model))
                     for parallelism in self.args.parallelisms:
                         self.configuration(model, parallelism)
@@ -938,7 +966,11 @@ def signed(data):
 
 def arguments(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('mode', choices=('uart', 'verify', 'sweep'))
+    parser.add_argument('mode', choices=('uart', 'verify', 'sweep', 'program'),
+                        help='program: validate/program an existing build and test existing references only')
+    parser.add_argument('--build-root', type=Path, help='Existing FPGA_BUILD_ROOT (program mode only)')
+    parser.add_argument('--rtl-dir', type=Path, help='Existing FPGA_RTL_DIR (program mode only)')
+    parser.add_argument('--dualport', choices=('false', 'true'), default='false')
     parser.add_argument('--models', nargs='+', required=True)
     parser.add_argument('--quant-model')
     parser.add_argument('--input-mode', choices=('quantized', 'raw-uint8'), default='quantized')
@@ -966,9 +998,22 @@ def arguments(argv=None):
     if any(not math.isfinite(v) or v <= 0 for v in (args.timeout, args.guard, args.stage_timeout)) or args.baud <= 0 or args.recoveries < 0:
         parser.error('Timeouts and baud must be positive; recoveries must be nonnegative')
     if args.mode != 'sweep' and (len(args.models) != 1 or len(args.parallelisms) != 1):
-        parser.error('uart/verify require exactly one model and parallelism')
+        parser.error('uart/verify/program require exactly one model and parallelism')
+    if args.mode == 'program':
+        if not args.build_root or not args.rtl_dir:
+            parser.error('program requires --build-root and --rtl-dir; no build or data preparation is performed')
+        for path in (args.build_root, args.rtl_dir):
+            if not path.resolve().is_relative_to(Path.cwd()):
+                parser.error('Existing build and RTL paths must be inside the repository')
+        args.build_root = args.build_root.resolve()
+        args.rtl_dir = args.rtl_dir.resolve()
+        p = args.parallelisms[0]
+        if p <= 0 or p & (p - 1) or (args.dualport == 'true' and p == 1):
+            parser.error('program requires power-of-two parallelism; dual-port requires P>=2')
+    elif args.build_root or args.rtl_dir:
+        parser.error('--build-root/--rtl-dir are only for program mode')
     if args.mode == 'sweep' and args.quant_model:
-        parser.error('Sweep resolves each model independently; --quant-model is only for uart/verify')
+        parser.error('Sweep resolves each model independently; --quant-model is only for uart/verify/program')
     for name in args.models + ([args.quant_model] if args.quant_model else []):
         try:
             resolve_model(name)
