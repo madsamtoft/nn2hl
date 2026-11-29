@@ -63,6 +63,7 @@
     "generator.BankedSkipDispatcherSpec",
     "generator.BankedMetadataCapacitySpec",
     "generator.SkipMemorySpec",
+    "generator.NodeTopAddSpec",
     "model.ResidualExecutionPlanSpec",
     "model.ResidualExecutionSpec",
     "model.BankedResidualSpec"
