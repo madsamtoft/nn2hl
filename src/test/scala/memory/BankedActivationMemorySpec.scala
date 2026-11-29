@@ -753,9 +753,16 @@ abstract class BankedActivationMemoryBehaviors(
         d.presentWrite(output.toSeq.sortBy(_._1), last = true)
         dut.io.write.valid.poke(true.B); dut.io.write.ready.expect(true.B)
         d.step(); dut.io.write.valid.poke(false.B)
-        for (_ <- 0 until p + 12) {
+        // Hold ownership until both the physical writes and the stalled read are ready.
+        val writeStart = d.writeOps.size
+        val drainStart = d.cycle
+        while ((dut.io.committed.peek().litValue < p || !dut.io.response.valid.peek().litToBoolean) &&
+          d.cycle - drainStart < 4 * p + 16) {
           dut.io.sourceIsB.expect(false.B); dut.io.completed.expect(false.B); d.step()
         }
+        dut.io.sourceIsB.expect(false.B); dut.io.completed.expect(false.B)
+        assert(d.writeOps.drop(writeStart) == output.toSeq.sortBy(_._1).map { case (a, v) => (1, a, v) })
+        info(s"CONFLICT P=$p drainStart=$drainStart physicalWrites=${d.writeCycles.drop(writeStart).mkString(",")}")
         dut.io.committed.expect(p.U); dut.io.readBusy.expect(true.B)
         dut.io.response.valid.expect(true.B); dut.io.response.bits.tag.expect(99.U)
         for (l <- 0 until p) dut.io.response.bits.data(l).expect(values(l * p).S)
