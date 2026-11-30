@@ -45,6 +45,13 @@ private[memory] class BankedReadEngine(
   private val laneIds = 0 until parallelism
   private val slotIds = 0 until slots
   private def zeroFlags(n: Int) = VecInit(Seq.fill(n)(false.B))
+
+  val running = io.running
+  val readHead = RegInit(0.U(pointerWidth.W))
+  val readTail = RegInit(0.U(pointerWidth.W))
+  val readCount = RegInit(0.U(slotCountWidth.W))
+  val readUsed = RegInit(zeroFlags(slots))
+  val requests = Reg(Vec(slots, new BankedReadRequest(capacity, parallelism, dataWidth, tagWidth)))
   // Reservation initializes lane state. Ownership gates accesses to unused slots.
   val needed = Reg(Vec(slots, Vec(parallelism, Bool())))
   val arrived = Reg(Vec(slots, Vec(parallelism, Bool())))
