@@ -33,13 +33,15 @@ parsing, `NodeSemantics`, `NodeBuilder` and references; change only required lay
 
 ## Current execution constraints
 
-- `ExecutionPlan` requires one input/output and batch size 1. P=1 supports a
-  live A/B chain plus one nonoverlapping residual Skip tensor. Projection
+- `ExecutionPlan` requires one input/output and batch size 1. Scalar and banked
+  execution support a live A/B chain plus one nonoverlapping residual Skip tensor. Projection
   branches must fit one stored stage (one head plus activation/requantization
   and views). Other branch graphs require a tensor-lifetime allocator.
-- Residual plans are rejected on the banked P>1 path until it supports Skip routing.
+- Banked residual execution replicates scalar Add lanes and pairs A/B and Skip
+  operands using separate physical layouts. Mirrored saves commit to both
+  destinations; Skip-only projections retain A/B ownership.
 - P is a positive power of two and bounds compute replication. `config.mk`
-  defaults to P=1, retaining its scheduler/cycles. Banked P=2/4/8 uses scalar
+  defaults to P=1, retaining its scheduler/cycles. Banked execution uses scalar
   Conv/Linear/MaxPool/sequential chains with partitioned banks. Zero-work lanes
   are omitted, but original lane IDs and P still determine assignment stride,
   global memory/packets and Conv refill; see [Phase B](adaptive-parallelism-phase-b.md).
@@ -52,7 +54,8 @@ parsing, `NodeSemantics`, `NodeBuilder` and references; change only required lay
 - Simulation/structure does not establish physical support. The earlier direct-window
   P=8 design failed routed 100 MHz setup timing despite exact functional tests;
   [its validation](archive/parallel-p8-validation.md) does not describe today's
-  buffered scheduler. Buffered/higher-P configurations need matching physical evidence.
+  buffered scheduler. Current measured configurations and limits are recorded in
+  the [Small ResNet investigation](../investigations/small-resnet-parallel-20261121/REPORT.md).
 
 ## Ping-pong execution
 
@@ -92,7 +95,7 @@ accepted writes, preserving channel spacing through element-wise tails.
 
 | Capability | Operators | Planning rule |
 | --- | --- | --- |
-| Memory-backed | Conv, Linear, MaxPool, Softmax, Add | Start a stage with matching traversal; Softmax uses three source passes; scalar Add pairs A/B and Skip |
+| Memory-backed | Conv, Linear, MaxPool, Softmax, Add | Start a stage with matching traversal; Softmax uses three source passes; each scalar Add lane pairs A/B and Skip |
 | Element-wise | ReLU, Requantize, Tanh | Append to a non-layout stage or start a sequential-only stage; preserve row-major order, shape, `laneValid` and `last`; width may change |
 | Logical view | Flatten, Reshape | Preserve order/storage; retain stored compaction when the consumer cannot traverse the layout |
 
@@ -132,15 +135,15 @@ it does not change banking or parameter storage.
 
 | Layer | Support |
 | --- | --- |
-| Scala model nodes | Conv, Linear (ONNX Gemm), Flatten, MaxPool, Reshape, Softmax, Tanh, explicit signed-INT8 Requantize |
-| Extraction-only node types | Add, LeakyRelu, Sigmoid, standalone Relu; extraction success does not establish hardware support |
+| Scala model nodes | Conv, Linear (ONNX Gemm), Add within supported residual plans, Flatten, MaxPool, Reshape, Softmax, Tanh, explicit signed-INT8 Requantize |
+| Extraction-only node types | LeakyRelu, Sigmoid, standalone Relu; extraction success does not establish hardware support |
 
 Conv/Linear metadata expands fused ReLU/requantization into separate execution
 nodes. Changed activation Q/DQ formats become ordered Requantize nodes, including
 around views; identical formats add no stage. They reuse existing traversal,
 ownership and integer arithmetic with input-zero-point subtraction when needed.
-This does not establish asymmetric Conv/Linear support. `small_resnet` needs Add
-and residual branches beyond the executor. `ModelLoader`, `ModelInference` and
+This does not establish asymmetric Conv/Linear support. Residual branches must
+fit the single-Skip lifetime and projection-stage limits above. `ModelLoader`, `ModelInference` and
 `NodeBuilder` enforce attributes/shapes.
 
 `compile-model` emits `ShengtengMiniTop → FPGATop → ModelTop`. Board clocks,
@@ -174,6 +177,16 @@ drain before stage completion/whole-buffer ownership switches. Detailed ownershi
 reset and compatibility evidence is in [banked memory](archive/banked-activation-memory.md);
 [parallel scalar execution](archive/parallel-scalar-execution.md) retains lane/cycle results.
 
+Residual plans add one banked Skip tensor using the fabric's single-buffer mode.
+A replacement fill blocks Skip reads until all writes commit. Mirrored writes
+retain independent acceptance flags, and stage completion waits for both
+destinations. A Skip-only projection configures and writes only Skip. Add reserves
+one paired operand entry per lane, independently issues primary/Skip requests,
+then joins their ordered responses into the existing operand FIFO entry. Its
+second traversal uses `skipStorage` and advances with the primary traversal at
+reservation. Both operands remain aligned during stalls and partial-pair reset;
+queue depths and scalar arithmetic latency are unchanged.
+
 `generator.LaneWork`, `LaneOutput`, `LaneOutstanding` and `LaneCompletion` describe
 elaboration/reference contracts: logical output vs physical destination, lane-final
 vs tensor-final, enqueue vs commit. They do not instantiate controllers or change
@@ -199,12 +212,86 @@ their existing capacity: enlarging them would change reachable full-queue
 backpressure and throughput. The packing queue and lane operand queues lie
 outside this interval and retain their separate capacity/credit rules.
 
+### Automatic architectural pipelining
+
+`PIPELINING=0` disables optional boundaries; `PIPELINING=1` selects aggressive,
+deterministic structural rules in `config.MemoryPipelining`. Version 26 expands
+the enabled setting; there is no separate legacy/aggressive mode. P=1 retains
+its existing scalar path. The emitted `memory-pipeline.json` records decisions,
+latency and capacity; the FPGA identity validator rejects older selections.
+
+| Boundary | Selection / retained contract |
+| --- | --- |
+| Traversal to banked requests | Existing two-entry packing queue, always present; per-lane operand credit spans reservation to scalar acceptance |
+| Fabric requests/returns | Existing geometry-based initialization, classification, bank eligibility, RAM-return capture and response delivery; every internal stage stays within the four fabric reservations |
+| Conv BRAM to MAC | Enabled banked Conv captures operand, weight, bias and flags together after synchronous parameter return; existing replay and snapshot rules remain independent |
+| Add operands / requantized results | Existing aggregate-width rules select paired Add operands and local result registers independently |
+| Stage packet to fabric | Enabled at requested P>=16 for nonempty stage plans; one-cycle forward latency and two shared packet slots, with registered-occupancy admission |
+| Stage control | Existing registered active/running/start selection when multiple stages total more than 128 scalar instances |
+| Lane control | Enabled at P>=16 within stages with more than eight actual lanes; groups follow original lane IDs divided by eight, including pruned/tail assignments |
+
+Stage output packets already carry addresses, data, masks and `last`. Enabled
+high-P delivery adds primary/Skip destination flags and selects payload with
+producer-local packet validity. A valid packet must belong to the running
+stage (checked by assertion); `stageRunning` is no longer a write-payload select
+or capture enable. One shared two-entry queue
+cuts both forward delivery and combinational fabric-ready feedback. Its second
+entry holds the one-cycle stopping allowance; no per-stage wide queues are added.
+Initial tensor loading uses this same ingress queue, adding one forward clock
+there too and keeping load/execute selection upstream of fabric capture.
+Mirrored packets retain independent destination acceptance until both halves
+transfer; later packets cannot overtake a partially accepted head.
+
+Delivery slots are upstream of fabric admission. Each fabric still reserves at
+most four writes from acceptance to physical commit; dispatcher metadata and
+operand credits retain their existing bounds. At most seven packets can occupy
+the stage output register, delivery queue and a destination fabric together
+(1+2+4). No reservation can be reused early. The executor's selected drain
+condition includes delivery emptiness and still waits for every destination's
+physical completion before transferring A/B or Skip ownership.
+
+Local group controls delay reset release and start equally by one clock.
+Shared request and packet owners cancel immediately on stage/hardware reset;
+lane groups finish invalidation one edge later, before their delayed start can
+resume execution. Cores, lane traversals, result queues and address/count state
+use the corresponding local scope. Only the small group active/start registers
+receive preservation attributes, to prevent equivalent-register merging from
+recreating the flat control net. Bank ownership, dispatcher credits and shared
+stage state retain their original immediate resets. Fabric read/response muxes
+and shared queue admission remain global control consumers.
+
+Payload reset removal is independent of pipeline selection: Conv bias/result
+metadata, Linear bias, requantization metadata and Softmax output payloads are
+initialized before valid/FSM ownership exposes them. Fabric needed/arrived and
+write remaining/unissued masks initialize at reservation/preparation and are
+unobservable without slot/candidate ownership. Hardware reset and per-inference
+restart invalidate ownership; neither clears activation RAM. Valid bits, FSMs,
+pointers, counts, credits, reservations and arithmetic accumulators retain reset.
+
+These changes establish transaction boundaries, not placement locality or
+timing closure. The added queue stores two full packets; reset removal reduces
+reset loads but does not itself reduce FF count. Preserved group roots also
+constrain some physical optimization. Compare routed resources and timing under
+identical board constraints before drawing a physical conclusion.
+
 ### Scalar cores and parameter delivery
+
+Timing-oriented residual Add captures primary and Skip operands, mask and last
+together before arithmetic when the active instances' aggregate input width is
+at least 256 bits. This elastic input slot adds one clock, retains one pair while
+the output stalls, and resets its ownership with the stage. P=1 and disabled
+pipelining retain the original path; the board sidecar records `operand_delivery`.
 
 `operators.Conv(taps)`/`Linear(inFeatures)` take external `ScalarParameterResponse`.
 A matching weight, plus bias on the first operand, arrives one cycle after input
 acceptance. Conv holds responses; Linear retains capture/commit/drain and exports
 `LinearParameterProgress` feature/consume events.
+
+Timing-oriented banked Conv captures a complete operand/weight/bias/flags token
+after the ROM response and live/held selection. Its valid bit owns the token
+through compute acceptance; stalls hold the whole token and reset cancels its
+ownership. This adds one initial clock, preserves the scalar MAC count and
+arithmetic, and is disabled for the legacy path.
 
 `generator.StoredConv`/`StoredLinear` own P=1 parameter ROMs/global traversal without
 extra registers or address changes; `NodeBuilder` uses these adapters. Banked
@@ -236,17 +323,33 @@ omitted. Results retain destination addresses through lane queues and commit bar
 
 Preparation can overlap replay of the other entry. Release requires accepted final
 tap of the final group. When automatic pipelining selects replay delivery, a
-shared elastic register accepts the complete operand/tap/group/position before
-lane broadcast; this capture transfers ownership out of the snapshot. Each lane
+two-slot shared pipeline accepts the complete operand/tap/group/position before
+lane broadcast. Its front acceptance depends on registered occupancy, with a
+recovery bubble when full; capture transfers ownership out of the snapshot. Each lane
 still accepts the registered token independently, and parameter reads follow that
 lane's acceptance. A pending token prevents stage drain. Registered entry
 ownership prevents MAC-ready feedback
 into cache addressing; a release on the final-capture edge still takes `waitFree`.
+At the named snapshot footprint, per-entry commands capture at most 16 taps with
+local valid/index/data. Publication waits for the final physical register write;
+drain includes both response and command ownership. Payloads need no reset when
+their ownership is invalid. Buffered Conv result-address products and sums use
+`USE_DSP=no` in timing-oriented mode, reserving DSP resources for arithmetic
+without changing address widths, values, latency or operation order.
 P=1 retains `StoredConv`/`WindowControl`; `ConvLaneTraversal`/`ConvParameterDelivery`
 retain direct-window component coverage. The [snapshot](buffered-conv-snapshot-optimization.md),
 [overlap](buffered-conv-overlap-optimization.md) and
 [handover](buffered-conv-handover-optimization.md) reports document successive changes;
 older [parallel Conv](archive/parallel-conv.md) measurements describe the direct-window path.
+
+The [timing-first investigation](../build/timing-first-20261122/REPORT.md) records
+the selection budgets, full pipeline metadata and physical limits. Its selected
+P16 dual-port fabric reuses request storage before range/padding initialization,
+uses local candidate validity, and admits reads from registered occupancy.
+It adds three read clocks and two write clocks over the unpipelined fabric.
+Response reservations remain owned until consumption; physical write completion
+still precedes dependent execution and buffer reuse. The paired-Add and
+empty-only response-capture experiments are not selected.
 
 ### Parameter ROM partitioning
 
@@ -267,7 +370,7 @@ activation or parameter-lane banking.
 | Conv/Linear | Signed INT8 operands, INT32 bias/accumulation; direct quantized multiplication assumes symmetric QAT. Arbitrary asymmetric input/weight zero points are not established |
 | ReLU / MaxPool / views | Clamp at zero / select integer values / preserve order |
 | Requantize | Subtract input zero point, fixed-point multiply, nearest/ties-even runtime rounding, add output zero point, saturate |
-| Add (P=1) | Center both signed INT8/16/32 operands, multiply by their own scale/output-scale ratios, widen and sum, round once ties-even, add output zero point and saturate; fused ReLU clamps at output zero point |
+| Add (scalar core per lane) | Center both signed INT8/16/32 operands, multiply by their own scale/output-scale ratios, widen and sum, round once ties-even, add output zero point and saturate; fused ReLU clamps at output zero point |
 | Softmax / Tanh | Full-group quantized exponentials and rounded integer normalization / hardware lookup table |
 
 Software Conv/Linear accumulates in INT64 then casts to INT32; hardware has finite

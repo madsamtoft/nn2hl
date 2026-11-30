@@ -19,6 +19,10 @@ for clock/constraint problems.
 # Existing FPGA image; no programming/reset or artifact/reference generation.
 make verify-uart MODEL=mnist
 
+# Program an existing accepted build, then test all existing trusted vectors.
+# No training, extraction, reference generation, elaboration or FPGA build.
+make fpga-verify-existing MODEL=mnist PARALLELISM=4 DUALPORT=true PIPELINING=0
+
 # Prepare missing data, build/check, program SRAM, verify one configuration.
 make fpga-verify MODEL=mnist PARALLELISM=4
 
@@ -40,7 +44,36 @@ without replacing permanent fixtures.
 
 ### Artifact and reference preparation
 
-`verify-uart` requires existing trusted vectors and never prepares data. Full
+`fpga-verify-existing` uses `fpga-program-only` under the programming/UART lock.
+It validates saved RTL/model identities, dual-port/pipelining selection, build
+receipt, bitstream/checkpoint hashes and routed acceptance before programming.
+It fails on missing or incompatible evidence without preparing data or rebuilding.
+Default paths are the same as `fpga-program-only`; override `FPGA_BUILD_ROOT` and
+`FPGA_RTL_DIR` together for a build saved elsewhere in the repository. Reports
+mark the build `REUSED` and retain its original verification token separately.
+Recovery reloads the same validated bitstream using `fpga-program-only`.
+
+For an explicitly requested sequential SRAM campaign using existing builds:
+
+```bash
+# Defaults match model_sweep.sh: all six models, P=2/4/8/16/32, dual-port, PIPELINING=0.
+./fpga_test_sweep.sh UART_PORT=/dev/ttyUSB0
+
+# Select just the builds to test; both base and quantized model names work.
+MODELS="mnist small_resnet" PARALLELISMS="2 4" DUALPORTS=true PIPELININGS="0 1" \
+  ./fpga_test_sweep.sh UART_PORT=/dev/ttyUSB0 FPGA_RECOVERIES=0
+```
+
+The wrapper continues after failures and returns nonzero if any configuration
+fails. `LOG_DIR` selects a new repository-local directory; otherwise reports go
+under `build/fpga_test_sweep_<timestamp>_<id>/`. Its `summary.md` links each
+configuration's standard Markdown/JSON/CSV reports and UART traces; `summary.tsv`
+and `summary.log` record configuration outcomes, exit codes and durations.
+No pipelining fallback is attempted. Higher P values require their own accepted
+saved build; allowing verification does not establish general physical support.
+
+`verify-uart` and `fpga-verify-existing` require existing trusted vectors and never
+prepare data. Full
 workflows prepare each model before any build:
 
 | Existing state | Action |
@@ -71,6 +104,22 @@ Reports retain reused/generated/failed preparation, counts, hashes and reasons;
 logs and `MODEL/preparation/result.json` accompany configuration results.
 
 ## Physical validation status
+
+The 2026-11-21 [Small ResNet investigation](../build/small-resnet-parallel-20261121/REPORT.md)
+records exact saved-model simulation and routed 100 MHz results, with P=2/P=4/P=8
+accepted using the production Mini wrapper and unchanged constraints. Its table
+distinguishes functional results, routed acceptance and higher-P resource/timing
+limits. These results do not establish a new programmed-board inference run.
+
+The [timing-first refactor](../build/timing-first-20261122/REPORT.md) qualifies the
+current Small ResNet export at P16, dual-port, PIPELINING=1 using post-route
+routing/pin/restructure optimization: setup +0.063 ns, hold +0.048 ns, pulse
++3.870 ns, zero timing violations and zero routing errors. Strict model checks
+pass at 603,706 P16 inference clocks (6.03706 ms at the accepted 100 MHz).
+The margin is below the preferred +0.5 ns, slice packing is near full, and no
+programmed-board inference or physical support for other new configurations is
+established by this checkpoint. Model/parameter identities differ from the
+21 November physical baselines; consult the report before comparing resources.
 
 Historical user captures demonstrated native 50 MHz and PLL 100 MHz UART operation,
 then integer-exact `simple_mnist_int8` P=1 and `mnist_int8` P=1/P=4 inference.
@@ -239,12 +288,105 @@ comparison before rerunning. Do not run extra stages merely to fill a table.
 | Simulation/performance | Backend/version, vector count, exact result and measured cycles/latency/throughput; define setup/input/compute/output/stall/UART boundaries |
 | Mapping/timing | LUT/FF/BRAM/DSP and messages/hierarchy, synthesis vs routed counts; WNS/TNS, hold slack/violations, critical endpoints/delay and applicable closure checks |
 
+For every timing-optimization candidate, record final routed WNS/TNS, failing
+endpoint counts by Vivado path group and distinct critical-path family, absolute
+and baseline-relative LUT/FF/DSP/BRAM utilization, functional reference-test
+results, and measured inference cycles relative to the baseline on identical
+saved vectors. Record transaction cycles separately. Preserve rejected trials
+and failures; unavailable measurements need a reason, not a substituted estimate
+or an implied pass.
+
 List intentional differences before attributing deltas to an optimization. Original
 ONNX-vs-integer comparisons need first divergence/explained approximations;
 operator/node/model simulation establishes hardware function/protocols. Missing
 evidence stays unverified: projections/watchdog bounds are not measured cycles,
 synthesis/improved WNS alone is not routed closure/faster execution. Reuse reference
 metadata logic; substantial manifest automation is a separate task.
+
+### Architectural pipeline verification and comparison
+
+`PIPELINING` remains binary: `0` disables optional pipelining, `1` selects the
+aggressive automatic rules, including the high-P write-delivery/control cuts.
+The earlier enabled implementation is no longer a separate selectable mode.
+An old implementation requires its old source revision and cannot be presented
+as a same-revision comparison. Use off/on below for a controlled comparison;
+preserve existing historical enabled reports separately.
+
+Run from the repository root with the tools in [requirements](requirements.md).
+These commands reuse saved artifacts/vectors and do not train, regenerate
+references or program hardware.
+
+```bash
+# Fast planner smoke; the packet/control tests use the bundled Scala simulator.
+sbt 'testOnly memory.MemoryPipeliningSpec -- -z "add write delivery"'
+sbt -Dnn2hl.verify=true 'testOnly generator.StageWriteDeliverySpec'
+
+# Targeted integrated checks: mirrored Add, buffered Conv, stage transitions/reset.
+make_env='CXX=clang++ CFG_CXXFLAGS_PCH_I=-include-pch CFG_GCH_IF_CLANG=.gch'
+env PATH="$HOME/.local/verilator-5.044/bin:$PATH" CC=clang CXX=clang++ \
+  CXXFLAGS=-Wno-unused-command-line-argument MAKEFLAGS="$make_env" \
+  sbt -Dsimulator=verilator -DverilatorJobs=2 -Dnn2hl.verify=true -Dnn2hl.pipelining=1 \
+  'testOnly model.BankedResidualSpec -- -z "P16 dual-port"' \
+  'testOnly model.ParallelConvSpec -- -z "architectural delivery"' \
+  'testOnly model.ParallelExecutionSpec -- -z "registered stage control across stalls and repeated models at P=32 dual=true pool=false"' \
+  'testOnly model.ParallelExecutionSpec -- -z "cancel registered stage control"'
+
+# Small saved-model smoke on the existing integer cohort (one vector per setting).
+make test-model MODEL=simple_mnist TEST_VECTORS=1 PARALLELISM=1 PIPELINING=0
+make test-model MODEL=simple_mnist TEST_VECTORS=1 PARALLELISM=2 PIPELINING=0
+make test-model MODEL=simple_mnist TEST_VECTORS=1 PARALLELISM=4 PIPELINING=0
+make test-model MODEL=simple_mnist TEST_VECTORS=1 PARALLELISM=4 PIPELINING=1
+NN2HL_MODEL_REPEATS=2 make test-model MODEL=simple_mnist TEST_VECTORS=1 \
+  PARALLELISM=16 DUALPORT=true PIPELINING=1
+
+# Complete saved MNIST cohort at P32, plus every expanded node.
+# ModelTopTest repeats the cohort twice without reset. Nodes use integer references.
+mnist_vectors=$(.venv/bin/python -c 'import json; m=json.load(open("verification/vectors/mnist_int8/reference.json")); n=len(m["test_indices"]); assert m["test_indices"] == list(range(n)); print(n)')
+NN2HL_MODEL_REPEATS=2 make test-model test-nodes MODEL=mnist \
+  PARALLELISM=32 DUALPORT=true PIPELINING=1 TEST_VECTORS="$mnist_vectors" \
+  REFERENCE_SOURCE=integer REQUANTIZE_FRACTIONAL_BITS=32 SOFTMAX_FRACTIONAL_BITS=24
+```
+
+The following runs synthesis and implementation for P16/P32, off/on, in a fresh
+comparison directory. Each variant has distinct RTL, checkpoints and reports.
+Keep the checkout/diff, artifacts, vectors, tool version and effective constraints
+fixed until all runs finish. A failed timing gate is retained as a failure; the
+loop continues to collect the other variants and returns nonzero if any failed.
+
+```bash
+mkdir -p build
+comparison=$(mktemp -d build/architectural-pipeline-XXXXXXXX)
+git rev-parse HEAD > "$comparison/revision.txt"
+git diff --binary HEAD > "$comparison/source.diff"
+git ls-files --others --exclude-standard -z -- src/main/scala src/test/scala \
+  | xargs -0 -r sha256sum > "$comparison/untracked-source.sha256"
+failures=0
+for p in 16 32; do
+  for pipeline in 0 1; do
+    make fpga-synth fpga-build MODEL=mnist PARALLELISM="$p" \
+      DUALPORT=true PIPELINING="$pipeline" \
+      FPGA_PART=xc7a200tfbv484-2 FPGA_FAIL_TIMING=1 \
+      REQUANTIZE_FRACTIONAL_BITS=32 SOFTMAX_FRACTIONAL_BITS=24 \
+      FPGA_RTL_DIR="$comparison/p$p/pipeline$pipeline/rtl" \
+      FPGA_BUILD_ROOT="$comparison/p$p/pipeline$pipeline/vivado" \
+      || failures=$((failures + 1))
+  done
+done
+(exit "$failures")
+
+# Optional P64 structural/physical exploration; no assertion of device support.
+make fpga-synth fpga-build MODEL=mnist PARALLELISM=64 DUALPORT=true PIPELINING=1 \
+  FPGA_PART=xc7a200tfbv484-2 FPGA_FAIL_TIMING=1 \
+  REQUANTIZE_FRACTIONAL_BITS=32 SOFTMAX_FRACTIONAL_BITS=24 \
+  FPGA_RTL_DIR="$comparison/p64/pipeline1/rtl" \
+  FPGA_BUILD_ROOT="$comparison/p64/pipeline1/vivado"
+```
+
+Board defaults enforce the same 50→100 MHz PLL, Mini top and clock constraints.
+The commands neither relax synchronous paths nor change arithmetic precision.
+Inspect each variant's `vivado/board/reports/` and logs for actual routed setup
+and hold results, fanout/path families, LUT/FF/DSP/BRAM and slice occupancy.
+Simulation and structural register cuts do not establish routed 100 MHz closure.
 
 ## Persistent project and inspection
 
@@ -325,6 +467,25 @@ Clock IP reuses its own version/part/settings/source signature.
 ### Worker threads and VM memory diagnosis
 
 `FPGA_THREADS=6`, `FPGA_PHYS_OPT=1`, `FPGA_FAIL_TIMING=1` are defaults.
+`FPGA_POST_ROUTE_PHYS_OPT=0` is the default. Setting it to `1` runs
+`phys_opt_design -routing_opt -critical_pin_opt -restruct_opt` in the route-post
+hook before the final reports and unchanged timing gate. It does not request
+clock optimization. This setting is included in project identity; changing it
+invalidates project reuse, so use a separate generated build root to retain
+failure evidence. The selected timing-first candidate requires it:
+
+```bash
+make fpga-build MODEL=small_resnet PARALLELISM=16 DUALPORT=true PIPELINING=1 \
+  FPGA_POST_ROUTE_PHYS_OPT=1 FPGA_THREADS=2 \
+  FPGA_RTL_DIR=build/timing-first-production/rtl \
+  FPGA_BUILD_ROOT=build/timing-first-production/fpga
+```
+
+Qualification continued the preserved routed checkpoint through this production
+hook and bitstream generation. This exact fresh end-to-end command has not been
+rerun after adding the option; the original route, continuation, source identities
+and signoff reports are retained separately in the investigation.
+
 `FPGA_THREADS` caps the supervisor before project/IP/report work;
 `FPGA_SYNTH_THREADS`/`FPGA_IMPL_THREADS` inherit it and hooks apply them to workers,
 including implementation initialization. Limits are 1–8. Example:

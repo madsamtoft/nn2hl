@@ -14,7 +14,9 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
 
     @staticmethod
     def plan():
-        plan = dict(version=12, enabled=True, depth=5, stage_count=7, registered_write_completion=True, read_classification_format="port-lanes",
+        plan = dict(version=27, architecture=dict(fabric_write_latency=1, fabric_write_capacity=2,
+                    registered_write_admission=True, control_group_size=8, local_control_latency=1),
+                    write_candidate_refill_interval=2, conv_result_addresses_in_logic=True, enabled=True, depth=5, stage_count=7, registered_write_completion=True, registered_read_admission=True, read_classification_format="port-lanes",
                     additional_read_latency=5, additional_write_latency=2, estimated_read_initialization_terms=1920,
                     lanes=32, banks=16, slots=4, data_width=8, ram_response_data_groups=4, estimated_response_connections=16384,
                     candidate_mask_control=MemoryPipelineIdentityTest.mask_control(),
@@ -25,7 +27,26 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
         plan['result_delivery'] = [dict(stage=i, scalar_instances=n, nodes=[], additional_latency=0)
                                    for i, n in enumerate(plan['stage_control']['scalar_instances'])]
         plan['replay_delivery'] = []
+        plan['operand_delivery'] = []
         return plan
+
+    def test_architectural_delivery_requires_coherent_capacity_latency_and_control_identity(self):
+        plan = self.plan()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for patch in (dict(fabric_write_capacity=1), dict(fabric_write_latency=2),
+                          dict(registered_write_admission=False), dict(control_group_size=4),
+                          dict(local_control_latency=0), dict(local_control_latency=True),
+                          dict(registered_write_admission=1)):
+                changed = plan | dict(architecture=plan['architecture'] | patch)
+                (root / 'memory-pipeline.json').write_text(json.dumps(changed))
+                with self.assertRaises(ValueError):
+                    pipeline_identity(root, True)
+            changed = dict(plan)
+            del changed['architecture']
+            (root / 'memory-pipeline.json').write_text(json.dumps(changed))
+            with self.assertRaises(ValueError):
+                pipeline_identity(root, True)
 
     def test_pipeline_identity_is_bound_to_emitted_selection(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -40,10 +61,11 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
                 pipeline_identity(root, False)
             for fmt in ("port-lanes", "row-relations"):
                 variant = plan | dict(read_classification_format=fmt,
-                                      candidate_mask_control=self.mask_control(local=fmt == 'port-lanes'))
+                                      candidate_mask_control=self.mask_control(local=True))
                 (root / 'memory-pipeline.json').write_text(json.dumps(variant))
                 self.assertEqual(pipeline_identity(root, True), {'memory_pipeline': variant})
-            for patch in (dict(version=11), dict(version=10), dict(version=9), dict(version=8), dict(version=7), dict(version=6), dict(depth=1), dict(enabled=False),
+            for patch in (dict(version=26), dict(write_candidate_refill_interval=None),
+                          dict(write_candidate_refill_interval=True), dict(write_candidate_refill_interval=1), dict(version=23), dict(version=19), dict(registered_read_admission=False), dict(registered_read_admission=None), dict(registered_read_admission=1), dict(version=15), dict(version=14), dict(version=13), dict(version=12), dict(version=11), dict(version=10), dict(version=9), dict(version=8), dict(version=7), dict(version=6), dict(depth=1), dict(enabled=False),
                           dict(additional_write_latency=0), dict(additional_read_latency=1),
                           dict(stage_count=2), dict(boundaries=['write-command', 'write-command']),
                           dict(boundaries=['unknown']), dict(boundaries=None),
@@ -61,9 +83,10 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
             for boundaries in ([], ['bank-eligibility', 'write-command'], ['response-delivery']):
                 read_latency = int('bank-eligibility' in boundaries) + int('response-delivery' in boundaries)
                 write_latency = int('write-command' in boundaries)
-                selected = plan | dict(boundaries=boundaries, stage_count=len(boundaries),
+                selected = plan | dict(write_candidate_refill_interval=1, boundaries=boundaries, stage_count=len(boundaries),
+                                       registered_read_admission='bank-eligibility' in boundaries and 'response-delivery' in boundaries,
                                        registered_write_completion=False, read_classification_format="none",
-                                       candidate_mask_control=self.mask_control(local=False, eligibility='bank-eligibility' in boundaries),
+                                       candidate_mask_control=self.mask_control(local='bank-eligibility' in boundaries, eligibility='bank-eligibility' in boundaries),
                                        ram_response_data_groups=0,
                                        additional_read_latency=read_latency,
                                        additional_write_latency=write_latency,
@@ -146,7 +169,8 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
     def test_replay_delivery_binds_complete_geometry_and_latency(self):
         plan = self.plan()
         entry = dict(scalar_instances=32, taps=288, data_width=8, snapshot_bits=2304,
-                     broadcast_bits=256, boundaries=['conv-replay'], additional_latency=1)
+                     broadcast_bits=256, boundaries=['conv-replay'], additional_latency=1, capacity=2, registered_ready=True,
+                     parameter_response_latency=1, snapshot_commit_latency=1)
         stage = dict(stage=2, pipeline=entry)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -161,7 +185,30 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
             for patch in (dict(scalar_instances=16), dict(taps=True), dict(data_width=0),
                           dict(snapshot_bits=2303), dict(broadcast_bits=True),
                           dict(boundaries=['unknown']), dict(additional_latency=0),
-                          dict(additional_latency=True)):
+                          dict(additional_latency=True), dict(parameter_response_latency=True),
+                          dict(parameter_response_latency=None), dict(snapshot_commit_latency=2),
+                          dict(snapshot_commit_latency=-1), dict(capacity=1), dict(capacity=True), dict(registered_ready=1), dict(registered_ready=False)):
+                with self.assertRaises(ValueError):
+                    check([stage | dict(pipeline=entry | patch)])
+
+    def test_paired_add_operand_geometry_and_latency_are_bound(self):
+        plan = self.plan()
+        entry = dict(scalar_instances=32, primary_width=8, skip_width=8,
+                     aggregate_input_bits=512, boundaries=['paired-add-operands'], additional_latency=1)
+        stage = dict(stage=0, pipeline=entry)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def check(value):
+                (root / 'memory-pipeline.json').write_text(json.dumps(plan | dict(operand_delivery=value)))
+                return pipeline_identity(root, True)
+            self.assertEqual(check([stage])['memory_pipeline']['operand_delivery'], [stage])
+            for bad in (None, [stage, stage], [stage | dict(stage=True)],
+                        [stage | dict(stage=7)], [stage | dict(pipeline=None)]):
+                with self.assertRaises(ValueError):
+                    check(bad)
+            for patch in (dict(scalar_instances=16), dict(primary_width=True), dict(skip_width=0),
+                          dict(aggregate_input_bits=511), dict(boundaries=['unknown']),
+                          dict(additional_latency=0), dict(additional_latency=True)):
                 with self.assertRaises(ValueError):
                     check([stage | dict(pipeline=entry | patch)])
 

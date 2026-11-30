@@ -63,11 +63,39 @@ jobs:
           path: build/onnx-comparison.txt
           if-no-files-found: warn
 
-  scala:
-    name: Scala and Chisel unit/integration tests
+  scala-tests:
+    name: Scala/Chisel — ${{ matrix.name }}
     needs: fixtures
     runs-on: ubuntu-24.04
-    timeout-minutes: 180
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: operators
+            name: Operators
+          - group: control-memory
+            name: Control and memory
+          - group: stream-uart
+            name: Stream and UART
+          - group: execution
+            name: Scalar execution
+          - group: parallel-execution
+            name: Parallel execution
+          - group: parallel-linear
+            name: Parallel Linear
+          - group: parallel-conv
+            name: Parallel Conv
+          - group: residual-dispatch
+            name: Residuals and dispatch
+          - group: banked-low-p
+            name: Banked memory contracts and P=1/2/4/8
+          - group: banked-p16
+            name: Banked memory P=16
+          - group: banked-p32-single
+            name: Banked memory P=32 single-port
+          - group: banked-p32-dual
+            name: Banked memory P=32 dual-port
     steps:
       - uses: actions/checkout@v6
       - uses: ./.github/actions/setup-python
@@ -76,20 +104,22 @@ jobs:
         with:
           name: deterministic-fixtures
           path: build
-      - name: Provision fixtures and run every non-model suite
+      - name: Provision fixtures and run selected suites
+        env:
+          SCALA_GROUP: ${{ matrix.group }}
         run: |
           df -h .
           df -i .
           tar -xzf build/ci-fixtures.tar.gz
           mkdir -p build/ci-results
-          python -m ci.run_scala unit 2>&1 | tee build/ci-results/unit.log
+          python -m ci.run_scala "$SCALA_GROUP" 2>&1 | tee "build/ci-results/$SCALA_GROUP.log"
       - name: Final simulator disk diagnostics
         if: always()
         run: python -B -m ci.simulation_artifacts report build/ci-results/final-disk
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: scala-test-results
+          name: scala-test-results-${{ matrix.group }}
           path: |
             build/ci-results/
             target/test-reports/
@@ -97,7 +127,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: scala-failed-simulations
+          name: scala-failed-simulations-${{ matrix.group }}
           path: |
             test_run_dir/
             build/simulator-regression/
@@ -106,6 +136,22 @@ jobs:
             !**/*.pch
             !**/*.o
             !**/*.a
+
+  # Keep the original required-check name. Always run so failed/skipped matrix
+  # dependencies cannot leave a green (or indefinitely pending) aggregate check.
+  scala:
+    name: Scala and Chisel unit/integration tests
+    needs: scala-tests
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require every Scala/Chisel group to pass
+        env:
+          SCALA_RESULT: ${{ needs.scala-tests.result }}
+        run: |
+          echo "Scala/Chisel matrix result: $SCALA_RESULT"
+          test "$SCALA_RESULT" = success
 
   models:
     name: Generated model and node verification

@@ -28,6 +28,9 @@ Test / envVars ++= {
 Test / javaOptions ++= Seq(
   "-Xmx4G"
 ) ++ Seq(
+  sys.props.get("nn2hl.ciResults").map(v => s"-Dnn2hl.ciResults=$v"),
+  sys.props.get("nn2hl.ciPython").map(v => s"-Dnn2hl.ciPython=$v"),
+  sys.props.get("nn2hl.ciRetainFailedArtifacts").map(v => s"-Dnn2hl.ciRetainFailedArtifacts=$v"),
   sys.props.get("model").map(value => s"-Dmodel=$value"),
   sys.props.get("tests").map(value => s"-Dtests=$value"),
   sys.props.get("parallelism").map(v => s"-Dparallelism=$v"),
@@ -86,6 +89,17 @@ ciDiscover := {
   val names = (Test / definedTests).value.map(_.name).sorted
   require(names.nonEmpty, "No Scala test suites discovered")
   IO.writeLines(target.value / "ci-suites.txt", names)
+}
+
+// The runner queues this before any testOnly in the same sbt session, so a
+// missing/unclassified/duplicate suite fails before simulation, without a
+// second sbt startup or compiling in a separate process.
+lazy val ciCheckDiscovery = taskKey[Unit]("Check compiled suites against the reviewed CI inventory")
+ciCheckDiscovery := {
+  ciDiscover.value
+  val command = Seq(sys.props("nn2hl.ciPython"), "-B", "-m", "ci.run_scala", "check-discovery")
+  require(scala.sys.process.Process(command, baseDirectory.value).! == 0,
+    "CI compiled suite inventory check failed")
 }
 
 // ci.run_scala queues testOnly / completion pairs in one sbt session. A failed

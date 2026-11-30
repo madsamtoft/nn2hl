@@ -31,6 +31,7 @@ project/target/
 *.class
 *.tasty
 *.log
+/logs/test_model_sweep_*/
 
 # virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
 hs_err_pid*
@@ -90,6 +91,8 @@ build/
 !**/src/main/**/build/
 !**/src/test/**/build/
 
+investigations/
+
 ### VS Code ###
 .vscode/
 
@@ -123,8 +126,8 @@ test_run_dir/
 /vivado/vivado_pid*.str
 /vivado/messages/**
 !/vivado/messages/**/
-!/vivado/messages/**/README*
-!/vivado/messages/**/readme*
+#!/vivado/messages/**/README*
+#!/vivado/messages/**/readme*
 vivado/local.mk
 /docs/linear-fc1-optimization-2026-10-15.md
 /docs/linear-mac-investigation-2026-10-15.md

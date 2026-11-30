@@ -27,8 +27,8 @@ class Requantize(inputWidth: Int, outputWidth: Int, scale: Double, outputZeroPoi
   // memory-to-arithmetic boundary explicit while retaining one input per cycle.
   val inputValidReg = RegInit(false.B)
   val inputDataReg = Reg(SInt(inputWidth.W))
-  val inputLaneValidReg = RegInit(false.B)
-  val inputLastReg = RegInit(false.B)
+  val inputLaneValidReg = Reg(Bool())
+  val inputLastReg = Reg(Bool())
 
   private val centered = if (inputZeroPoint == 0) inputDataReg else inputDataReg -& inputZeroPoint.S
   val product = centered * multiplier.S(multiplierWidth.W)
@@ -66,8 +66,8 @@ class Requantize(inputWidth: Int, outputWidth: Int, scale: Double, outputZeroPoi
 
   // Advance tensor metadata with the arithmetic stage so both hold the same
   // beat under downstream backpressure.
-  val outputLaneValidReg = RegInit(false.B)
-  val outputLastReg = RegInit(false.B)
+  val outputLaneValidReg = Reg(Bool())
+  val outputLastReg = Reg(Bool())
   when(arithmeticReady) {
     outputLaneValidReg := inputLaneValidReg
     outputLastReg := inputLastReg

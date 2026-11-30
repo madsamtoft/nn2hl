@@ -3,7 +3,7 @@ package generator
 import chisel3._
 import chiseltest._
 import chiseltest.simulator.{VerilatorBackendAnnotation, VerilatorFlags}
-import model.ModelLoader
+import model.{AddNode, ModelLoader}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import testutil.ReferenceUtils._
@@ -22,11 +22,64 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
   private val provenance = validateReferences(modelName, repetitions)
   private val model = ModelLoader.load(modelName)
 
+  private def transferAdd(dut: NodeTop, primary: Seq[BigInt], skip: Seq[BigInt],
+                          expected: Seq[BigInt], maxCycles: Long, clue: String): Long = {
+    require(primary.size == skip.size && primary.size == expected.size,
+      s"$clue: Add operands and output must have equal element counts")
+    val beats = tensorTransferCount(primary.size, parallelism)
+    var sent = 0
+    var received = 0
+    var cycles = 0L
+    dut.io.out.ready.poke(true.B)
+    while (received < beats && cycles < maxCycles) {
+      dut.io.in.valid.poke((sent < beats).B)
+      if (sent < beats) {
+        pokeTensorTransfer(dut.io.in, primary, sent)
+        for (lane <- 0 until parallelism) {
+          val index = sent * parallelism + lane
+          dut.skip.get(lane).poke(skip.lift(index).getOrElse(BigInt(0)).S)
+        }
+      }
+      val accepted = sent < beats && dut.io.in.ready.peek().litToBoolean
+      if (dut.io.out.valid.peek().litToBoolean) {
+        expectTensorTransfer(dut.io.out, expected, received, clue)
+        received += 1
+      }
+      dut.clock.step()
+      if (accepted) sent += 1
+      cycles += 1
+    }
+    assert(sent == beats && received == beats,
+      s"$clue: Add transferred $sent/$beats input and $received/$beats output beats in $cycles cycles")
+    dut.io.in.valid.poke(false.B)
+    dut.io.out.valid.expect(false.B)
+    dut.io.out.ready.poke(false.B)
+    cycles
+  }
+
   model.nodes.foreach { node =>
     it should s"match the reference for ${node.name}" in {
       val inputInfo = nodeInputInfo(model, node)
       val outputInfo = nodeOutputInfo(model, node)
       val vectorDirectory = nodeVectorDirectory(modelName, node)
+      val skipVectors = node match {
+        case add: AddNode =>
+          val info = tensorInfo(model, add.input2.tensor)
+          require(info.shape == inputInfo.shape && info.bits == add.input2.bits &&
+            info.signed == add.input2.signed, s"${node.name}: incompatible saved Skip tensor format")
+          val producer = model.nodes.find(_.outputTensor == add.input2.tensor)
+          require(producer.isDefined || model.inputs.exists(_.name == add.input2.tensor),
+            s"${node.name}: no saved source for Skip tensor '${add.input2.tensor}'")
+          val directory = producer.map(nodeVectorDirectory(modelName, _))
+            .getOrElse(testutil.TestUtils.vectorDirectory(modelName))
+          Some(referenceVectorPaths(directory, repetitions).map { case (inputPath, outputPath) =>
+            val path = if (producer.isDefined) outputPath else inputPath
+            val values = readHex(path, info.bits, info.signed)
+            values.length shouldBe info.shape.product
+            values
+          })
+        case _ => None
+      }
       // Decode and check lengths before elaboration, not after starting a simulator.
       val vectors = referenceVectorPaths(vectorDirectory, repetitions).map { case (inputPath, outputPath) =>
         val input = readHex(inputPath, inputInfo.bits, inputInfo.signed)
@@ -50,6 +103,7 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
           // Initial handshake state
           dut.io.in.valid.poke(false.B)
           dut.io.out.ready.poke(false.B)
+          dut.skip.foreach(_.foreach(_.poke(0.S)))
           dut.clock.step()
 
           for (((inputPath, outputPath, input, expected), vectorIndex) <- vectors.zipWithIndex) {
@@ -58,7 +112,10 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
               else timeoutCycles(model, node, 1) * 2L +
                 (inputInfo.shape.product.toLong + outputInfo.shape.product.toLong) * 16L + 256L
 
-            val executionCycles = if (isStreamingNode(node) && parallelism == 1) {
+            val executionCycles = if (skipVectors.isDefined) {
+              transferAdd(dut, input, skipVectors.get(vectorIndex), expected, maxCycles,
+                s"${node.name}: $inputPath -> $outputPath")
+            } else if (isStreamingNode(node) && parallelism == 1) {
               transferTensor(dut.clock, dut.io.in, dut.io.out, input, expected, s"${node.name}: $inputPath -> $outputPath")
             } else {
               val inputCycles = sendTensor(dut.clock, dut.io.in, input)

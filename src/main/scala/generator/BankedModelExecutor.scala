@@ -37,9 +37,10 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
                           pipelining: Boolean = config.MemoryPipelining.enabled) extends Module {
   require(parallelism > 0 && isPow2(parallelism))
   val plan = ExecutionPlan.build(model, chainOperators, eliminateViews)
-  require(!plan.stages.exists(s => s.readSkip || s.saveToSkip || s.skipOnly),
-    "Residual plans are unsupported on the banked path; use P=1")
+  val needsSkip = plan.stages.exists(_.readSkip)
   val stageControlPlan = config.MemoryPipelining.stageControlPlan(pipelining,
+    plan.stages.map(BankedExecutionStage.lanes(_, parallelism)))
+  val architecturalPlan = config.MemoryPipelining.architecturalPlan(pipelining, parallelism,
     plan.stages.map(BankedExecutionStage.lanes(_, parallelism)))
   val io = IO(new ModelExecutionIO(parallelism, plan.input.bitWidth, plan.output.bitWidth, plan.stages.size))
   val metrics = if (Profiling.enabled) Some(IO(Output(new ParallelExecutionMetrics(plan.capacity, parallelism)))) else None
@@ -50,8 +51,23 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
   // keeping the oldest-first arbitration bounded independently of lane count.
   val fabric = Module(new BankedActivationMemory(plan.capacity, parallelism, plan.storageWidth,
     queueDepth = 4, dualPortActivation = dualPortActivation, pipelining = pipelining))
+  val skip = if (needsSkip) Some(Module(new BankedActivationMemory(plan.capacity, parallelism, plan.storageWidth,
+    queueDepth = 4, dualPortActivation = dualPortActivation, pipelining = pipelining, singleBuffer = true))) else None
+  val writeDelivery = if (architecturalPlan.fabricWriteDepth > 0)
+    Some(Module(new StageWriteDelivery(plan.capacity, parallelism, plan.storageWidth))) else None
+  skip.foreach { memory =>
+    memory.io.restart := state === restart
+    memory.io.configure.valid := false.B
+    memory.io.configure.bits.load := true.B
+    memory.io.configure.bits.length := 1.U
+    memory.io.read.valid := false.B
+    memory.io.read.bits := 0.U.asTypeOf(memory.io.read.bits)
+    memory.io.response.ready := false.B
+    memory.io.write.valid := false.B
+    memory.io.write.bits := 0.U.asTypeOf(memory.io.write.bits)
+  }
   fabric.io.restart := state === restart
-  fabric.io.configure.valid := state === configureLoad || state === launch
+  fabric.io.configure.valid := state === configureLoad
   fabric.io.configure.bits.load := state === configureLoad
   fabric.io.configure.bits.length := plan.input.elements.U
   fabric.io.read.valid := false.B
@@ -60,14 +76,16 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
   fabric.io.write.valid := false.B
   fabric.io.write.bits := 0.U.asTypeOf(fabric.io.write.bits)
   val loadPosition = RegInit(0.U(math.max(1, log2Ceil(plan.capacity + 1)).W))
-  io.in.ready := state === load && fabric.io.write.ready
-  when(state === load) {
-    fabric.io.write.valid := io.in.valid
-    fabric.io.write.bits.last := io.in.bits.last
-    for (l <- 0 until parallelism) {
-      fabric.io.write.bits.address(l) := loadPosition + l.U
-      fabric.io.write.bits.data(l) := io.in.bits.data(l)
-      fabric.io.write.bits.enable(l) := io.in.bits.laneValid(l)
+  io.in.ready := state === load && writeDelivery.map(_.io.in.ready).getOrElse(fabric.io.write.ready)
+  if (writeDelivery.isEmpty) {
+    when(state === load) {
+      fabric.io.write.valid := io.in.valid
+      fabric.io.write.bits.last := io.in.bits.last
+      for (l <- 0 until parallelism) {
+        fabric.io.write.bits.address(l) := loadPosition + l.U
+        fabric.io.write.bits.data(l) := io.in.bits.data(l)
+        fabric.io.write.bits.enable(l) := io.in.bits.laneValid(l)
+      }
     }
   }
   when(io.in.fire) {
@@ -82,6 +100,19 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
     state := (if (plan.stages.isEmpty) launchDrain else launch)
   }
   val selectedDrained = WireDefault(false.B)
+  val launchAccepted = WireDefault(false.B)
+  val stageFinished = WireDefault(false.B)
+  // Completion pulses can differ: each destination must physically commit.
+  val primaryComplete = if (needsSkip) Some(RegInit(false.B)) else None
+  val skipComplete = if (needsSkip) Some(RegInit(false.B)) else None
+  primaryComplete.foreach { done =>
+    when(fabric.io.completed) { done := true.B }
+    when(state === launch) { done := false.B }
+  }
+  skipComplete.foreach { done =>
+    when(skip.get.io.completed) { done := true.B }
+    when(state === launch) { done := false.B }
+  }
   metrics.foreach { m =>
     m.enqueued := fabric.io.enqueued; m.committed := fabric.io.committed
     m.physicalReads := fabric.traffic.get.reads
@@ -101,6 +132,29 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
     m.logicalReads := Mux(fabric.io.read.fire, PopCount(fabric.io.read.bits.enable), 0.U)
     m.padding := Mux(fabric.io.read.fire, PopCount(fabric.io.read.bits.laneValid) - PopCount(fabric.io.read.bits.enable), 0.U)
     m.activationWait := 0.U; m.resultWait := 0.U
+  }
+  val writeSources = scala.collection.mutable.ArrayBuffer.empty[(Bool, StageWritePacket)]
+  writeDelivery.foreach { delivery =>
+    // Loading shares the same ingress cut, so no global load/execute payload
+    // selection remains between the retained token and fabric write capture.
+    val input = Wire(new StageWritePacket(plan.capacity, parallelism, plan.storageWidth))
+    input.primary := true.B
+    input.skip := false.B
+    input.write.last := io.in.bits.last
+    for (l <- 0 until parallelism) {
+      input.write.address(l) := loadPosition + l.U
+      input.write.data(l) := io.in.bits.data(l)
+      input.write.enable(l) := io.in.bits.laneValid(l)
+    }
+    writeSources += ((state === load && io.in.valid, input))
+    delivery.io.primary.ready := fabric.io.write.ready
+    delivery.io.skip.ready := skip.map(_.io.write.ready).getOrElse(false.B)
+    fabric.io.write.valid := delivery.io.primary.valid
+    fabric.io.write.bits := delivery.io.primary.bits
+    skip.foreach { memory =>
+      memory.io.write.valid := delivery.io.skip.valid
+      memory.io.write.bits := delivery.io.skip.bits
+    }
   }
   val stages = plan.stages.map { entry =>
     val selected = stageIndex === entry.index.U
@@ -124,15 +178,39 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
         readReservations = fabric.slots, pipelining = pipelining))
     }
     stage.suggestName(s"stage_${entry.index}")
+    val destinationsReady = (if (entry.skipOnly) true.B else fabric.io.configure.ready) &&
+      (if (entry.saveToSkip) skip.get.io.configure.ready else true.B)
+    val starting = selected && state === launch && destinationsReady
     stage.io.start := (if (stageControlPlan.registered) {
-      val delayed = RegNext(selected && state === launch && fabric.io.configure.fire, false.B)
+      val delayed = RegNext(starting, false.B)
       delayed.suggestName(s"stageStart_${entry.index}")
       delayed
-    } else selected && state === launch && fabric.io.configure.fire)
+    } else starting)
     stage.io.read.ready := running && fabric.io.read.ready
     stage.io.response.valid := running && fabric.io.response.valid
     stage.io.response.bits := fabric.io.response.bits
-    stage.io.write.ready := running && fabric.io.write.ready
+    stage.io.write.ready := writeDelivery.map(_.io.in.ready).getOrElse(running && fabric.io.write.ready)
+    writeDelivery.foreach { _ =>
+      val packet = Wire(new StageWritePacket(plan.capacity, parallelism, plan.storageWidth))
+      packet.write := stage.io.write.bits
+      packet.primary := (!entry.skipOnly).B
+      packet.skip := entry.saveToSkip.B
+      writeSources += ((stage.io.write.valid, packet))
+      // The producer owns complete packet validity and resets it while inactive.
+      // Read acceptance is already fenced by running, and completion drains all
+      // writes. Do not broadcast running into payload selection or capture CE.
+      when(stage.io.write.valid) { assert(running, "Inactive stage offered a write packet") }
+    }
+    if (entry.readSkip) {
+      stage.skipRead.get.ready := running && skip.get.io.read.ready
+      stage.skipResponse.get.valid := running && skip.get.io.response.valid
+      stage.skipResponse.get.bits := skip.get.io.response.bits
+      when(running) {
+        skip.get.io.read.valid := stage.skipRead.get.valid
+        skip.get.io.read.bits := stage.skipRead.get.bits
+        skip.get.io.response.ready := stage.skipResponse.get.ready
+      }
+    }
     if (stageControlPlan.registered) {
       when(stage.io.start) {
         assert(active && !running, "Registered stage start must precede transaction acceptance")
@@ -144,14 +222,25 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
           "Registered stage control outlived an undrained stage")
       }
     }
-    when(selected && state === launch) { fabric.io.configure.bits.length := entry.output.elements.U }
+    when(selected && state === launch) {
+      launchAccepted := destinationsReady
+      fabric.io.configure.valid := (!entry.skipOnly).B && (if (entry.saveToSkip) skip.get.io.configure.ready else true.B)
+      fabric.io.configure.bits.length := entry.output.elements.U
+      if (entry.saveToSkip) {
+        skip.get.io.configure.valid := (if (entry.skipOnly) true.B else fabric.io.configure.ready)
+        skip.get.io.configure.bits.length := entry.output.elements.U
+      }
+    }
     when(running) {
       fabric.io.read.valid := stage.io.read.valid
       fabric.io.read.bits := stage.io.read.bits
       fabric.io.response.ready := stage.io.response.ready
-      fabric.io.write.valid := stage.io.write.valid
-      fabric.io.write.bits := stage.io.write.bits
-      selectedDrained := stage.io.drained
+      if (writeDelivery.isEmpty) {
+        fabric.io.write.valid := stage.io.write.valid
+        fabric.io.write.bits := stage.io.write.bits
+      }
+      selectedDrained := stage.io.drained && !writeDelivery.map(_.io.busy).getOrElse(false.B)
+      stageFinished := (if (entry.skipOnly) true.B else fabric.io.completed)
       metrics.foreach { m =>
         m.laneInput := stage.io.laneInput; m.laneOutput := stage.io.laneOutput; m.laneBusy := stage.io.laneBusy
         m.parameters := stage.parameterTraffic.get
@@ -159,10 +248,55 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
         m.resultWait := PopCount(stage.waitTraffic.get.result)
       }
     }
+    if (entry.saveToSkip) {
+      if (entry.skipOnly) {
+        if (writeDelivery.isEmpty) stage.io.write.ready := running && skip.get.io.write.ready
+        when(running) {
+          if (writeDelivery.isEmpty) {
+            fabric.io.write.valid := false.B
+            skip.get.io.write.valid := stage.io.write.valid
+            skip.get.io.write.bits := stage.io.write.bits
+          }
+          stageFinished := skip.get.io.completed
+        }
+      } else if (writeDelivery.isEmpty) {
+        // A mirrored packet remains owned by the stage until both destinations
+        // accept. Independent backpressure cannot duplicate or retract a half.
+        val primarySent = RegInit(false.B)
+        val skipSent = RegInit(false.B)
+        stage.io.write.ready := running && (primarySent || fabric.io.write.ready) &&
+          (skipSent || skip.get.io.write.ready)
+        when(running) {
+          fabric.io.write.valid := stage.io.write.valid && !primarySent
+          skip.get.io.write.valid := stage.io.write.valid && !skipSent
+          skip.get.io.write.bits := stage.io.write.bits
+          when(fabric.io.write.fire) { primarySent := true.B }
+          when(skip.get.io.write.fire) { skipSent := true.B }
+          when(stage.io.write.fire) { primarySent := false.B; skipSent := false.B }
+          stageFinished := (primaryComplete.get || fabric.io.completed) && (skipComplete.get || skip.get.io.completed)
+        }
+        when(starting) { primarySent := false.B; skipSent := false.B }
+      } else {
+        when(running) {
+          stageFinished := (primaryComplete.get || fabric.io.completed) && (skipComplete.get || skip.get.io.completed)
+        }
+      }
+    }
     stage
   }
-  when(state === launch && fabric.io.configure.fire) { state := execute }
-  when(state === execute && fabric.io.completed) {
+  writeDelivery.foreach { delivery =>
+    // One-hot transaction qualification replaces the wide priority mux of
+    // stageRunning-controlled payloads. The fabric sees only retained tokens.
+    val valid = VecInit(writeSources.map(_._1).toSeq)
+    delivery.io.in.valid := valid.asUInt.orR
+    delivery.io.in.bits := Mux1H(writeSources.toSeq)
+    assert(PopCount(valid) <= 1.U, "Multiple stages offered write packets")
+    when(state === launch || state === launchDrain || state === drain || state === configureLoad || state === restart) {
+      assert(!delivery.io.busy, "Stage transition before write delivery drained")
+    }
+  }
+  when(state === launch && launchAccepted) { state := execute }
+  when(state === execute && stageFinished) {
     assert(selectedDrained, "Physical stage completion before scalar lane drain")
     if (plan.stages.nonEmpty) {
       when(stageIndex === (plan.stages.size - 1).U) { state := launchDrain }
@@ -205,11 +339,11 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
   io.status.done := RegNext(finished, false.B)
   io.status.inferenceStarted := state === waitLoad && fabric.io.completed
   io.status.inferenceCompleted := (if (plan.stages.isEmpty) io.status.inferenceStarted else
-    state === execute && fabric.io.completed && stageIndex === (plan.stages.size - 1).U)
+    state === execute && stageFinished && stageIndex === (plan.stages.size - 1).U)
   io.status.stage := stageIndex
   io.status.sourceIsB := fabric.io.sourceIsB
   io.status.stageStarted := state === launch && fabric.io.configure.fire
-  io.status.stageFinished := state === execute && fabric.io.completed
+  io.status.stageFinished := state === execute && stageFinished
   metrics.foreach { m => StageMeasurements.report(io.status, parallelism, m.laneInput.toSeq,
     m.laneOutput.toSeq, m.physicalReads, m.readStall, m.writeStall, m.readConflict) }
   metrics.foreach(m => StageMeasurements.parameters(io.status, parallelism, m.parameters))

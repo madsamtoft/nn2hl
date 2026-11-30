@@ -28,7 +28,7 @@ being evaluated from the legal RAM-capture baseline. Fresh P16 dual-port and sca
 ```bash
 make fpga-build MODEL=mnist PARALLELISM=16 PIPELINING=1
 make test-model MODEL=mnist PARALLELISM=4 PIPELINING=1
-sbt -Dnn2hl.pipelining=1 -Dsimulator=verilator 'testOnly memory.BankedActivationMemorySpec'
+sbt -Dnn2hl.pipelining=1 -Dsimulator=verilator 'testOnly memory.BankedActivationMemory*Spec'
 ```
 
 The flag reaches forked Scala generation/test JVMs, RTL identity, Vivado project

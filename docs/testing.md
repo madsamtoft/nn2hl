@@ -20,7 +20,8 @@ suites exist and execute nonzero cases.
 | Addressing/controllers | `sbt "testOnly controller.PoolAddressSpec controller.ReadLayoutSpec operators.ParameterAddressSpec"` | Traversal/layouts/parameter addressing |
 | Planner/memory | `sbt "testOnly generator.ExecutionPlanSpec generator.DirectMemoryReadSpec memory.TensorMemoryTest"` | Plans and storage contracts |
 | Shared execution/chaining | `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly model.SequentialExecutionSpec model.MemoryHandlerOperatorsSpec generator.SharedConvSpec generator.StoredConvSpec"` | Stalls, reset, layouts, stored fallback |
-| Banked execution | `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly memory.BankedActivationMemorySpec generator.BankedReadDispatcherSpec controller.LaneTraversalSpec model.ParallelExecutionSpec model.ParallelLinearSpec model.ParallelConvSpec"` | Banking, lane assignment, arbitration, completion |
+| Banked execution | `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly memory.BankedActivationMemory*Spec generator.BankedReadDispatcherSpec controller.LaneTraversalSpec model.ParallelExecutionSpec model.ParallelLinearSpec model.ParallelConvSpec"` | Banking, lane assignment, arbitration, completion |
+| Banked residuals | `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly generator.BankedSkipDispatcherSpec model.BankedResidualSpec model.ResidualExecutionSpec model.ResidualExecutionPlanSpec generator.SkipMemorySpec"` | Independent paired-request acceptance, operand alignment, different Skip layouts, projections, masks, stalls and restart; higher-P simulation is separate from routed support |
 | Views/format transitions | `sbt "testOnly model.TensorViewSpec model.QuantizationTransitionSpec operators.RequantizeTest"` | Compaction/numerical boundaries |
 | UART/cycles | `sbt -Dsimulator=verilator "testOnly fpga.InputQuantizerSpec fpga.UartSpec fpga.TensorUartBridgeSpec top.InferenceCyclesSpec"` | Framing, conversion, tensor + 8-byte metadata, stalls/faults/reset, repeated P=1/2/4 requests |
 | Saved model | `make test-model MODEL=mnist PARALLELISM=1` | `top.ModelTopTest`, tensor interface only |
@@ -46,12 +47,36 @@ cover lane stalls/cancellation. [Cycle boundaries](fpga.md#uart-response-and-exe
 are shared with production. [Historical coverage](archive/functional-robustness.md)
 retains the earlier complete-model stress schedules/artifact identities.
 
+### Saved-model sweep
+
+Run `./test_model_sweep.sh` to discover extracted models under
+`artifacts/*/model.json` and sequentially run `make test-model` across P=1/2/4/8/16/32,
+`DUALPORT=false/true` and `PIPELINING=0/1`. Dual-port P=1 is recorded as skipped.
+This consumes existing artifacts and strict reference manifests; missing or
+mismatched references fail normally. It never trains or regenerates references.
+
+```bash
+./test_model_sweep.sh
+MODELS="mnist_int8 gan_generator_int8" PARALLELISMS="1 2 4" \
+    DUALPORTS="false true" PIPELININGS="0 1" ./test_model_sweep.sh TEST_VECTORS=3
+```
+
+Make assignments such as `TEST_VECTORS` or `VERILATOR_JOBS` are forwarded to each
+run; the default vector count remains Make's one vector. Model selections use
+exact artifact directory names. Each campaign creates a unique directory under
+`logs/test_model_sweep_*`, with combined stdout/stderr and the command for each
+configuration, `summary.log`, and `summary.tsv` containing status, exit code,
+duration and log name. `LOG_DIR` can select a new directory explicitly; existing
+directories are refused. Failures do not stop later configurations, and any
+failure makes the script exit nonzero. Simulator build files remain in the usual
+shared `test_run_dir/`; the sweep retains per-configuration console logs.
+
 ### Dual-port activation tests
 
 [Bank geometry and commit semantics](architecture.md#activation-banking-and-completion)
 are architectural contracts. Select dual-port storage with
 `-Dnn2hl.dualPortActivation=true` or Make `DUALPORT=true`, requiring power-of-two
-P>=2. `memory.BankedActivationMemorySpec` tests scalar and dual-port layouts;
+P>=2. `memory.BankedActivationMemory*Spec` selects all scalar and dual-port suites;
 its Verilog resource and executor/model tests require `-Dsimulator=verilator`.
 
 ```bash
@@ -105,6 +130,12 @@ operators instead of approximate fused kernels. Use the same seed for matching
 inputs across modes. Hardware compares exactly against the selected source.
 **Node vectors always use integer references**, even in ONNX directories; passing
 nodes does not establish ONNX intermediate equivalence.
+Isolated Add tests read the primary operand from the Add node's saved input and
+the Skip operand from its producer's saved output (or the model input when it is
+the named source). Both files pass the existing strict cohort validation. Add
+runs one production arithmetic core per lane, with the selected operand pipeline;
+its node cycle count measures this paired stream. Full-model and residual suites
+separately verify A/B and Skip memory ownership and scheduling.
 
 A cohort contains canonical `input_000.hex`/`output_000.hex` pairs, subsequent
 indices, `nodes/<sanitized-expanded-node>/input_000.hex` and corresponding outputs,

@@ -1,37 +1,5 @@
 {
-  "unit": [
-    "controller.ConvChannelAddressSpec",
-    "controller.LayerMemorySpec",
-    "controller.PoolAddressSpec",
-    "controller.ReadLayoutSpec",
-    "controller.SharedWindowControlSpec",
-    "controller.WindowControlSpec",
-    "fpga.UartSpec",
-    "fpga.InputQuantizerSpec",
-    "fpga.TensorUartBridgeSpec",
-    "top.InferenceCyclesSpec",
-    "generator.DirectMemoryReadSpec",
-    "generator.ExecutionPlanSpec",
-    "model.TensorViewSpec",
-    "generator.MemoryHandlerSpec",
-    "generator.SharedConvSpec",
-    "generator.StoredConvSpec",
-    "generator.BankedReadDispatcherSpec",
-    "generator.BankedMetadataCapacitySpec",
-    "generator.SkipMemorySpec",
-    "memory.TensorMemoryTest",
-    "memory.ParameterMemorySpec",
-    "memory.BankedActivationMemorySpec",
-    "memory.MemoryPipeliningSpec",
-    "controller.LaneTraversalSpec",
-    "model.ParallelExecutionSpec",
-    "model.ParallelLinearSpec",
-    "model.ParallelConvSpec",
-    "model.MemoryHandlerOperatorsSpec",
-    "model.QuantizationTransitionSpec",
-    "model.SequentialExecutionSpec",
-    "model.ResidualExecutionPlanSpec",
-    "model.ResidualExecutionSpec",
+  "operators": [
     "operators.ConvSerialSpec",
     "operators.ConvTest",
     "operators.ConvThroughputSpec",
@@ -46,10 +14,74 @@
     "operators.TanhTest",
     "operators.common.DivideRoundEvenSpec",
     "operators.common.MACTest",
-    "operators.QuantizedAddSpec",
+    "operators.QuantizedAddSpec"
+  ],
+  "control-memory": [
+    "controller.ConvChannelAddressSpec",
+    "controller.LayerMemorySpec",
+    "controller.PoolAddressSpec",
+    "controller.ReadLayoutSpec",
+    "controller.SharedWindowControlSpec",
+    "controller.WindowControlSpec",
+    "generator.DirectMemoryReadSpec",
+    "generator.ExecutionPlanSpec",
+    "generator.MemoryHandlerSpec",
+    "memory.TensorMemoryTest",
+    "memory.ParameterMemorySpec",
+    "memory.MemoryPipeliningSpec",
+    "controller.LaneTraversalSpec"
+  ],
+  "stream-uart": [
+    "fpga.UartSpec",
+    "fpga.InputQuantizerSpec",
+    "fpga.TensorUartBridgeSpec",
+    "top.InferenceCyclesSpec",
     "testutil.ReferenceSourceSpec",
     "testutil.SimulationBackendSpec",
     "testutil.TensorTransferSpec"
+  ],
+  "execution": [
+    "model.TensorViewSpec",
+    "generator.SharedConvSpec",
+    "generator.StoredConvSpec",
+    "model.MemoryHandlerOperatorsSpec",
+    "model.QuantizationTransitionSpec",
+    "model.SequentialExecutionSpec"
+  ],
+  "parallel-execution": [
+    "model.ParallelExecutionSpec"
+  ],
+  "parallel-linear": [
+    "model.ParallelLinearSpec"
+  ],
+  "parallel-conv": [
+    "model.ParallelConvSpec"
+  ],
+  "residual-dispatch": [
+    "generator.BankedReadDispatcherSpec",
+    "generator.StageWriteDeliverySpec",
+    "generator.BankedSkipDispatcherSpec",
+    "generator.BankedMetadataCapacitySpec",
+    "generator.SkipMemorySpec",
+    "generator.NodeTopAddSpec",
+    "model.ResidualExecutionPlanSpec",
+    "model.ResidualExecutionSpec",
+    "model.BankedResidualSpec"
+  ],
+  "banked-low-p": [
+    "memory.BankedActivationMemorySpec",
+    "memory.BankedActivationMemoryP1P2Spec",
+    "memory.BankedActivationMemoryP4Spec",
+    "memory.BankedActivationMemoryP8Spec"
+  ],
+  "banked-p16": [
+    "memory.BankedActivationMemoryP16Spec"
+  ],
+  "banked-p32-single": [
+    "memory.BankedActivationMemoryP32SinglePortSpec"
+  ],
+  "banked-p32-dual": [
+    "memory.BankedActivationMemoryP32DualPortSpec"
   ],
   "model": [
     "model.ModelLoaderTest",

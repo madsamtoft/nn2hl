@@ -10,7 +10,7 @@ import sys
 import threading
 import xml.etree.ElementTree as ET
 
-from ci.simulation_artifacts import report, require_empty_outputs
+from ci.simulation_artifacts import complete_failed_run, report, require_empty_outputs
 
 
 def check_discovery(discovered, inventory):
@@ -20,6 +20,19 @@ def check_discovery(discovered, inventory):
     if not discovered or set(discovered) != expected:
         raise RuntimeError(f"Scala suite inventory drift: missing={sorted(expected - set(discovered))}; "
                            f"unclassified={sorted(set(discovered) - expected)}")
+
+
+def select_suites(group, inventory):
+    if group == "unit":
+        groups = [name for name in inventory if name != "model"]
+    elif group == "all":
+        groups = list(inventory)
+    else:
+        groups = [group]
+    selected = [suite for name in groups for suite in inventory[name]]
+    if not selected:
+        raise RuntimeError(f"Empty Scala test selection: {group}")
+    return selected
 
 
 def check_reports(directory, expected, model_nodes=None):
@@ -46,22 +59,24 @@ def check_reports(directory, expected, model_nodes=None):
     return found
 
 
-def run(args):
+def run(args, inventory):
     require_empty_outputs()
-    inventory = json.loads(Path("ci/scala-suites.json").read_text())
-    selected = inventory[args.group]
+    selected = select_suites(args.group, inventory)
+    print(f"Scala/Chisel group {args.group}: {len(selected)} suites", flush=True)
+    for suite in selected:
+        print(f"  {suite}", flush=True)
     flags = [f"-Dnn2hl.pipelining={args.pipelining}", "-Dsimulator=verilator", f"-Dparallelism={args.parallelism}", "-Dtests=2", "-Dnn2hl.verify=true",
              "-DrequantizeFractionalBits=32", "-DsoftmaxFractionalBits=24",
              f"-Dmodel={args.model}", f"-DreferenceSource={args.source}"]
-    subprocess.run(["sbt", *flags, "ciDiscover"], check=True)
-    check_discovery(Path("target/ci-suites.txt").read_text().splitlines(), inventory)
+    if args.retain_failed_artifacts:
+        flags.append("-Dnn2hl.ciRetainFailedArtifacts=true")
     model_nodes = None
-    if args.group == "model":
+    if set(selected) & set(inventory["model"]):
         # Verify existence and provenance before sbt can instantiate any suite.
         from ci.check_references import check_model
         model_nodes = check_model(args.model, args.source)
         flags.append(f"-Dnn2hl.ciModelNodes={model_nodes}")
-    else:
+    if set(selected) - set(inventory["model"]):
         for fixture in ("simple_mnist_int8", "tiny_conv_int8", "shared_conv_int8", "channel_address_int8"):
             path = Path("src/test/resources/models") / fixture / "model.json"
             if not path.is_file():
@@ -78,9 +93,9 @@ def run(args):
     (destination / "counts.json").unlink(missing_ok=True)
     (destination / "disk-usage.jsonl").unlink(missing_ok=True)
     report(destination, "start")
-    # One sbt session, with a fresh forked test JVM per suite. Completion only
-    # runs after success; sbt aborts its remaining commands on any failure.
-    commands = [command for suite in selected
+    # Compile/discover/check inventory before testing, all in one sbt session.
+    # A fresh forked JVM runs each suite. Failure aborts the remaining queue.
+    commands = ["ciCheckDiscovery"] + [command for suite in selected
                 for command in (f"testOnly {suite}", f"ciCompleteSuite {suite}")]
     stop = threading.Event()
 
@@ -94,6 +109,14 @@ def run(args):
         subprocess.run(["sbt", *flags, f"-Dnn2hl.ciPython={sys.executable}",
                         f"-Dnn2hl.ciResults={destination.resolve()}", *commands], check=True)
         counts = check_reports(destination / "reports", selected, model_nodes)
+    except (subprocess.CalledProcessError, RuntimeError):
+        # The synchronous sbt process has exited. Do not use this path for
+        # KeyboardInterrupt/termination, when a native child may still be active.
+        try:
+            complete_failed_run(destination, retain_all=args.retain_failed_artifacts)
+        except Exception as error:
+            print(f"Failed-run artifact retirement failed: {error}", file=sys.stderr, flush=True)
+        raise
     finally:
         stop.set()
         monitor.join()
@@ -102,19 +125,32 @@ def run(args):
 
 
 def main():
+    inventory = json.loads(Path("ci/scala-suites.json").read_text())
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("group", choices=("unit", "model"))
+    parser.add_argument("group", nargs="?", choices=(*inventory, "unit", "all", "check-discovery"),
+                        help="Named group; unit runs all non-model groups; all also runs model")
+    parser.add_argument("--list", action="store_true", help="List groups and exact suites without running sbt")
     parser.add_argument("--model", default="ci_chain_int8")
     parser.add_argument("--source", choices=("integer", "onnx"), default="integer")
     parser.add_argument("--parallelism", type=int, choices=(1, 2, 4), default=1)
     parser.add_argument("--pipelining", choices=("0", "1"), default=os.environ.get("PIPELINING", "0"))
+    parser.add_argument("--retain-failed-artifacts", action="store_true",
+                        help="Keep all failed native build files; default releases PCH/object/archive bulk")
     args = parser.parse_args()
+    if args.list:
+        print(json.dumps(inventory, indent=2))
+        return
+    if args.group is None:
+        parser.error("a group is required unless --list is used")
+    if args.group == "check-discovery":
+        check_discovery(Path("target/ci-suites.txt").read_text().splitlines(), inventory)
+        return
     Path("build").mkdir(exist_ok=True)
     # Prevent overlapping CI invocations from retiring another invocation's files.
     # Direct sbt users must still honor the repository's exclusive-checkout rule.
     with Path("build/ci-simulation.lock").open("w") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        run(args)
+        run(args, inventory)
 
 
 if __name__ == "__main__":

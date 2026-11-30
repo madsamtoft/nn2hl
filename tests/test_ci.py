@@ -1,7 +1,9 @@
 import contextlib
 import io
+import json
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -10,13 +12,12 @@ import yaml
 
 from ci.generate_models import generate
 from ci.check_references import check_output, KNOWN_SOFTMAX
-from ci.run_scala import check_discovery, check_reports, main as run_scala
+from ci.run_scala import check_discovery, check_reports, main as run_scala, select_suites
 
 
 class CiTest(unittest.TestCase):
     def test_parallel_model_runs_forward_configuration_and_preserve_each_report(self):
         suites = ['generator.ModelReferenceTest', 'top.ModelTopTest']
-        import json
         with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp), contextlib.redirect_stdout(io.StringIO()):
             Path('ci').mkdir()
             Path('ci/scala-suites.json').write_text(json.dumps({'unit': [], 'model': suites}))
@@ -26,24 +27,18 @@ class CiTest(unittest.TestCase):
                 self.assertIn(f'-Dparallelism={parallelism}', command)
                 self.assertIn(f'-Dnn2hl.pipelining={pipelining}', command)
                 self.assertNotIn('-Dparallelism=1', command)
-                if command[-1] == 'ciDiscover':
-                    Path('target').mkdir(exist_ok=True)
-                    Path('target/ci-suites.txt').write_text('\n'.join(suites))
-                else:
-                    from ci.simulation_artifacts import complete_suite
-                    destination = Path(next(flag.split('=', 1)[1] for flag in command
-                                            if flag.startswith('-Dnn2hl.ciResults=')))
-                    actual_commands = [item for item in command if item.startswith(('testOnly ', 'ciCompleteSuite '))]
-                    self.assertEqual(actual_commands, [item for suite in suites for item in
-                                     (f'testOnly {suite}', f'ciCompleteSuite {suite}')])
-                    for suite in suites:
-                        reports = Path('target/test-reports')
-                        reports.mkdir(exist_ok=True)
-                        count = 1
-                        cases = f'<testcase name="P={parallelism}"/>' * count
-                        (reports / f'TEST-{suite}.xml').write_text(
-                            f'<testsuite name="{suite}" tests="{count}">{cases}</testsuite>')
-                        complete_suite(suite, destination)
+                self.assertEqual(command[command.index('ciCheckDiscovery') + 1:], [
+                    item for suite in suites for item in (f'testOnly {suite}', f'ciCompleteSuite {suite}')])
+                from ci.simulation_artifacts import complete_suite
+                destination = Path(next(flag.split('=', 1)[1] for flag in command
+                                        if flag.startswith('-Dnn2hl.ciResults=')))
+                for suite in suites:
+                    reports = Path('target/test-reports')
+                    reports.mkdir(parents=True, exist_ok=True)
+                    cases = f'<testcase name="P={parallelism}"/>'
+                    (reports / f'TEST-{suite}.xml').write_text(
+                        f'<testsuite name="{suite}" tests="1">{cases}</testsuite>')
+                    complete_suite(suite, destination)
 
             for parallelism, pipelining in ((2, '0'), (4, '0'), (4, '1')):
                 with patch('sys.argv', ['run_scala', 'model', '--parallelism', str(parallelism), '--pipelining', pipelining]), \
@@ -76,15 +71,132 @@ class CiTest(unittest.TestCase):
         self.assertEqual(workflow['on']['push']['branches'], ['main'])
         self.assertEqual(workflow['on']['pull_request']['branches'], ['main'])
         self.assertIn('workflow_dispatch', workflow['on'])
-        self.assertEqual(set(workflow['jobs']), {"python-tests", "fixtures", "scala", "models"})
+        self.assertEqual(set(workflow['jobs']), {"python-tests", "fixtures", "scala-tests", "scala", "models"})
+        matrix = workflow['jobs']['scala-tests']
+        inventory = json.loads(Path('ci/scala-suites.json').read_text())
+        groups = [entry['group'] for entry in matrix['strategy']['matrix']['include']]
+        self.assertEqual(set(groups), set(inventory) - {'model'})
+        self.assertEqual(len(groups), len(set(groups)))
+        self.assertTrue(all(inventory[group] for group in groups))
+        for group, suite in (('parallel-execution', 'model.ParallelExecutionSpec'),
+                             ('parallel-linear', 'model.ParallelLinearSpec')):
+            self.assertEqual(select_suites(group, inventory), [suite])
+            self.assertEqual(sum(inventory[name].count(suite) for name in groups), 1)
+        self.assertNotIn('max-parallel', matrix['strategy'])
+        self.assertEqual(matrix['strategy']['fail-fast'], 'false')
+        self.assertEqual(matrix['needs'], 'fixtures')
+        self.assertEqual(matrix['runs-on'], 'ubuntu-24.04')
+        artifact_names = [step['with']['name'] for step in matrix['steps']
+                          if step.get('uses', '').startswith('actions/upload-artifact@')]
+        self.assertTrue(artifact_names)
+        self.assertTrue(all('${{ matrix.group }}' in name for name in artifact_names))
+        commands = '\n'.join(step.get('run', '') for step in matrix['steps'])
+        self.assertIn('python -m ci.run_scala "$SCALA_GROUP"', commands)
+        self.assertIn('tee "build/ci-results/$SCALA_GROUP.log"', commands)
+        aggregate = workflow['jobs']['scala']
+        self.assertEqual(aggregate['name'], 'Scala and Chisel unit/integration tests')
+        self.assertEqual(aggregate['needs'], 'scala-tests')
+        self.assertEqual(aggregate['if'], '${{ always() }}')
+        self.assertIn('test "$SCALA_RESULT" = success', aggregate['steps'][0]['run'])
         model_commands = '\n'.join(step.get('run', '') for step in workflow['jobs']['models']['steps'])
         for p in (2, 4):
             self.assertIn(f'python -m ci.run_scala model --model ci_chain_int8 --source integer --parallelism {p}',
                           model_commands)
         for job in workflow['jobs'].values():
+            self.assertNotIn('continue-on-error', job)
             for step in job['steps']:
                 self.assertNotIn('continue-on-error', step)
                 self.assertNotIn('make test-single', step.get('run', ''))
+
+    def test_inventory_and_aggregate_selections_cover_every_suite_once(self):
+        inventory = json.loads(Path('ci/scala-suites.json').read_text())
+        unit = select_suites('unit', inventory)
+        all_suites = select_suites('all', inventory)
+        self.assertEqual(all_suites, unit + inventory['model'])
+        self.assertTrue(set(unit).isdisjoint(inventory['model']))
+        check_discovery(all_suites, inventory)
+        for group, suites in inventory.items():
+            self.assertEqual(select_suites(group, inventory), suites)
+        with self.assertRaisesRegex(RuntimeError, 'Empty Scala test selection'):
+            select_suites('empty', {'empty': []})
+
+    def test_every_group_and_local_aggregate_runs_in_one_session_with_cleanup(self):
+        inventory = json.loads(Path('ci/scala-suites.json').read_text())
+        for group in (*inventory, 'unit', 'all'):
+            with self.subTest(group=group), tempfile.TemporaryDirectory() as tmp, \
+                    contextlib.chdir(tmp), contextlib.redirect_stdout(io.StringIO()):
+                Path('ci').mkdir()
+                Path('ci/scala-suites.json').write_text(json.dumps(inventory))
+                for fixture in ('simple_mnist_int8', 'tiny_conv_int8', 'shared_conv_int8', 'channel_address_int8'):
+                    path = Path('src/test/resources/models') / fixture / 'model.json'
+                    path.parent.mkdir(parents=True)
+                    path.write_text('{}')
+                selected = select_suites(group, inventory)
+
+                def sbt(command, check):
+                    from ci.simulation_artifacts import complete_suite
+                    self.assertTrue(check)
+                    self.assertIn('-Dsimulator=verilator', command)
+                    self.assertIn('-Dnn2hl.verify=true', command)
+                    self.assertIn('-Dtests=2', command)
+                    self.assertIn('-DrequantizeFractionalBits=32', command)
+                    self.assertIn('-DsoftmaxFractionalBits=24', command)
+                    self.assertEqual(command[command.index('ciCheckDiscovery') + 1:], [
+                        item for suite in selected for item in (f'testOnly {suite}', f'ciCompleteSuite {suite}')])
+                    Path('target').mkdir()
+                    Path('target/ci-suites.txt').write_text('\n'.join(
+                        suite for suites in inventory.values() for suite in suites))
+                    # Exercise the Python half of the sbt discovery gate before reports.
+                    with patch('sys.argv', ['run_scala', 'check-discovery']):
+                        run_scala()
+                    destination = Path(next(flag.split('=', 1)[1] for flag in command
+                                            if flag.startswith('-Dnn2hl.ciResults=')))
+                    for suite in selected:
+                        reports = Path('target/test-reports')
+                        reports.mkdir(exist_ok=True)
+                        (reports / f'TEST-{suite}.xml').write_text(
+                            f'<testsuite name="{suite}" tests="1"><testcase/></testsuite>')
+                        native = Path('test_run_dir/case/verilated')
+                        native.mkdir(parents=True)
+                        (native / 'model.gch').write_text('rebuildable bulk')
+                        complete_suite(suite, destination, model_nodes=1)
+                        self.assertFalse(Path('test_run_dir').exists())
+
+                with patch('sys.argv', ['run_scala', group]), \
+                        patch('ci.run_scala.subprocess.run', side_effect=sbt) as session, \
+                        patch('ci.check_references.check_model', return_value=1) as check_model:
+                    run_scala()
+                session.assert_called_once()
+                self.assertEqual(check_model.call_count, int(group in ('model', 'all')))
+                destination = Path('build/ci-results') / f'{group}-ci_chain_int8-integer-p1'
+                self.assertEqual(json.loads((destination / 'counts.json').read_text()),
+                                 {suite: 1 for suite in selected})
+                measurements = [json.loads(line) for line in (destination / 'disk-usage.jsonl').read_text().splitlines()]
+                self.assertEqual(measurements[-1]['simulation_bytes'], 0)
+
+    def test_discovery_gate_rejects_drift_before_starting_another_session(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.chdir(tmp):
+            Path('ci').mkdir()
+            Path('ci/scala-suites.json').write_text(json.dumps({'operators': ['a.Spec'], 'model': ['b.Spec']}))
+            Path('target').mkdir()
+            Path('target/ci-suites.txt').write_text('a.Spec\nunclassified.Spec\n')
+            with patch('sys.argv', ['run_scala', 'check-discovery']), \
+                    patch('ci.run_scala.subprocess.run') as sbt:
+                with self.assertRaisesRegex(RuntimeError, 'inventory drift'):
+                    run_scala()
+            sbt.assert_not_called()
+
+    def test_aggregate_requires_success_and_shell_pipelines_propagate_failure(self):
+        workflow = yaml.load(Path('.github/workflows/tests.yml').read_text(), Loader=yaml.BaseLoader)
+        command = workflow['jobs']['scala']['steps'][0]['run']
+        for result in ('success', 'failure', 'cancelled', 'skipped'):
+            with self.subTest(result=result):
+                outcome = subprocess.run(['bash', '--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', command],
+                                         env={'SCALA_RESULT': result}, capture_output=True)
+                self.assertEqual(outcome.returncode == 0, result == 'success')
+        outcome = subprocess.run(['bash', '--noprofile', '--norc', '-e', '-o', 'pipefail', '-c',
+                                  'exit 7 | tee /dev/null'], capture_output=True)
+        self.assertEqual(outcome.returncode, 7)
 
     def test_discovery_drift_and_duplicate_suite_membership_fail(self):
         inventory = {'unit': ['a.Test'], 'model': ['b.Test']}

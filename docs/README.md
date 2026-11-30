@@ -10,6 +10,7 @@ responsibilities without requiring the full architecture guide.
 | Tools, versions, environment and platform setup | [Requirements](requirements.md) |
 | QAT, ONNX export, models and artifact identities | [Training](training.md) |
 | Operators, scheduling, memory, streams, parallelism and quantization | [Architecture](architecture.md) |
+| Planned Conv/Linear MAC and requantize DSP sharing | [Shared arithmetic resources](shared-arithmetic-resources.md) |
 | Test selection, references, provenance and simulator resources | [Testing](testing.md) |
 | Mini board, clock/reset, Vivado, programming and UART verification | [FPGA operation](fpga.md) |
 | WSL2 Ubuntu with Windows Vivado 2026.1 | [WSL2 Vivado workflow](WSL2_VIVADO_WORKFLOW.md) |

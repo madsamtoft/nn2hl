@@ -138,6 +138,8 @@ class BankedMetadataCapacitySpec extends AnyFlatSpec with ChiselScalatestTester 
             val assigned = Array.fill(p)(0)
             val consumed = Array.fill(p)(0)
             var tick = 0; var peak = 0; var replacements = 0; var independent = false
+            val registeredAdmission = dut.fabric.pipelinePlan.registerReadAdmission
+            var refillDue = false
             var releaseAt = Int.MaxValue
             val held = Array.fill[Option[(BigInt, Boolean, Boolean, Boolean)]](p)(None)
             while ((if (cancel) peak < slots || tick < releaseAt else consumed.exists(_ < 30)) && tick < 4000) {
@@ -160,8 +162,20 @@ class BankedMetadataCapacitySpec extends AnyFlatSpec with ChiselScalatestTester 
               }
               val accepted = dut.io.accepted.peek().litToBoolean
               val retired = dut.io.retired.peek().litToBoolean
-              if (occupancy == slots && accepted && retired) replacements += 1
-              if (occupancy == slots && retired && dut.io.offered.peek().litToBoolean) assert(accepted, "Full retirement must refill without a metadata bubble")
+              val offered = dut.io.offered.peek().litToBoolean
+              if (refillDue) {
+                assert(occupancy == slots - 1 && accepted, s"Missing refill on returned credit at tick $tick")
+                replacements += 1
+              }
+              if (occupancy == slots && retired && replacements == 0) {
+                assert(offered, s"Dispatcher withheld pending request at first full retirement on tick $tick")
+                info(s"FULL P=$p tick=$tick occupancy=$occupancy offered=$offered retired=$retired accepted=$accepted")
+              }
+              refillDue = registeredAdmission && occupancy == slots && retired && offered
+              if (occupancy == slots && retired && offered) {
+                assert(accepted == !registeredAdmission, s"Unexpected full-retirement admission at tick $tick")
+                if (accepted) replacements += 1
+              }
               for (l <- 0 until p) {
                 if (dut.io.advance(l).peek().litToBoolean) assigned(l) += 1
                 val out = dut.io.operands(l)

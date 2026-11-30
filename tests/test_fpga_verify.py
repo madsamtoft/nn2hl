@@ -101,8 +101,10 @@ class CampaignTest(unittest.TestCase):
             rtl.mkdir(parents=True)
             (rtl / 'ShengtengMiniTop.sv').write_text('module ShengtengMiniTop; endmodule\n')
             if settings.get('PIPELINING') == '1':
-                plan = dict(version=12, enabled=True, depth=0, stage_count=0, boundaries=[],
-                    additional_read_latency=0, additional_write_latency=0, registered_write_completion=False,
+                plan = dict(version=27, architecture=dict(fabric_write_latency=0, fabric_write_capacity=0,
+                    registered_write_admission=False, control_group_size=0, local_control_latency=0),
+                    write_candidate_refill_interval=1, conv_result_addresses_in_logic=False, enabled=True, depth=0, stage_count=0, boundaries=[],
+                    additional_read_latency=0, additional_write_latency=0, registered_write_completion=False, registered_read_admission=False,
                     read_classification_format='none', data_width=8, ram_response_data_groups=0,
                     estimated_response_connections=0, estimated_read_initialization_terms=0,
                     candidate_mask_control=dict(ownership='none', local_groups=0, exclusion_lanes_per_group=0,
@@ -110,7 +112,7 @@ class CampaignTest(unittest.TestCase):
                     stage_control=dict(scalar_instances=[1], total_scalar_instances=1, boundaries=[],
                         registered_start=False, additional_launch_latency=0),
                     result_delivery=[dict(stage=0, scalar_instances=1, nodes=[], additional_latency=0)],
-                    replay_delivery=[])
+                    replay_delivery=[], operand_delivery=[])
                 (rtl / 'memory-pipeline.json').write_text(json.dumps(plan))
             identity = dict(v.model_identity(settings['QUANT_MODEL']), model=settings['QUANT_MODEL'],
                             parallelism=int(settings['PARALLELISM']), top=v.TOP, profile=v.PROFILE,

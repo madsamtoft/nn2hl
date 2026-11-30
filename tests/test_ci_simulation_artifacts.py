@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from ci.run_scala import main as run_scala
-from ci.simulation_artifacts import cleanup, complete_suite, report, require_empty_outputs, snapshot
+from ci.simulation_artifacts import cleanup, complete_failed_run, complete_suite, complete_test, report, require_empty_outputs, snapshot
 
 
 class SimulationArtifactsTest(unittest.TestCase):
@@ -45,6 +45,44 @@ class SimulationArtifactsTest(unittest.TestCase):
         self.assertGreater(measurements[0]['simulation_bytes'], 0)
         self.assertEqual(measurements[1]['simulation_bytes'], 0)
         cleanup()  # Idempotent after retirement.
+
+    def test_fixture_success_releases_only_its_target_and_records_pre_cleanup_peak(self):
+        directory = Path('test_run_dir/passed')
+        self.write(directory / 'verilated/model.gch')
+        self.write(directory / 'Model.fir')
+        peer = self.write('test_run_dir/active/Model.fir')
+        destination = Path('build/ci-results/group')
+        complete_test(directory, destination, 'passed')
+        self.assertFalse(directory.exists())
+        self.assertTrue(peer.is_file())
+        measurements = [json.loads(line) for line in (destination / 'disk-usage.jsonl').read_text().splitlines()]
+        self.assertGreater(measurements[0]['simulation_bytes'], measurements[1]['simulation_bytes'])
+        self.assertIn('passed before cleanup', measurements[0]['label'])
+
+    def test_fixture_failure_releases_bulk_but_retains_reproduction_and_diagnostics(self):
+        directory = Path('test_run_dir/failed')
+        bulk = [self.write(directory / ('verilated/model' + suffix))
+                for suffix in ('.gch', '.pch', '.o', '.a')]
+        diagnostics = [self.write(directory / name) for name in
+                       ('Model.fir', 'Model.sv', 'Model.anno.json', 'wave.vcd', 'compile.log',
+                        'verilated/model.cpp', 'verilated/model.h', 'verilated/model.so')]
+        outside = self.write('outside/evidence.o')
+        (directory / 'linked').symlink_to(Path('outside').resolve(), target_is_directory=True)
+        destination = Path('build/ci-results/group')
+        complete_test(directory, destination, 'failed')
+        self.assertTrue(all(not path.exists() for path in bulk))
+        self.assertTrue(all(path.is_file() for path in diagnostics))
+        self.assertTrue(outside.is_file())
+        complete_test(directory, destination, 'failed')  # Idempotent.
+
+    def test_fixture_cleanup_rejects_roots_peers_and_symlinked_targets(self):
+        evidence = self.write('outside/evidence.gch')
+        Path('test_run_dir').mkdir()
+        Path('test_run_dir/link').symlink_to(Path('outside').resolve(), target_is_directory=True)
+        for directory in ('test_run_dir', 'outside', 'test_run_dir/link', 'test_run_dir/link/nested'):
+            with self.assertRaises(RuntimeError):
+                complete_test(Path(directory), Path('build/results'), 'passed')
+        self.assertTrue(evidence.is_file())
 
     def test_missing_failed_or_incomplete_reports_preserve_every_build_file(self):
         evidence = self.write('test_run_dir/test/verilated/VModel__pch.h.fast.gch')
@@ -89,6 +127,7 @@ class SimulationArtifactsTest(unittest.TestCase):
         self.assertTrue(evidence.is_file())
 
     def test_overlapping_ci_invocations_are_rejected_before_starting_sbt(self):
+        self.write('ci/scala-suites.json', json.dumps({'operators': ['a.Spec'], 'model': ['b.Spec']}))
         Path('build').mkdir()
         with Path('build/ci-simulation.lock').open('w') as lock, \
                 patch('sys.argv', ['run_scala', 'unit']), patch('ci.run_scala.subprocess.run') as sbt:
@@ -97,16 +136,14 @@ class SimulationArtifactsTest(unittest.TestCase):
                 run_scala()
             sbt.assert_not_called()
 
-    def test_failed_sbt_retains_running_suite_outputs_and_does_not_claim_success(self):
+    def test_failed_sbt_archives_diagnostics_releases_bulk_and_does_not_claim_success(self):
         self.write('ci/scala-suites.json', json.dumps({'unit': [], 'model': ['a.Spec']}))
 
         def sbt(command, check):
-            if command[-1] == 'ciDiscover':
-                self.write('target/ci-suites.txt', 'a.Spec\n')
-            else:
-                self.write('test_run_dir/active/verilated/VModel__pch.h.fast.gch')
-                self.suite_report('<testsuite name="a.Spec" tests="1" errors="1"><testcase/></testsuite>')
-                raise subprocess.CalledProcessError(1, command)
+            self.assertIn('ciCheckDiscovery', command)
+            self.write('test_run_dir/active/verilated/VModel__pch.h.fast.gch')
+            self.suite_report('<testsuite name="a.Spec" tests="1" errors="1"><testcase/></testsuite>')
+            raise subprocess.CalledProcessError(1, command)
 
         with patch('sys.argv', ['run_scala', 'model']), \
                 patch('ci.run_scala.subprocess.run', side_effect=sbt), \
@@ -114,12 +151,54 @@ class SimulationArtifactsTest(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaises(subprocess.CalledProcessError):
                 run_scala()
-        self.assertTrue(Path('test_run_dir/active/verilated/VModel__pch.h.fast.gch').is_file())
+        self.assertFalse(Path('test_run_dir/active/verilated/VModel__pch.h.fast.gch').exists())
         self.assertTrue(Path('target/test-reports/TEST-a.Spec.xml').is_file())
         destination = Path('build/ci-results/model-ci_chain_int8-integer-p1')
         self.assertFalse((destination / 'counts.json').exists())
+        self.assertTrue((destination / 'reports/TEST-a.Spec.xml').is_file())
         measurements = [json.loads(line) for line in (destination / 'disk-usage.jsonl').read_text().splitlines()]
-        self.assertGreater(measurements[-1]['simulation_bytes'], 0)
+        self.assertEqual(measurements[-1]['simulation_bytes'], 0)
+
+    def test_failed_run_bulk_cleanup_and_full_retention_cover_all_simulator_roots(self):
+        bulk = [self.write(root / 'case/model.gch') for root in
+                (Path('test_run_dir'), Path('build/simulator-regression'))]
+        diagnostics = [self.write(root / 'case/compile.log') for root in
+                       (Path('test_run_dir'), Path('build/simulator-regression'))]
+        self.suite_report('<testsuite name="a.Spec" tests="1" failures="1"><testcase/></testsuite>')
+        destination = Path('build/results')
+        with contextlib.redirect_stdout(io.StringIO()):
+            complete_failed_run(destination, retain_all=True)
+            self.assertTrue(all(path.is_file() for path in bulk + diagnostics))
+            complete_failed_run(destination)
+        self.assertTrue(all(not path.exists() for path in bulk))
+        self.assertTrue(all(path.is_file() for path in diagnostics))
+        self.assertTrue((destination / 'reports/TEST-a.Spec.xml').is_file())
+
+    def test_interrupted_sbt_never_retires_potentially_active_builds(self):
+        self.write('ci/scala-suites.json', json.dumps({'unit': [], 'model': ['a.Spec']}))
+
+        def sbt(command, check):
+            self.assertIn('ciCheckDiscovery', command)
+            self.write('test_run_dir/active/model.gch')
+            raise KeyboardInterrupt
+
+        with patch('sys.argv', ['run_scala', 'model']), \
+                patch('ci.run_scala.subprocess.run', side_effect=sbt), \
+                patch('ci.check_references.check_model', return_value=1), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(KeyboardInterrupt):
+                run_scala()
+        self.assertTrue(Path('test_run_dir/active/model.gch').is_file())
+
+    def test_failed_report_archive_still_releases_bulk_and_preserves_original_report(self):
+        bulk = self.write('test_run_dir/failed/model.gch')
+        original = self.suite_report()
+        with patch('ci.simulation_artifacts.shutil.copytree', side_effect=OSError(28, 'No space left on device')), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(OSError):
+                complete_failed_run(Path('build/results'))
+        self.assertFalse(bulk.exists())
+        self.assertTrue(original.is_file())
 
     def test_disk_full_diagnostics_reach_console_without_masking_test_failure(self):
         output = io.StringIO()

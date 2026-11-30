@@ -13,10 +13,12 @@ import interfaces.StreamChecks
 class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
                              queueDepth: Int = 0, tagWidth: Int = 8,
                              dualPortActivation: Boolean = false,
-                             pipelining: Boolean = config.MemoryPipelining.enabled) extends Module {
+                             pipelining: Boolean = config.MemoryPipelining.enabled,
+                             singleBuffer: Boolean = false) extends Module {
   require(parallelism > 0 && isPow2(parallelism))
   require(dataWidth > 0 && tagWidth > 0)
   require(!dualPortActivation || parallelism >= 2, "Dual-port activation layout requires P>=2")
+  private val buffers = if (singleBuffer) 1 else 2
   val bankCount = if (dualPortActivation) parallelism / 2 else parallelism
   val banking = ActivationBanking(capacity, bankCount)
   // Contiguous lane halves use separate ports: lane b and lane b+P/2 can
@@ -28,14 +30,14 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
   private val slotCountWidth = math.max(1, log2Ceil(slots + 1))
   val io = IO(new BankedActivationIO(capacity, parallelism, dataWidth, tagWidth))
   val banks = withReset(reset.asBool || io.restart) {
-    if (dualPortActivation) Seq.empty[Seq[ActivationBank]] else Seq.tabulate(2, parallelism) { (buffer, bank) =>
+    if (dualPortActivation) Seq.empty[Seq[ActivationBank]] else Seq.tabulate(buffers, parallelism) { (buffer, bank) =>
       val memory = Module(new ActivationBank(banking.depths(bank), dataWidth))
       memory.suggestName(s"memory${if (buffer == 0) "A" else "B"}_bank_$bank")
       memory
     }
   }
   // Two ports share each partition; no tensor or partition is copied per lane.
-  val dualBanks = if (dualPortActivation) Seq.tabulate(2, bankCount) { (buffer, bank) =>
+  val dualBanks = if (dualPortActivation) Seq.tabulate(buffers, bankCount) { (buffer, bank) =>
     val memory = Module(new DualPortRAM(SInt(dataWidth.W), banking.depths(bank) max 1, useFpgaRam = true))
     memory.suggestName(s"memory${if (buffer == 0) "A" else "B"}_dual_$bank")
     memory
@@ -58,7 +60,7 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
     io.completed := completed && running
 
     val reads = Module(new BankedReadEngine(banking, parallelism, dataWidth, slots, tagWidth,
-      dualPortActivation, pipelinePlan))
+      dualPortActivation, pipelinePlan, singleBuffer))
     val writes = Module(new BankedWriteEngine(banking, parallelism, dataWidth, slots,
       dualPortActivation, pipelinePlan))
     reads.io.read <> io.read
@@ -83,21 +85,21 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
     for (port <- 0 until parallelism) {
       if (dualPortActivation) {
         val a = dualBanks(0)(port / 2).io
-        val b = dualBanks(1)(port / 2).io
+        val b = dualBanks(if (singleBuffer) 0 else 1)(port / 2).io
         reads.io.dataFromA(port) := (if (port % 2 == 0) a.q_a else a.q_b)
         reads.io.dataFromB(port) := (if (port % 2 == 0) b.q_a else b.q_b)
         reads.io.validFromA(port) := true.B
         reads.io.validFromB(port) := true.B
       } else {
         reads.io.dataFromA(port) := banks(0)(port).io.readData
-        reads.io.dataFromB(port) := banks(1)(port).io.readData
+        reads.io.dataFromB(port) := banks(if (singleBuffer) 0 else 1)(port).io.readData
         reads.io.validFromA(port) := banks(0)(port).io.readValid
-        reads.io.validFromB(port) := banks(1)(port).io.readValid
+        reads.io.validFromB(port) := banks(if (singleBuffer) 0 else 1)(port).io.readValid
       }
     }
-    for (buffer <- 0 until 2; bank <- 0 until parallelism) {
+    for (buffer <- 0 until buffers; bank <- 0 until parallelism) {
       val isSource = sourceIsB === (buffer == 1).B
-      val isDestination = Mux(loading, (buffer == 0).B, !isSource)
+      val isDestination = if (singleBuffer) true.B else Mux(loading, (buffer == 0).B, !isSource)
       if (dualPortActivation) {
         val memory = dualBanks(buffer)(bank / 2)
         val writing = writes.io.writeEnable(bank) && isDestination
@@ -128,10 +130,14 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
     }
 
     io.configure.ready := running && !active && readCount === 0.U && writeCount === 0.U &&
-      Mux(io.configure.bits.load, !sourceFull, sourceFull)
+      (if (singleBuffer) io.configure.bits.load else Mux(io.configure.bits.load, !sourceFull, sourceFull))
     when(io.configure.fire) {
       assert(io.configure.bits.length > 0.U && io.configure.bits.length <= capacity.U,
         "Tensor length exceeds capacity")
+      if (singleBuffer) {
+        assert(io.configure.bits.load, "Single-buffer storage only accepts complete replacement fills")
+        sourceFull := false.B
+      }
       active := true.B
       loading := io.configure.bits.load
     }
@@ -141,7 +147,7 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
       active := false.B
       completed := true.B
       sourceFull := true.B
-      sourceIsB := Mux(loading, false.B, !sourceIsB)
+      sourceIsB := (if (singleBuffer) false.B else Mux(loading, false.B, !sourceIsB))
     }
 
     // Diagnostic-only occupancy and fill/drain measurements. Reservations
