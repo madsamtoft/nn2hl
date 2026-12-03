@@ -40,4 +40,9 @@ case class ActivationBanking(capacity: Int, parallelism: Int) {
     if (parallelism == 1) 0.U(1.W) else address.pad(bankBits)(bankBits - 1, 0)
   def row(address: UInt): UInt =
     if (parallelism == 1) address else (address >> bankBits).pad(1)
+
+  // In dual-port mode the two lane halves select opposite ports of each bank.
+  private[memory] def matchesPort(address: UInt, lane: Int, port: Int, dualPort: Boolean): Bool =
+    if (dualPort) bank(address) === (port / 2).U && (lane / parallelism == port % 2).B
+    else bank(address) === port.U
 }
