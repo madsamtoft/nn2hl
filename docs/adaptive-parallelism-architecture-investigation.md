@@ -88,9 +88,9 @@ cores and queues are stage-local. P=1 remains a distinct legacy executor.
 | Boundary | Current behavior / source |
 |---|---|
 | User and physical wrapper | `PARALLELISM` is passed through `ModelTop` to the executor and the UART packer/serializer. It fixes model tensor-packet width; Mini pins/clock do not change ([ModelTop:21](../src/main/scala/top/ModelTop.scala#L21), [FPGATop:48](../src/main/scala/top/FPGATop.scala#L48)). |
-| Semantic planning | `ExecutionPlan.build` has no requested-P argument; it derives layouts, stages, capacity and storage width. `Window.parallelism=1` is a placeholder, not a selected compute budget ([plan:55](../src/main/scala/generator/ExecutionPlan.scala#L55), [semantics:80](../src/main/scala/generator/NodeSemantics.scala#L80)). |
-| Stage selection | `BankedExecutionStage.lanes` returns P for supported parallel heads, one for Softmax. It does not inspect work count ([stage:11](../src/main/scala/generator/BankedExecutionStage.scala#L11)). Conv uses `BufferedConvStage`; other heads use the direct stage ([stage:186](../src/main/scala/generator/BankedExecutionStage.scala#L186)). |
-| Replication | Every stage gets global P, and every parallel stage currently gets P scalar `ExecutionStage` instances ([executor:100](../src/main/scala/generator/BankedModelExecutor.scala#L100)). Each instance constructs its own scalar operator and fused tail ([chain:28](../src/main/scala/generator/ExecutionStage.scala#L28)). |
+| Semantic planning | `SchedulingPlan.build` has no requested-P argument; it derives layouts, stages, capacity and storage width. `Window.parallelism=1` is a placeholder, not a selected compute budget ([plan:55](../src/main/scala/generator/SchedulingPlan.scala#L55), [semantics:80](../src/main/scala/generator/NodeSemantics.scala#L80)). |
+| Stage selection | `BankedStageScheduler.lanes` returns P for supported parallel heads, one for Softmax. It does not inspect work count ([stage:11](../src/main/scala/generator/BankedStageScheduler.scala#L11)). Conv uses `BufferedConvStage`; other heads use the direct stage ([stage:186](../src/main/scala/generator/BankedStageScheduler.scala#L186)). |
+| Replication | Every stage gets global P, and every parallel stage currently gets P scalar `StageScheduler` instances ([executor:100](../src/main/scala/generator/BankedModelExecutor.scala#L100)). Each instance constructs its own scalar operator and fused tail ([chain:28](../src/main/scala/generator/StageScheduler.scala#L28)). |
 | Memory and completion | One `BankedActivationMemory` has four slots, two buffers and global P transaction positions. Stage drain is distinct from physical commit; only the global completion barrier advances ownership ([executor:44](../src/main/scala/generator/BankedModelExecutor.scala#L44), [executor:135](../src/main/scala/generator/BankedModelExecutor.scala#L135)). |
 
 ## 3. Actual Conv row cache and snapshot implementation
@@ -175,8 +175,8 @@ latency: cache preparation, handshakes and memory stalls may dominate first.
 | Flatten / Reshape | Logical aliases when compatible; no scalar arithmetic | **0** for eliminated view; `min(G,elements)` copy lanes when materialized | Eliminated aliases add no module. A required stored view/compaction traverses elements. |
 | Fused element-wise / view tail | Same accepted results as the memory-backed head, preserving order and exact quantization steps | Head's nonempty assignments | Tail is repeated per instantiated head chain; it should be pruned with that chain, not independently resized within the stream. |
 
-Authority: [stage selection:11](../src/main/scala/generator/BankedExecutionStage.scala#L11),
-[direct assignments:73](../src/main/scala/generator/BankedExecutionStage.scala#L73),
+Authority: [stage selection:11](../src/main/scala/generator/BankedStageScheduler.scala#L11),
+[direct assignments:73](../src/main/scala/generator/BankedStageScheduler.scala#L73),
 [traversal:29](../src/main/scala/control/LaneTraversal.scala#L29),
 [pool traversal:58](../src/main/scala/control/LaneTraversal.scala#L58),
 [parameter ownership:59](../src/main/scala/generator/LinearParameterBanks.scala#L59),
@@ -188,8 +188,8 @@ Select effective compute **per execution stage**, using its head's actual work
 assignment and applying that selection to the complete scalar chain. Existing
 fusion only appends shape-preserving element-wise operations/views; it does not
 fuse Conv and Pool or two memory-backed reductions into one stage
-([StagePlan:24](../src/main/scala/generator/ExecutionPlan.scala#L24),
-[grouping:89](../src/main/scala/generator/ExecutionPlan.scala#L89)).
+([StagePlan:24](../src/main/scala/generator/SchedulingPlan.scala#L24),
+[grouping:89](../src/main/scala/generator/SchedulingPlan.scala#L89)).
 MNIST's Pool2 stage includes Flatten and an explicit input-scale Requantize tail;
 these retain Pool2's element assignment, not ten lanes because a later classifier
 has ten outputs. Unchained operators must be analyzed as separate stages.
@@ -617,7 +617,7 @@ not merely the average read rates of the saved vector.
 | Local bank organization B | Column banks, word width, slot-folded depth and read/write ports; memory-owned implementation derived from geometry and required R. Snapshot count/T remain separate. |
 | Global memory parallelism | Initially G scalar banks per buffer (or existing optional G/2 dual-port mode), same capacity/layout, four reservations and existing PIPELINING selection. |
 
-Keep semantic `ExecutionPlan` and tensor layouts independent of physical lane
+Keep semantic `SchedulingPlan` and tensor layouts independent of physical lane
 counts. A small **elaboration-time stage resource description** in `generator/`
 can derive nonempty work IDs, assignment stride, refill width and cache geometry
 from the existing StagePlan and G. Pass explicit compute identities to stage
@@ -674,7 +674,7 @@ A future implementation needs the following evidence before adoption:
 
 | Check | Required behavior / existing test locations |
 |---|---|
-| Pure planning / structure | Compute counts equal nonempty schedule assignments for Conv, Linear, pooling, standalone element-wise, materialized views and scalar Softmax. Cover G8/16/32/64, one/non-power-of-two work counts, fused/unchained paths. Retain two global buffers and intended G banks; inspect instance hierarchy rather than only module definitions ([ExecutionPlanSpec](../src/test/scala/generator/ExecutionPlanSpec.scala), [ParallelExecutionSpec:324](../src/test/scala/generator/ParallelExecutionSpec.scala#L324)). |
+| Pure planning / structure | Compute counts equal nonempty schedule assignments for Conv, Linear, pooling, standalone element-wise, materialized views and scalar Softmax. Cover G8/16/32/64, one/non-power-of-two work counts, fused/unchained paths. Retain two global buffers and intended G banks; inspect instance hierarchy rather than only module definitions ([SchedulingPlanSpec](../src/test/scala/generator/SchedulingPlanSpec.scala), [ParallelExecutionSpec:324](../src/test/scala/generator/ParallelExecutionSpec.scala#L324)). |
 | Local memory equivalence | Depth1/2 and larger, K1/3, widths below/equal/above R/B, input channels1/32, row/channel wrap, byte masks, padding, enabled one-edge reads, exclusive refill/read phases and canceled responses. Compare snapshot tap order/value, not just final output. |
 | Ownership / backpressure | Two entries full, aligned release/final capture, producer overlap, independently stalled MAC recipients, slow global responses, blocked result writes, reset before/after issue/capture/publication and while response slices remain. Keep snapshot immutability and last-local-write row publication ([ParallelConvSpec:113](../src/test/scala/generator/ParallelConvSpec.scala#L113), [overlap tests:264](../src/test/scala/generator/ParallelConvSpec.scala#L264)). |
 | Stage/address correctness | C_out and outFeatures smaller than G (including 1,10,32 under G64), partial final groups, pooling with fewer output elements than G, channel-spaced views and tails. Preserve original logical destinations, lane-local last, aggregate last, unique commits and drain. Verify no omitted lane can receive work ([ParallelLinearSpec](../src/test/scala/generator/ParallelLinearSpec.scala), [LaneTraversal](../src/main/scala/control/LaneTraversal.scala)). |

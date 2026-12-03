@@ -11,11 +11,11 @@ import config.Profiling
 /** Compile-time boundary: retained cycle-exact P=1 scheduler or shared banked scalar lanes. */
 class ModelExecutor(model: QuantizedModel, parallelism: Int,
                     precision: NumericalPrecision = NumericalPrecision.fromSystemProperties,
-                    chainOperators: Boolean = ExecutionPlan.chainingEnabled,
-                    eliminateViews: Boolean = ExecutionPlan.viewsEnabled) extends Module {
+                    chainOperators: Boolean = SchedulingPlan.chainingEnabled,
+                    eliminateViews: Boolean = SchedulingPlan.viewsEnabled) extends Module {
   require(parallelism > 0 && isPow2(parallelism), "Execution parallelism must be a positive power of two")
-  val plan = ExecutionPlan.build(model, chainOperators, eliminateViews)
-  val io = IO(new ModelExecutionIO(parallelism, plan.input.bitWidth, plan.output.bitWidth, plan.stages.size))
+  val plan = SchedulingPlan.build(model, chainOperators, eliminateViews)
+  val io = IO(new ModelSchedulerIO(parallelism, plan.input.bitWidth, plan.output.bitWidth, plan.stages.size))
   if (parallelism == 1) {
     println(s"Memory pipelining=${config.MemoryPipelining.enabled}: depth=0; scalar MemoryHandler retains existing registered RAM boundary")
     val load :: launch :: execute :: launchDrain :: drain :: Nil = Enum(5)
@@ -78,7 +78,7 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int,
     } else None
 
     val stages = plan.stages.map { entry =>
-      val stage = Module(new ExecutionStage(model, entry, 1, precision))
+      val stage = Module(new StageScheduler(model, entry, 1, precision))
       stage.suggestName(s"stage_${entry.index}")
       val selected = stageIndex === entry.index.U
       val running = state === execute && selected

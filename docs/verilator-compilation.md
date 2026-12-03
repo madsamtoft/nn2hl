@@ -297,7 +297,7 @@ captured. FIRRTL replacement events captured all 67 → 31 simulation constructi
 in the executor's unchanged structural cases are separate from native builds.
 
 Focused follow-up regressions passed under the same Verilator/verification flags:
-`generator.ExecutionPlanSpec` (10 cases), `model.TensorViewSpec` (6 cases, including
+`generator.SchedulingPlanSpec` (10 cases), `model.TensorViewSpec` (6 cases, including
 its internal P/view variants), `testutil.SimulationBackendSpec` (2 cases) and
 `testutil.TensorTransferSpec` (4 cases). Report validation confirmed all 27 affected
 and 22 related current cases passed without skips/failures. `sbt ciDiscover` and

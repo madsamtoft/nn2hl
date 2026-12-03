@@ -295,7 +295,7 @@ select the head packet and remaining mask, decode candidate banks, priority-enco
 a lane, dynamically select that lane's address, then drive BRAM row addressing.
 The same selection also computes physical writes, head retirement and same-cycle
 write-queue readiness, reaching the stage's held-packet enable
-([BankedExecutionStage.scala](../../src/main/scala/generator/BankedExecutionStage.scala)).
+([BankedStageScheduler.scala](../../src/main/scala/generator/BankedStageScheduler.scala)).
 The read path at lines 91–136 checks reserved slots, chooses the oldest request,
 compares full addresses for broadcasts, then clears `needed` when issued.
 These are fabric control/routing limits; the former dispatcher response-ready

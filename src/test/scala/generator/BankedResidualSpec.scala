@@ -3,7 +3,7 @@ package model
 import chisel3._
 import chiseltest._
 import config.NumericalPrecision
-import generator.{BankedModelExecutor, ExecutionPlan}
+import generator.{BankedModelExecutor, SchedulingPlan}
 import java.nio.file.Paths
 import org.scalatest.flatspec.AnyFlatSpec
 import testutil.TestUtils.{clampSigned, divideRoundEven, sendTensor}
@@ -20,7 +20,7 @@ class BankedResidualSpec extends AnyFlatSpec with ChiselScalatestTester {
   private def check(model: QuantizedModel, p: Int, input: Seq[BigInt], expected: Seq[BigInt],
                     chain: Boolean = true, dual: Boolean = false,
                     pipelining: Boolean = config.MemoryPipelining.enabled): Unit = {
-    val plan = ExecutionPlan.build(model, chainOperators = chain)
+    val plan = SchedulingPlan.build(model, chainOperators = chain)
     test(new BankedModelExecutor(model, p, NumericalPrecision.Default, chainOperators = chain,
       dualPortActivation = dual, pipelining = pipelining))
       .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
@@ -91,9 +91,9 @@ class BankedResidualSpec extends AnyFlatSpec with ChiselScalatestTester {
       AddNode("add", q.copy(tensor = "main", scale = 1.5, zeroPoint = -2),
         q.copy(tensor = "skip", scale = .5), q.copy(tensor = "sum", zeroPoint = -5), Seq(n), Some("relu")))
     val model = fixture(nodes, Seq(n), Seq(n))
-    val stage = ExecutionPlan.build(model).stages.last
-    assert(generator.ExecutionStage.addOperandPipelinePlan(stage,
-      generator.BankedExecutionStage.lanes(stage, 16), enable = true).get.registered)
+    val stage = SchedulingPlan.build(model).stages.last
+    assert(generator.StageScheduler.addOperandPipelinePlan(stage,
+      generator.BankedStageScheduler.lanes(stage, 16), enable = true).get.registered)
     val input = (0 until n).map(i => BigInt(i * 13 - 128))
     val expected = input.map { x =>
       val main = clampSigned(divideRoundEven(x, 2) - 2, 8)
@@ -112,7 +112,7 @@ class BankedResidualSpec extends AnyFlatSpec with ChiselScalatestTester {
         AddNode("add", wide.copy(tensor = "main"), wide.copy(tensor = conv.outputTensor),
           q.copy(tensor = "sum"), shape))
       val model = fixture(nodes, Seq(1, 4, 4), shape, base.parameters)
-      val plan = ExecutionPlan.build(model, chainOperators = false)
+      val plan = SchedulingPlan.build(model, chainOperators = false)
       assert(plan.stages.last.inputStorage != plan.stages.last.skipStorage.get)
       val input = (1 to 16).map(BigInt(_))
       val expected = for (c <- 1 to 2; y <- 0 until 3; x <- 0 until 3) yield {
@@ -131,7 +131,7 @@ class BankedResidualSpec extends AnyFlatSpec with ChiselScalatestTester {
       val model = fixture(branch("projection") ++ branch("main") :+
         AddNode("add", q.copy(tensor = "main"), q.copy(tensor = "projection"), q.copy(tensor = "sum"), shape),
         Seq(1, 4, 4), shape, base.parameters)
-      assert(ExecutionPlan.build(model).stages.head.skipOnly)
+      assert(SchedulingPlan.build(model).stages.head.skipOnly)
       val input = (1 to 16).map(BigInt(_))
       val expected = for (c <- 1 to 2; y <- 0 until 3; x <- 0 until 3) yield
         divideRoundEven(Seq(0, 1, 4, 5).map(o => input(y * 4 + x + o)).sum * c, 16) * 2

@@ -129,13 +129,13 @@ class ActivationMemoryStatus extends Bundle {
 }
 
 /** Stage starts on a pulse while idle; done pulses on its final output transfer. */
-class ExecutionControl extends Bundle {
+class SchedulerControl extends Bundle {
   val start = Input(Bool())
   val busy = Output(Bool())
   val done = Output(Bool())
 }
 
-class ExecutionStatus(stages: Int) extends Bundle {
+class SchedulerStatus(stages: Int) extends Bundle {
   val busy = Bool()
   val done = Bool()
   // Pulses at whole-tensor memory ownership boundaries, before output drain.
@@ -147,10 +147,10 @@ class ExecutionStatus(stages: Int) extends Bundle {
   val stageFinished = Bool()
 }
 
-class ModelExecutionIO(parallelism: Int, inputWidth: Int, outputWidth: Int, stages: Int) extends Bundle {
+class ModelSchedulerIO(parallelism: Int, inputWidth: Int, outputWidth: Int, stages: Int) extends Bundle {
   val in = Flipped(new TensorStreamPort(parallelism, inputWidth))
   val out = new TensorStreamPort(parallelism, outputWidth)
-  val status = Output(new ExecutionStatus(stages))
+  val status = Output(new SchedulerStatus(stages))
 }
 
 /** Arithmetic input: laneValid identifies result lanes, including padding lanes.

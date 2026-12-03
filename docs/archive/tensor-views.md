@@ -49,7 +49,7 @@ memory-backed operator, final output views, and models consisting only of views
 are supported. View-only models drain the loaded input with no stage launch,
 destination write or ownership swap.
 
-`ExecutionStage` selects the first actual operator after initial view metadata
+`StageScheduler` selects the first actual operator after initial view metadata
 and reuses `NodeBuilder`'s existing stream aliases for tail views. A retained
 copy still uses the original sequential read/write path. No memory-backed
 operator is streamed behind another memory-backed operator.

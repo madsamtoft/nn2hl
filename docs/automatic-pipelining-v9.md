@@ -43,7 +43,7 @@ all payload bits and validity. Simultaneous drain/refill retains one packet per
 cycle. The boundary adds one unstalled cycle per selected node and one packet of
 storage per selected scalar chain. It does not add a fixed-cycle scheduler delay.
 
-The register lives inside `ExecutionStage`'s existing inactive/reset scope.
+The register lives inside `StageScheduler`'s existing inactive/reset scope.
 Reset/inactivation cancels validity and gates acceptance/delivery. Completion
 still uses the final accepted external stage output; a held final registered
 packet keeps the core busy. Both banked parents still assign addresses and advance

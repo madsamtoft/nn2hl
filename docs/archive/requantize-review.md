@@ -17,14 +17,14 @@ History establishes the origin: before `9ecfa8c`, `Requantize(parallelism, ...)`
 
 ## Baseline hierarchy and ownership
 
-`ModelExecutor` → `ExecutionStage` → `NodeBuilder.buildStreamNode` → `buildRequantize` → `Requantize` → `RequantizeLane`.
+`ModelExecutor` → `StageScheduler` → `NodeBuilder.buildStreamNode` → `buildRequantize` → `Requantize` → `RequantizeLane`.
 
-- [NodeBuilder](../../src/main/scala/generator/NodeBuilder.scala) supplies input/output widths, scale, output zero point, precision and input zero point. `connectScalarOperator` requires one lane. [ExecutionStage](../../src/main/scala/generator/ExecutionStage.scala) supplies active-stage reset and completion on the final output transfer; memory ownership and scheduling remain outside the operator.
+- [NodeBuilder](../../src/main/scala/generator/NodeBuilder.scala) supplies input/output widths, scale, output zero point, precision and input zero point. `connectScalarOperator` requires one lane. [StageScheduler](../../src/main/scala/generator/StageScheduler.scala) supplies active-stage reset and completion on the final output transfer; memory ownership and scheduling remain outside the operator.
 - [Requantize](../../src/main/scala/operators/Requantize.scala) exposes `TensorStreamIO(1, ...)`: signed scalar payload inside one-element Vecs, `laneValid`, `last`, valid and ready. Static index 0 introduces no dynamic lane-selection mux. It owns input buffering, metadata buffering and parent ready logic.
 - The former `operators/common/RequantizeLane.scala` exposed two scalar `StreamPort[SInt]` ports. It owned fixed-point constant construction, optional input centering, multiplication, rounding decisions, the arithmetic pipeline stage, output-zero-point addition, saturation and that stage's ready/valid logic. It had no tensor metadata, memory, BlackBox, parameter RAM or runtime configuration interface. These responsibilities now live directly in Requantize, with no child ports.
 - [Interfaces](../../src/main/scala/interfaces/Interfaces.scala) require stable valid payload until transfer. `laneValid` describes tensor payload lanes; it does not gate this operator's arithmetic or stream valid. Keep the one-element tensor interface even after removing the internal lane class.
 
-The completed hierarchy ends at Requantize: `ModelExecutor` → `ExecutionStage` → `NodeBuilder.buildStreamNode` → `buildRequantize` → `Requantize`. NodeBuilder, stage reset/completion, memory ownership and scheduling are unchanged.
+The completed hierarchy ends at Requantize: `ModelExecutor` → `StageScheduler` → `NodeBuilder.buildStreamNode` → `buildRequantize` → `Requantize`. NodeBuilder, stage reset/completion, memory ownership and scheduling are unchanged.
 
 ## Arithmetic and parameters to preserve
 

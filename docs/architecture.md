@@ -16,9 +16,9 @@ Paths are relative to `src/main/scala/` unless marked repository root.
 | --- | --- |
 | QAT/export/extraction | `training/{train,quantization,export}.py`, `extract/` (root); `training/extract.py` is a compatibility entry point |
 | Model parsing, shapes, parameters | `model/ModelLoader.scala`, `ModelInference.scala`, `ModelNode.scala`, `QuantizedModel.scala` |
-| Layouts, access patterns, stages, capacity | `generator/ExecutionPlan.scala`, `NodeSemantics.scala` |
+| Layouts, access patterns, stages, capacity | `generator/SchedulingPlan.scala`, `NodeSemantics.scala` |
 | Stage scheduling and tensor lifetimes | `generator/ModelExecutor.scala`, `BankedModelExecutor.scala` |
-| Stage connections and output addresses | `generator/ExecutionStage.scala`, `BankedExecutionStage.scala`, `BufferedConvStage.scala`, `BankedReadDispatcher.scala`, `HardwareTensor.scala` |
+| Stage connections and output addresses | `generator/StageScheduler.scala`, `BankedStageScheduler.scala`, `BufferedConvStage.scala`, `BankedReadDispatcher.scala`, `HardwareTensor.scala` |
 | Operator construction/attribute validation | `generator/NodeBuilder.scala` |
 | Arithmetic | `operators/`, `operators/common/`, `config/HardwareConfig.scala` |
 | Tensor/parameter RAM | `memory/`, `src/main/resources/` (root) |
@@ -33,7 +33,7 @@ parsing, `NodeSemantics`, `NodeBuilder` and references; change only required lay
 
 ## Current execution constraints
 
-- `ExecutionPlan` requires one input/output and batch size 1. Scalar and banked
+- `SchedulingPlan` requires one input/output and batch size 1. Scalar and banked
   execution support a live A/B chain plus one nonoverlapping residual Skip tensor. Projection
   branches must fit one stored stage (one head plus activation/requantization
   and views). Other branch graphs require a tensor-lifetime allocator.
@@ -59,8 +59,8 @@ parsing, `NodeSemantics`, `NodeBuilder` and references; change only required lay
 
 ## Ping-pong execution
 
-`ExecutionPlan` groups operators at elaboration. P=1 `ModelExecutor` instantiates
-an `ExecutionStage` per group and activates one at a time:
+`SchedulingPlan` groups operators at elaboration. P=1 `ModelExecutor` instantiates
+an `StageScheduler` per group and activates one at a time:
 
 ```text
 MemA -> Conv -> ReLU -> Requantize -> MemB
@@ -105,7 +105,7 @@ View-only models drain loaded input without launching stages or swapping buffers
 
 Set `-Dnn2hl.chainOperators=false` for one stored stage per operator, or
 `-Dnn2hl.eliminateViews=false` for shape copies with chaining enabled.
-`ExecutionPlan.build`/`ModelExecutor` also accept explicit test arguments.
+`SchedulingPlan.build`/`ModelExecutor` also accept explicit test arguments.
 Incompatible capabilities keep a stored boundary; no runtime chain/layout
 selection is generated. Final drain reads the current source buffer.
 

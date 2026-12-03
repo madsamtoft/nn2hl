@@ -8,7 +8,7 @@ import org.scalatest.Assertions.fail
 import java.nio.file.{Files, Path, Paths}
 
 import model._
-import generator.ExecutionPlan
+import generator.SchedulingPlan
 import interfaces.TensorStreamPort
 
 object TestUtils {
@@ -313,7 +313,7 @@ object TestUtils {
 
   // Conservative scheduling bound, including bank conflicts, register drain and model I/O.
   def modelWatchdogCycleEstimate(model: QuantizedModel, parallelism: Int): Long = {
-    val plan = ExecutionPlan.build(model)
+    val plan = SchedulingPlan.build(model)
     def packets(elements: Int): Long = (elements.toLong + parallelism - 1) / parallelism
     val work = model.nodes.map(node => watchdogCycleEstimate(model, node, parallelism)).sum
     val boundaries = plan.stages.map { stage =>

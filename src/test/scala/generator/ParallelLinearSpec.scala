@@ -13,9 +13,9 @@ import scala.collection.mutable
 import testutil.TestUtils.{clampSigned, divideRoundEven, sendTensor, receiveTensor}
 
 class LinearMetricsHarness(model: QuantizedModel, p: Int) extends Module {
-  val plan = ExecutionPlan.build(model)
-  val io = IO(new ModelExecutionIO(p, plan.input.bitWidth, plan.output.bitWidth, plan.stages.size))
-  val metrics = IO(Output(new ParallelExecutionMetrics(plan.capacity, p)))
+  val plan = SchedulingPlan.build(model)
+  val io = IO(new ModelSchedulerIO(p, plan.input.bitWidth, plan.output.bitWidth, plan.stages.size))
+  val metrics = IO(Output(new ParallelSchedulerMetrics(plan.capacity, p)))
   if (p == 1) {
     val executor = Module(new ModelExecutor(model, p))
     io <> executor.io
@@ -218,10 +218,10 @@ class ParallelLinearSpec extends AnyFlatSpec with ChiselScalatestTester {
   for((p,n,tail) <- Seq((2,9,false),(4,9,false),(8,9,false),(16,10,false),(16,1,false),(32,65,true))) {
     it should s"align delayed responses and channel-spaced features under write stalls and reset P=$p N=$n tail=$tail" in {
       val m=fixture(15,n,tail=tail)
-      val base=ExecutionPlan.build(m)
+      val base=SchedulingPlan.build(m)
       val plan=base.stages.head.copy(inputStorage=StorageLayout.ChannelSpaced(5,8))
       val input=values(15); val expected=golden(m,input,tail)
-      test(new BankedExecutionStage(m,plan,p,24 max base.capacity,32,NumericalPrecision.fromSystemProperties, readReservations = 8))
+      test(new BankedStageScheduler(m,plan,p,24 max base.capacity,32,NumericalPrecision.fromSystemProperties, readReservations = 8))
         .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         case class Reply(data:Vector[BigInt], mask:Vector[Boolean], due:Int)
         dut.clock.setTimeout(0)
@@ -288,18 +288,18 @@ class ParallelLinearSpec extends AnyFlatSpec with ChiselScalatestTester {
   it should "elaborate only nonempty chains with partitioned parameter rows and exactly 2P activation banks" in {
     for(p <- Seq(2,4,8,16,32,64); n <- Seq(1,10,p,p+1,128).distinct) {
       val m=fixture(7,n,tail=false)
-      val plan=ExecutionPlan.build(m)
+      val plan=SchedulingPlan.build(m)
       val rtl=(new ChiselStage).emitChirrtl(Verification.withEnabled(false){
         if(p<=8) new ModelExecutor(m,p)
-        else new BankedExecutionStage(m,plan.stages.head,p,plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties, readReservations = 8)
+        else new BankedStageScheduler(m,plan.stages.head,p,plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties, readReservations = 8)
       },
         Array("--target-dir",s"build/parallel-linear/structure/p${p}n$n"))
       def count(name:String)=rtl.linesIterator.map(_.trim.split("\\s+")).count(f =>
         f.length>=4 && f(0)=="inst" && f(2)=="of" && f(3).matches(name+"(?:_[0-9]+)?"))
       val active = p min n
-      assert(count("Linear")==active && count("ExecutionStage")==active && count("LaneTraversal")==active)
+      assert(count("Linear")==active && count("StageScheduler")==active && count("LaneTraversal")==active)
       assert(count("StoredLinear")==0 && count("ActivationBank")== (if(p<=8) 2*p else 0))
-      val laneIds = "inst lane_([0-9]+) of ExecutionStage".r.findAllMatchIn(rtl).map(_.group(1).toInt).toVector
+      val laneIds = "inst lane_([0-9]+) of StageScheduler".r.findAllMatchIn(rtl).map(_.group(1).toInt).toVector
       assert(laneIds == (0 until active))
       assert("inst results_[0-9]+ of Queue".r.findAllIn(rtl).size == active)
       assert(count("ParameterMemory")==2*(p min n))

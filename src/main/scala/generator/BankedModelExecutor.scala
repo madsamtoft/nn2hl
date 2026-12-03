@@ -10,7 +10,7 @@ import model.{QuantizedModel, ConvNode, LinearNode}
 import operators.common.MAC
 import config.HardwareConfig._
 
-class ParallelExecutionMetrics(capacity: Int, parallelism: Int) extends Bundle {
+class ParallelSchedulerMetrics(capacity: Int, parallelism: Int) extends Bundle {
   val enqueued = UInt(math.max(1, log2Ceil(capacity + 1)).W)
   val committed = UInt(math.max(1, log2Ceil(capacity + 1)).W)
   val physicalReads = UInt(log2Ceil(parallelism + 1).W)
@@ -33,19 +33,19 @@ class ParallelExecutionMetrics(capacity: Int, parallelism: Int) extends Bundle {
   * the activation fabric; no secondary activation tensors or parameter copies.
   */
 class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
-                          precision: NumericalPrecision, chainOperators: Boolean = ExecutionPlan.chainingEnabled,
-                          eliminateViews: Boolean = ExecutionPlan.viewsEnabled,
+                          precision: NumericalPrecision, chainOperators: Boolean = SchedulingPlan.chainingEnabled,
+                          eliminateViews: Boolean = SchedulingPlan.viewsEnabled,
                           dualPortActivation: Boolean = sys.props.get("nn2hl.dualPortActivation").exists(_.toBoolean),
                           pipelining: Boolean = config.MemoryPipelining.enabled) extends Module {
   require(parallelism > 0 && isPow2(parallelism))
-  val plan = ExecutionPlan.build(model, chainOperators, eliminateViews)
+  val plan = SchedulingPlan.build(model, chainOperators, eliminateViews)
   val needsSkip = plan.stages.exists(_.readSkip)
   val stageControlPlan = config.MemoryPipelining.stageControlPlan(pipelining,
-    plan.stages.map(BankedExecutionStage.lanes(_, parallelism)))
+    plan.stages.map(BankedStageScheduler.lanes(_, parallelism)))
   val architecturalPlan = config.MemoryPipelining.architecturalPlan(pipelining, parallelism,
-    plan.stages.map(BankedExecutionStage.lanes(_, parallelism)))
-  val io = IO(new ModelExecutionIO(parallelism, plan.input.bitWidth, plan.output.bitWidth, plan.stages.size))
-  val metrics = if (Profiling.enabled) Some(IO(Output(new ParallelExecutionMetrics(plan.capacity, parallelism)))) else None
+    plan.stages.map(BankedStageScheduler.lanes(_, parallelism)))
+  val io = IO(new ModelSchedulerIO(parallelism, plan.input.bitWidth, plan.output.bitWidth, plan.stages.size))
+  val metrics = if (Profiling.enabled) Some(IO(Output(new ParallelSchedulerMetrics(plan.capacity, parallelism)))) else None
   val configureLoad :: load :: waitLoad :: launch :: execute :: launchDrain :: drain :: restart :: Nil = Enum(8)
   val state = RegInit(configureLoad)
   val stageIndex = RegInit(0.U(math.max(1, log2Ceil(plan.stages.size max 1)).W))
@@ -173,13 +173,13 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
       delayed.suggestName(s"stageRunning_${entry.index}")
       delayed
     } else selected && state === execute
-    val n = BankedExecutionStage.lanes(entry, parallelism)
+    val n = BankedStageScheduler.lanes(entry, parallelism)
     Profiling {
       println(s"Stage ${entry.index} ${entry.head.node.name}: requested P=$parallelism, scalar instances=$n" +
-        (if (!BankedExecutionStage.parallel(entry)) s" (scalar fallback: ${entry.head.node.nodeType})" else ""))
+        (if (!BankedStageScheduler.parallel(entry)) s" (scalar fallback: ${entry.head.node.nodeType})" else ""))
     }
     val stage = withReset(reset.asBool || !active) {
-      Module(new BankedExecutionStage(model, entry, parallelism, plan.capacity, plan.storageWidth, precision,
+      Module(new BankedStageScheduler(model, entry, parallelism, plan.capacity, plan.storageWidth, precision,
         readReservations = fabric.slots, pipelining = pipelining,
         sharedMac = entry.head.node.isInstanceOf[ConvNode] || entry.head.node.isInstanceOf[LinearNode]))
     }

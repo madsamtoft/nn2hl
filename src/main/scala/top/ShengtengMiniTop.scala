@@ -42,19 +42,19 @@ object ShengtengMiniTop extends App {
     inputTable = fpga.InputConfiguration.table(inputConfiguration)),
     Array("--target-dir", targetDir))
   Files.write(Paths.get(targetDir, "input-config.json"), inputConfiguration.getBytes(StandardCharsets.UTF_8))
-  val executionPlan = generator.ExecutionPlan.build(model.ModelLoader.load(modelName))
-  val pipelineMetadata = config.MemoryPipelining.metadata(parallelism, executionPlan.capacity,
-    sys.props.get("nn2hl.dualPortActivation").exists(_.toBoolean), executionPlan.storageWidth,
-    executionPlan.stages.map(generator.BankedExecutionStage.lanes(_, parallelism)),
-    executionPlan.stages.map(stage => generator.ExecutionStage.resultPipelinePlan(stage,
-      generator.BankedExecutionStage.lanes(stage, parallelism), config.MemoryPipelining.enabled)),
-    executionPlan.stages.collect { case stage if stage.accessPattern.isInstanceOf[control.Window] =>
+  val schedulingPlan = generator.SchedulingPlan.build(model.ModelLoader.load(modelName))
+  val pipelineMetadata = config.MemoryPipelining.metadata(parallelism, schedulingPlan.capacity,
+    sys.props.get("nn2hl.dualPortActivation").exists(_.toBoolean), schedulingPlan.storageWidth,
+    schedulingPlan.stages.map(generator.BankedStageScheduler.lanes(_, parallelism)),
+    schedulingPlan.stages.map(stage => generator.StageScheduler.resultPipelinePlan(stage,
+      generator.BankedStageScheduler.lanes(stage, parallelism), config.MemoryPipelining.enabled)),
+    schedulingPlan.stages.collect { case stage if stage.accessPattern.isInstanceOf[control.Window] =>
       val p = stage.accessPattern.asInstanceOf[control.Window]
       stage.index -> config.MemoryPipelining.replayPlan(config.MemoryPipelining.enabled && parallelism > 1,
-        generator.BankedExecutionStage.lanes(stage, parallelism), p.taps, stage.input.bitWidth)
+        generator.BankedStageScheduler.lanes(stage, parallelism), p.taps, stage.input.bitWidth)
     },
-    executionPlan.stages.flatMap(stage => generator.ExecutionStage.addOperandPipelinePlan(stage,
-      generator.BankedExecutionStage.lanes(stage, parallelism), config.MemoryPipelining.enabled)
+    schedulingPlan.stages.flatMap(stage => generator.StageScheduler.addOperandPipelinePlan(stage,
+      generator.BankedStageScheduler.lanes(stage, parallelism), config.MemoryPipelining.enabled)
       .map(stage.index -> _)))
   println(s"Model: $modelName parallelism: $parallelism memory pipeline: $pipelineMetadata")
   Files.write(Paths.get(targetDir, "memory-pipeline.json"), pipelineMetadata.getBytes(StandardCharsets.UTF_8))

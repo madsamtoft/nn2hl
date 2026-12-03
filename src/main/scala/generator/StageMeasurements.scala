@@ -3,11 +3,11 @@ package generator
 import chisel3._
 import chisel3.util._
 import config.Profiling
-import interfaces.ExecutionStatus
+import interfaces.SchedulerStatus
 
 /** Opt-in simulation diagnostics; absent even from verified designs by default. */
 object StageMeasurements {
-  def delivery(status: ExecutionStatus, p: Int, logicalReads: UInt, padding: UInt,
+  def delivery(status: SchedulerStatus, p: Int, logicalReads: UInt, padding: UInt,
                activationWait: UInt, resultWait: UInt): Unit = if (Profiling.enabled) {
     val active = RegInit(false.B)
     val events = Seq(logicalReads, padding, activationWait, resultWait)
@@ -19,7 +19,7 @@ object StageMeasurements {
       printf(p"DELIVERY-MEASURE P=${p.U} stage=${status.stage} enabled=${totals(0) + events(0)} padding=${totals(1) + events(1)} activation_lane_waits=${totals(2) + events(2)} result_lane_waits=${totals(3) + events(3)}\n")
     }
   }
-  def parameters(status: ExecutionStatus, p: Int, traffic: ConvParameterTraffic): Unit = if (Profiling.enabled) {
+  def parameters(status: SchedulerStatus, p: Int, traffic: ConvParameterTraffic): Unit = if (Profiling.enabled) {
     val active = RegInit(false.B)
     val events = Seq(traffic.weights, traffic.biases, traffic.broadcasts, traffic.waits)
     val totals = RegInit(VecInit(Seq.fill(events.size)(0.U(64.W))))
@@ -33,7 +33,7 @@ object StageMeasurements {
       printf(p"PARAMETER-MEASURE P=${p.U} stage=${status.stage} weights=${totals(0) + events(0)} biases=${totals(1) + events(1)} broadcasts=${totals(2) + events(2)} lane_waits=${totals(3) + events(3)}\n")
     }
   }
-  def report(status: ExecutionStatus, p: Int, inputs: Seq[Bool], outputs: Seq[Bool],
+  def report(status: SchedulerStatus, p: Int, inputs: Seq[Bool], outputs: Seq[Bool],
              reads: UInt, readStall: Bool, writeStall: Bool, conflict: Bool): Unit = if (Profiling.enabled) {
     val cycles = RegInit(0.U(64.W))
     val active = RegInit(false.B)

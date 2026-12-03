@@ -31,10 +31,10 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
     val (m, stage) = resultFixture()
     for ((instances, enable, selected) <- Seq((32, true, true), (16, true, false),
       (32, false, false), (1, true, false))) {
-      val planned = ExecutionStage.resultPipelinePlan(stage, instances, enable)
+      val planned = StageScheduler.resultPipelinePlan(stage, instances, enable)
       assert(planned.latency == (if (selected) 1 else 0))
       assert(planned.nodes.map(_._1) == Seq(0))
-      val rtl = (new ChiselStage).emitChirrtl(new ExecutionStage(m, stage, 1, NumericalPrecision.Default,
+      val rtl = (new ChiselStage).emitChirrtl(new StageScheduler(m, stage, 1, NumericalPrecision.Default,
         resultInstances = instances, pipelining = enable),
         Array("--target-dir", s"build/automatic-pipelining-v9-20261109/structure/result-$instances-$enable"))
       assert(rtl.contains("reg requantizeOutputValid :") == selected)
@@ -45,7 +45,7 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
   for (enable <- Seq(false, true)) {
     it should s"track elastic result delivery, final acceptance and cancellation pipelining=$enable" in {
       val (m, stage) = resultFixture()
-      test(new ExecutionStage(m, stage, 1, NumericalPrecision.Default,
+      test(new StageScheduler(m, stage, 1, NumericalPrecision.Default,
         resultInstances = 32, pipelining = enable)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         dut.clock.setTimeout(0)
         val values = Vector[BigInt](Int.MinValue, -1000, -128, -1, 0, 4, 5, 6, 7, 8, 127, Int.MaxValue)
@@ -150,11 +150,11 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  private def exercise(clock: Clock, io: ModelExecutionIO, model: QuantizedModel, p: Int,
-                       metrics: Option[ParallelExecutionMetrics], pool: Boolean, stalls: Boolean,
-                       chainOperators: Boolean = ExecutionPlan.chainingEnabled,
-                       eliminateViews: Boolean = ExecutionPlan.viewsEnabled): Unit = {
-    val plan = ExecutionPlan.build(model, chainOperators, eliminateViews)
+  private def exercise(clock: Clock, io: ModelSchedulerIO, model: QuantizedModel, p: Int,
+                       metrics: Option[ParallelSchedulerMetrics], pool: Boolean, stalls: Boolean,
+                       chainOperators: Boolean = SchedulingPlan.chainingEnabled,
+                       eliminateViews: Boolean = SchedulingPlan.viewsEnabled): Unit = {
+    val plan = SchedulingPlan.build(model, chainOperators, eliminateViews)
     clock.setTimeout(0)
     io.in.valid.poke(false.B); io.out.ready.poke(false.B); clock.step()
     for (run <- 0 until 2) {
@@ -264,9 +264,9 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
   for (dual <- Seq(false, true)) {
     it should s"preserve multiple automatic result cuts in one fused chain dual=$dual" in {
       val model = fixture(pool = false)
-      val plan = ExecutionPlan.build(model)
+      val plan = SchedulingPlan.build(model)
       assert(plan.stages.size == 1)
-      val selected = ExecutionStage.resultPipelinePlan(plan.stages.head, 32, enable = true)
+      val selected = StageScheduler.resultPipelinePlan(plan.stages.head, 32, enable = true)
       assert(selected.nodes.size == 2 && selected.latency == 2)
       test(Verification.withEnabled(true) {
         Profiling.withEnabled(true) {
@@ -363,9 +363,9 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
   for (p <- Seq(1, 2, 4, 8)) {
     it should s"hold addressed results while the banked write interface is saturated at P=$p" in {
       val model = fixture(pool = false)
-      val plan = ExecutionPlan.build(model)
+      val plan = SchedulingPlan.build(model)
       test(Verification.withEnabled(true) {
-        new BankedExecutionStage(model, plan.stages.head, p, plan.capacity, plan.storageWidth, NumericalPrecision.fromSystemProperties, readReservations = 8)
+        new BankedStageScheduler(model, plan.stages.head, p, plan.capacity, plan.storageWidth, NumericalPrecision.fromSystemProperties, readReservations = 8)
       }).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         val input = Vector.tabulate(257)(i => BigInt(i * 29 % 256 - 128))
         val golden = expected(input, pool = false)
@@ -550,13 +550,13 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
           Seq(ModelPort("input",Seq(1,n),"int8",None)),
           Seq(ModelPort("output",Seq(1,n),"int8",Some("output"))), Seq(node),
           Map("input" -> QuantizationParams(1.0,0,"int8")), Map.empty)
-        val plan = ExecutionPlan.build(model, eliminateViews=false)
+        val plan = SchedulingPlan.build(model, eliminateViews=false)
         val active = if (node.isInstanceOf[SoftmaxNode]) 1 else n min 16
-        assert(BankedExecutionStage.activeLaneIds(plan.stages.head,16) == (0 until active))
-        val circuit = (new ChiselStage).emitChirrtl(new BankedExecutionStage(model,plan.stages.head,16,
+        assert(BankedStageScheduler.activeLaneIds(plan.stages.head,16) == (0 until active))
+        val circuit = (new ChiselStage).emitChirrtl(new BankedStageScheduler(model,plan.stages.head,16,
           plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties, readReservations = 8),
           Array("--target-dir",s"build/adaptive-parallelism-phase-b/structure/${node.nodeType}-$n"))
-        val ids = "inst lane_([0-9]+) of ExecutionStage".r.findAllMatchIn(circuit).map(_.group(1).toInt).toVector
+        val ids = "inst lane_([0-9]+) of StageScheduler".r.findAllMatchIn(circuit).map(_.group(1).toInt).toVector
         assert(ids == (0 until active))
       }
     }
@@ -569,11 +569,11 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
       Seq(ModelPort("input",Seq(1,1,3,5),"int8",None)),
       Seq(ModelPort("output",Seq(1,1,2,4),"int8",Some("output"))),Seq(node),
       Map("input" -> QuantizationParams(1.0,0,"int8")),Map.empty)
-    val plan = ExecutionPlan.build(model)
-    assert(BankedExecutionStage.activeLaneIds(plan.stages.head,16) == (0 until 8))
+    val plan = SchedulingPlan.build(model)
+    assert(BankedStageScheduler.activeLaneIds(plan.stages.head,16) == (0 until 8))
     val circuit = (new ChiselStage).emitChirrtl(new ModelExecutor(model,16),
       Array("--target-dir","build/adaptive-parallelism-phase-b/structure/spatial-pool"))
-    assert("inst lane_[0-9]+ of ExecutionStage".r.findAllIn(circuit).size == 8)
+    assert("inst lane_[0-9]+ of StageScheduler".r.findAllIn(circuit).size == 8)
     test(new ModelExecutor(model,16)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
       dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B); dut.clock.step()
       val input=Vector.tabulate(15)(i => BigInt(i-7))

@@ -32,7 +32,7 @@ The second parent of `3acc5f0` is `befeb7f`, carrying the hardware branch:
 `d5c3338` (buffered Conv and dispatcher queue), `e79a4e4` (channel solution),
 then `befeb7f` (merge with main). `d5c3338` temporarily changed Linear as well;
 `e79a4e4` restored those changes. **There is no endpoint diff in Linear,
-LinearParameterBanks, ParameterFeeders, ExecutionPlan, ModelExecutor,
+LinearParameterBanks, ParameterFeeders, SchedulingPlan, ModelExecutor,
 ConvLaneTraversal, scalar operators or model loading.** Attributing the endpoint
 regression to the intermediate Linear rewrite would be incorrect.
 
@@ -101,7 +101,7 @@ Paths below are relative to `src/main/scala/` unless explicitly marked.
 
 | Changed file / boundary | Previous → new behavior | Scheduling impact and purpose |
 | --- | --- | --- |
-| `generator/BankedExecutionStage.scala` | Original class renamed `DirectBankedExecutionStage`; wrapper selects `BufferedConvStage` for P>1 Conv | Changes work ownership from complete flattened outputs l,l+P,… (including spatial parallelism) to output channels l,l+P,… at one common position. Main cause; P=1 never enters this path. Intentional architecture, not required by integer correctness. |
+| `generator/BankedStageScheduler.scala` | Original class renamed `DirectBankedStageScheduler`; wrapper selects `BufferedConvStage` for P>1 Conv | Changes work ownership from complete flattened outputs l,l+P,… (including spatial parallelism) to output channels l,l+P,… at one common position. Main cause; P=1 never enters this path. Intentional architecture, not required by integer correctness. |
 | `control/BufferedConvControl.scala` (new) | Independent lane traversal → tagged row refill, snapshotRequest/snapshotResponse, replay FSM | Refill, snapshot and replay are mutually exclusive. One synchronous tap read takes two states; all taps must be captured before MAC input becomes valid. Adds latency and serial work for P>1; tags and acceptance-based advancement preserve correctness of cached rows, stride and padding. Serialization itself is not a correctness requirement. |
 | `memory/ConvWindowStorage.scala` (new) | No local row cache/snapshot → kernel-height row slots, P column banks, register snapshot | Local synchronous scalar tap reads; P-wide refills do not imply P-wide snapshot reads. Saves external reads; introduces local storage. No evidence here of physical primitive packing. |
 | `generator/BufferedConvStage.scala` (new) | Independently supplied lane operands → one operand broadcast to active output-channel lanes, each with accepted bit | Snapshot advances only when all active recipients accepted. Dedicated channel parameter ROMs replace Conv parameter arbitration; lane result queues retain addressed writes. Coupling is needed for this broadcast's stability; insufficient channels leave lanes unused. |
@@ -220,7 +220,7 @@ that this is a separate material bottleneck for the saved vector.
 
 Two one-condition disposable experiments retain all other regressed sources,
 including the two-entry dispatcher and reset-gating changes. In
-`generator/BankedExecutionStage.scala`, replace only the wrapper's
+`generator/BankedStageScheduler.scala`, replace only the wrapper's
 `if (parallelism > 1 && plan.head.node.isInstanceOf[ConvNode])` with `if (false)`.
 This selects the retained direct stage without reverting memory safety or RAM
 support.
@@ -294,7 +294,7 @@ traffic counters are the measured evidence available here.
    exact saved-model comparisons before performance acceptance.
 
 2. **Use idle lanes for spatial positions when output channels are fewer than P**
-   in `BankedExecutionStage` selection, `BufferedConvStage` lane mapping and
+   in `BankedStageScheduler` selection, `BufferedConvStage` lane mapping and
    `BufferedConvControl`. This addresses the additional high-P scaling loss that
    overlap alone cannot fix. Prefer a generic shape-based policy or bounded
    spatial groups; do not special-case MNIST. Ideal replay savings alone are

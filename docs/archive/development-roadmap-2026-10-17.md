@@ -98,7 +98,7 @@ L = substantial artifact preparation or FPGA evaluation.
 - [ ] **Cover supported Softmax grouping and boundaries.**
   `SoftmaxTest` numerically exercises one-dimensional vectors;
   `MemoryHandlerOperatorsSpec` covers a two-output scalar fallback, while
-  `ExecutionPlanSpec` plans multiple axes without numerical execution.
+  `SchedulingPlanSpec` plans multiple axes without numerical execution.
   Add singleton axes and non-last axes with both outer and inner groups,
   equal/extreme logits, consecutive vectors and stalls/reset in each of the
   three passes. Test through P=1/2/4 execution, preserving scalar normalization

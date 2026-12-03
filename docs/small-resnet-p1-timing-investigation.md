@@ -239,7 +239,7 @@ bypasses saved response storage when unstalled and selects the saved primary and
 skip operands when held (lines 95–104, 148–151).
 [ModelExecutor.scala:87](/home/mads/Projects/nn2hl/src/main/scala/generator/ModelExecutor.scala:87)
 connects those operands directly to
-[ExecutionStage.scala:55](/home/mads/Projects/nn2hl/src/main/scala/generator/ExecutionStage.scala:55).
+[StageScheduler.scala:55](/home/mads/Projects/nn2hl/src/main/scala/generator/StageScheduler.scala:55).
 The held-response registers only protect stalls; they are not mandatory input
 pipeline stages. DOA_REG=DOB_REG=0 on the measured activation BRAM, giving the
 2.125 ns clock-to-output contribution. BRAM's synchronous read establishes the
@@ -272,7 +272,7 @@ Source dependencies are:
 - [ModelExecutor.scala:83](/home/mads/Projects/nn2hl/src/main/scala/generator/ModelExecutor.scala:83):
   stage/state selection; lines 139–145 select the shared request, ready and write
   stream using repeated conditional assignments.
-- [ExecutionStage.scala:50](/home/mads/Projects/nn2hl/src/main/scala/generator/ExecutionStage.scala:50)
+- [StageScheduler.scala:50](/home/mads/Projects/nn2hl/src/main/scala/generator/StageScheduler.scala:50)
   and lines 86–88: combinational active gating at the stream boundaries.
 - [Requantize.scala:45](/home/mads/Projects/nn2hl/src/main/scala/operators/Requantize.scala:45):
   `arithmeticReady = !validReg || io.out.ready` and
@@ -340,7 +340,7 @@ have an elastic input register and arithmetic-result register
 ([Requantize.scala:28](/home/mads/Projects/nn2hl/src/main/scala/operators/Requantize.scala:28),
 lines 40–63), but these do not precede residual Add's multipliers. The optional
 result-delivery plan only considers Requantize nodes
-([ExecutionStage.scala:10](/home/mads/Projects/nn2hl/src/main/scala/generator/ExecutionStage.scala:10));
+([StageScheduler.scala:10](/home/mads/Projects/nn2hl/src/main/scala/generator/StageScheduler.scala:10));
 enabling generic memory pipelining is not evidence that the Add cone is split.
 
 The build also ends with `Unexpected sequential clock ... stage_11/add/primaryProduct/CLK`.
@@ -405,7 +405,7 @@ remove the measured Add arithmetic. Generic placement directives or floorplannin
 cannot be claimed to recover the 5.6 ns deficit, especially after the baseline's
 existing physical optimization and absence of congestion hotspots.
 
-P implications are explicit: `ExecutionStage.scala:56` permits residual Add only
+P implications are explicit: `StageScheduler.scala:56` permits residual Add only
 at P=1; this model currently cannot establish residual P=2/P=32 support. Local Add
 mapping changes do not change that restriction or the banked executor. P=1
 ModelExecutor changes can stay in its scalar branch. `TensorMemory` is scalar,

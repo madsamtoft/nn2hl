@@ -6,7 +6,7 @@
 > [archive index](README.md) for scope and local-artifact availability.
 
 Power-of-two P assigns flattened output window `o` to lane `o % P`.
-`BankedExecutionStage` instantiates P independent scalar `ExecutionStage` chains,
+`BankedStageScheduler` instantiates P independent scalar `StageScheduler` chains,
 each containing an unchanged `operators.Conv(taps)` and its compatible tails.
 Every lane reduces input channels, kernel rows and kernel columns in the original
 order. Accumulation, INT32 wrapping, bias addition, ReLU/requantization order,

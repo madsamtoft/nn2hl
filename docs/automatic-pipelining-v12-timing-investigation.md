@@ -232,7 +232,7 @@ data nets have 522, 1,008 and 11 loads and delays 0.595, 4.047 and 4.795 ns.
 Routing is **94.125%** of total data delay. The small final fanout does not
 make its long physical route cheap. This maps to the root synchronous model
 reset, registered stage-active gating in `BankedModelExecutor`, and per-lane
-active/reset gating in `ExecutionStage`; it is not a new replay-token CE path.
+active/reset gating in `StageScheduler`; it is not a new replay-token CE path.
 V11 reset distribution already had only +0.082 ns family margin.
 
 **Response delivery:** Reset reaches the selected stage's response-ready logic,
@@ -344,7 +344,7 @@ with exit 0. `launch-errors.json` records that launcher failure separately.
 The 11 regression suites are `memory.BankedActivationMemorySpec`,
 `generator.BankedReadDispatcherSpec`, `model.ParallelExecutionSpec`,
 `model.ParallelConvSpec`, `model.SequentialExecutionSpec`,
-`generator.ExecutionPlanSpec`, `generator.DirectMemoryReadSpec`,
+`generator.SchedulingPlanSpec`, `generator.DirectMemoryReadSpec`,
 `operators.ParameterAddressSpec`, `memory.TensorMemoryTest`,
 `controller.PoolAddressSpec` and `controller.ReadLayoutSpec`. Focused cases
 include the selected P32 partial channel-group fixture, independent lane

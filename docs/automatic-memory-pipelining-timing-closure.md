@@ -311,7 +311,7 @@ is not the final result.
 
 The worst path is now inside the unchanged Linear1 lane 29 Requantize output:
 `operators/Requantize.scala` performs rounding and saturation from `roundUpReg`,
-then `generator/BankedExecutionStage.scala` captures the result in its existing
+then `generator/BankedStageScheduler.scala` captures the result in its existing
 two-entry lane queue. Its maximum listed data-net fanout is only eight; the last
 fanout-two net alone takes 4.409 ns to reach distributed result RAM. This is a
 different problem from the original fanout-607 write-head address path.

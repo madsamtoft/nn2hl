@@ -53,7 +53,7 @@ case class StagePlan(index: Int, nodes: Vector[PlannedNode], inputStorage: Stora
   }
 }
 
-case class ExecutionPlan(input: TensorLayout, output: TensorLayout, stages: Vector[StagePlan]) {
+case class SchedulingPlan(input: TensorLayout, output: TensorLayout, stages: Vector[StagePlan]) {
   val outputStorage: StorageLayout = stages.lastOption.map(_.outputStorage).getOrElse(StorageLayout.Packed)
   // Internal stream layouts do not need activation-memory storage.
   val storedTensors: Seq[TensorLayout] = input +: stages.map(_.output)
@@ -71,7 +71,7 @@ case class ExecutionPlan(input: TensorLayout, output: TensorLayout, stages: Vect
   val storageWidth: Int = storedTensors.map(_.bitWidth).max
 }
 
-object ExecutionPlan {
+object SchedulingPlan {
   /** Retain the original execution path for comparison and unsupported chains. */
   def chainingEnabled: Boolean = sys.props.get("nn2hl.chainOperators").forall(_.toBoolean)
   def viewsEnabled: Boolean = sys.props.get("nn2hl.eliminateViews").forall(_.toBoolean)
@@ -130,7 +130,7 @@ object ExecutionPlan {
   }
 
   def build(model: QuantizedModel, chainOperators: Boolean = chainingEnabled,
-            eliminateViews: Boolean = viewsEnabled): ExecutionPlan = {
+            eliminateViews: Boolean = viewsEnabled): SchedulingPlan = {
     val input = inputLayout(model)
     var current = input
     var tensor = model.inputs.head.name
@@ -228,6 +228,6 @@ object ExecutionPlan {
         case _ =>
       }
     }
-    ExecutionPlan(input, current, stages)
+    SchedulingPlan(input, current, stages)
   }
 }

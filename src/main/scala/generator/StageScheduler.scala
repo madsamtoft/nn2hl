@@ -6,7 +6,7 @@ import interfaces._
 import model.{AddNode, QuantizedModel}
 import stream.TensorStream
 
-object ExecutionStage {
+object StageScheduler {
   def addOperandPipelinePlan(plan: StagePlan, instances: Int, enable: Boolean): Option[MemoryPipelining.AddOperandPlan] =
     plan.head.node match {
       case node: AddNode => Some(MemoryPipelining.addOperandPlan(enable, instances, node.input1.bits, node.input2.bits))
@@ -21,12 +21,12 @@ object ExecutionStage {
 }
 
 /** One memory-to-memory stage, with direct streams between its operators. */
-class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
+class StageScheduler(model: QuantizedModel, plan: StagePlan, parallelism: Int,
                      precision: NumericalPrecision, linearLane: Option[LinearLane] = None,
                      externalConv: Boolean = false, resultInstances: Int = 1,
                      pipelining: Boolean = MemoryPipelining.enabled, sharedMac: Boolean = false) extends Module {
   val io = IO(new Bundle {
-    val control = new ExecutionControl
+    val control = new SchedulerControl
     val in = Flipped(new TraversalStreamPort(parallelism, plan.input.bitWidth))
     val out = new TensorStreamPort(parallelism, plan.output.bitWidth)
   })
@@ -47,7 +47,7 @@ class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
   when(io.control.done) { active := false.B }
 
   private val result = withReset(reset.asBool || !active) {
-    val selected = ExecutionStage.resultPipelinePlan(plan, resultInstances, pipelining).nodes.toMap
+    val selected = StageScheduler.resultPipelinePlan(plan, resultInstances, pipelining).nodes.toMap
     def deliver(stream: StreamTensor, index: Int): StreamTensor = {
       if (selected.get(index).exists(_.registered)) {
         StreamChecks.assertStable(stream.port)
@@ -63,7 +63,7 @@ class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
       require(parallelism == 1, "Residual Add is supported only at P=1")
       val node = plan.head.node.asInstanceOf[AddNode]
       val add = Module(new operators.QuantizedAdd(node, precision.requantizeFractionalBits,
-        pipelineOperands = ExecutionStage.addOperandPipelinePlan(plan, resultInstances, pipelining).get.registered))
+        pipelineOperands = StageScheduler.addOperandPipelinePlan(plan, resultInstances, pipelining).get.registered))
       add.skip := skipData.get
       add.io.in.valid := inputPort.valid
       inputPort.ready := add.io.in.ready

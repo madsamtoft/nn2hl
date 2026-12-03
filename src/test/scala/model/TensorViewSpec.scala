@@ -2,7 +2,7 @@ package model
 
 import chisel3._
 import chiseltest._
-import generator.{ExecutionPlan, ModelExecutor}
+import generator.{SchedulingPlan, ModelExecutor}
 import org.scalatest.flatspec.AnyFlatSpec
 import control.StorageLayout
 import java.nio.file.{Files, Paths}
@@ -19,7 +19,7 @@ class TensorViewSpec extends AnyFlatSpec with ChiselScalatestTester {
 
   private def check(model: QuantizedModel, values: Seq[Int], expected: Seq[Int],
                     expectedStages: Int, eliminateViews: Boolean = true): Unit = {
-    assert(ExecutionPlan.build(model, eliminateViews = eliminateViews).stages.size == expectedStages)
+    assert(SchedulingPlan.build(model, eliminateViews = eliminateViews).stages.size == expectedStages)
     test(new ModelExecutor(model, 1, eliminateViews = eliminateViews))
       .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
       dut.clock.setTimeout(0)
@@ -104,7 +104,7 @@ class TensorViewSpec extends AnyFlatSpec with ChiselScalatestTester {
     val model = fixture(nodes, Seq(2, 2, 3), Seq(12))
     val values = Seq(-128, -7, -1, 0, 1, 2, 3, 4, 5, 6, 63, 127)
     check(model, values, values, 0)
-    assert(ExecutionPlan.build(model, eliminateViews = false).stages.size == 3)
+    assert(SchedulingPlan.build(model, eliminateViews = false).stages.size == 3)
   }
 
   it should "apply packed prefix views before memory traversal and preserve a final view" in {
@@ -153,7 +153,7 @@ class TensorViewSpec extends AnyFlatSpec with ChiselScalatestTester {
       val model = extend(base, tail, Seq(3), Map(
         "w" -> ParameterData("w", weightFile, Seq(3, 18), 8, true, 1.0, 0, weights),
         "b" -> ParameterData("b", biasFile, Seq(3), 32, true, 1.0, 0, biases)))
-      val plan = ExecutionPlan.build(model)
+      val plan = SchedulingPlan.build(model)
       assert(plan.stages.last.inputStorage == StorageLayout.ChannelSpaced(9, 16))
       assert(plan.stages.last.head.input.shape == Seq(18))
       assert(plan.capacity == 32)
@@ -182,7 +182,7 @@ class TensorViewSpec extends AnyFlatSpec with ChiselScalatestTester {
   it should "drain a spaced final view with its original block geometry" in {
     val tail = Seq(FlattenNode("flat", "conv", "output", Seq(18), FlattenAttributes(1)))
     val model = extend(spacedBase, tail, Seq(18))
-    assert(ExecutionPlan.build(model).outputStorage == StorageLayout.ChannelSpaced(9, 16))
+    assert(SchedulingPlan.build(model).outputStorage == StorageLayout.ChannelSpaced(9, 16))
     check(model, image, convolved, 1)
   }
 
@@ -204,7 +204,7 @@ class TensorViewSpec extends AnyFlatSpec with ChiselScalatestTester {
       MaxPoolNode("pool", q, q.copy(tensor = "output"), Seq(1, 3, 6),
         MaxPoolAttributes(Seq(1, 1), Seq(0, 0, 0, 0), Seq(1, 1))))
     val model = extend(spacedBase, tail, Seq(1, 3, 6))
-    val plan = ExecutionPlan.build(model)
+    val plan = SchedulingPlan.build(model)
     assert(plan.stages(1).head.node.isInstanceOf[ReshapeNode])
     assert(plan.stages(1).inputStorage == StorageLayout.ChannelSpaced(9, 16))
     assert(plan.stages(1).outputStorage == StorageLayout.Packed)

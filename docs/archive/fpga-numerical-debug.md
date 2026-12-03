@@ -79,7 +79,7 @@ original generated RTL and existing Vivado build were preserved.
 3. `verification/reference/` executes the integer graph and original unfused
    ONNX semantics. Saved integer vectors are under
    `verification/vectors/simple_mnist_int8/`.
-4. `ModelLoader`, `ExecutionPlan`, `NodeBuilder` and `ModelExecutor` construct
+4. `ModelLoader`, `SchedulingPlan`, `NodeBuilder` and `ModelExecutor` construct
    P=1 Conv→ReLU→Requantize and Linear→Requantize stages. Flatten is a logical
    row-major view. Two shared activation memories alternate ownership.
 5. `FPGATop` connects ModelTop to TensorUartBridge and synchronizes reset release.

@@ -19,7 +19,7 @@ P=1/2/4 have functional coverage; P=8/16 have structural elaboration coverage.
 
 ## Supported stages and fallbacks
 
-`BankedExecutionStage` instantiates P independent `ExecutionStage(..., 1, ...)`
+`BankedStageScheduler` instantiates P independent `StageScheduler(..., 1, ...)`
 chains for ReLU, Requantize, Tanh, materialized shape operations and MaxPool.
 Compatible element-wise/view tails are replicated with their head. Arithmetic,
 rounding, intermediate widths, scalar registers and operator handshakes are
@@ -83,7 +83,7 @@ These events are distinct: work reservation, fabric acceptance, response capture
 scalar input acceptance, scalar result acceptance into an addressed FIFO, write
 packet acceptance, and physical RAM commit.
 
-`BankedExecutionStage.drained` requires all expected results captured, no pending
+`BankedStageScheduler.drained` requires all expected results captured, no pending
 write packet/result FIFO, no busy scalar chain and no dispatcher reservations or
 metadata. It does not mean physical commit. The executor keeps the selected
 stage active until the fabric completion pulse, which follows every physical

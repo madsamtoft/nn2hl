@@ -7,7 +7,7 @@
 
 The generator now creates memory-to-memory stages from operator capabilities. A memory-backed head supplies traversal and can feed an ordered tail of element-wise operators directly. An element-wise head starts a sequential-only stage. Every operator and quantization transition remains present; no fused operator implementation is introduced. See [architecture](../architecture.md#ping-pong-execution) for the classification and grouping rules.
 
-`ExecutionPlan.group` is a pure, deterministic elaboration function. `StagePlan` checks stream tensor names, shapes, widths and tail capabilities. `ExecutionStage` constructs the first operator through the existing traversal/stream builder and folds its remaining nodes through `NodeBuilder.buildStreamNode`. Existing ready/valid connections propagate backpressure without additional arbitration, runtime chain selection or queues. Requantize's two registers and all reduction pipelines remain intact.
+`SchedulingPlan.group` is a pure, deterministic elaboration function. `StagePlan` checks stream tensor names, shapes, widths and tail capabilities. `StageScheduler` constructs the first operator through the existing traversal/stream builder and folds its remaining nodes through `NodeBuilder.buildStreamNode`. Existing ready/valid connections propagate backpressure without additional arbitration, runtime chain selection or queues. Requantize's two registers and all reduction pipelines remain intact.
 
 The scheduler still runs one stage at a time. Its existing final-write completion controls memory ownership and the next launch. Convolution's write address advances with the final chained stream, independently of upstream pipeline latency. Flatten and Reshape retain standalone stored stages; their reads convert the preceding physical channel layout into contiguous logical order. Shape nodes are not eliminated or appended to a convolution tail.
 
@@ -109,12 +109,12 @@ Commands and raw evidence are retained under `vivado/build/operator_chaining_202
 | Files | Responsibility |
 | --- | --- |
 | `generator/NodeSemantics.scala` | Central memory-backed, element-wise and layout-boundary classification |
-| `generator/ExecutionPlan.scala` | Deterministic stage grouping, validation and storage from materialized layouts |
-| `generator/ExecutionStage.scala` | Direct operator stream composition; reset and completion span the whole chain |
+| `generator/SchedulingPlan.scala` | Deterministic stage grouping, validation and storage from materialized layouts |
+| `generator/StageScheduler.scala` | Direct operator stream composition; reset and completion span the whole chain |
 | `generator/ModelExecutor.scala` | Select chained/fallback planning; retain shared traversal and final-write scheduling |
 | `operators/common/DivideRoundEven.scala` | Remove dynamic bit selection on the measured divider critical path, preserving exact results and latency |
 | `build.sbt` | Forward the elaboration switch to forked tests and generators |
-| `ExecutionPlanSpec`, `SequentialExecutionSpec`, `MemoryHandlerOperatorsSpec`, `StoredConvSpec` | Planning, protocol, arithmetic boundaries, shared memory integration and fallback regressions |
+| `SchedulingPlanSpec`, `SequentialExecutionSpec`, `MemoryHandlerOperatorsSpec`, `StoredConvSpec` | Planning, protocol, arithmetic boundaries, shared memory integration and fallback regressions |
 | `docs/architecture.md`, `docs/testing.md`, this document | Contracts, comparison commands and measured evidence |
 
 Flatten/Reshape remain stored boundaries. Memory-backed operators cannot follow another operator within the same stage, and Softmax still needs three memory passes. Existing operator shape/format restrictions, P=1, batch size 1 and single-chain graph constraints remain. Long combinational element-wise tails require model-specific timing validation; the planner is capability-based and does not estimate routed delay. This change establishes exactness for the exercised integer references and simulation cases; it does not establish formal equivalence or physical board execution.
