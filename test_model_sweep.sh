@@ -11,7 +11,7 @@ Environment (space-separated lists):
   PARALLELISMS   Default: "1 2 4 8 16 32"
   DUALPORTS      Default: "false true" (true/P=1 is skipped)
   PIPELININGS    Default: "0 1"
-  LOG_DIR        New output directory; default: build/test_model_sweep_<timestamp>_<id>
+  LOG_DIR        New output directory; default: logs/test_model_sweep_<timestamp>_<id>
 
 Runs make test-model for each valid combination using existing references.
 MODELS uses exact artifact names, e.g. mnist_int8 or gan_generator_int8.
@@ -74,13 +74,13 @@ if [[ ${LOG_DIR+x} ]]; then
     mkdir -p -- "$(dirname -- "$LOG_DIR")"
     mkdir -- "$LOG_DIR"
 else
-    mkdir -p build
-    LOG_DIR=$(mktemp -d "build/test_model_sweep_$(date +%Y%m%d_%H%M%S)_XXXXXX")
+    mkdir -p logs
+    LOG_DIR=$(mktemp -d "logs/test_model_sweep_$(date +%Y%m%d_%H%M%S)_XXXXXX")
 fi
 SUMMARY="$LOG_DIR/summary.log"
 TABLE="$LOG_DIR/summary.tsv"
 printf 'model\tparallelism\tdualport\tpipelining\tstatus\texit_code\telapsed_seconds\tlog\n' > "$TABLE"
-printf '=== Test-model sweep at %s; build: %s ===\n' "$(date -Iseconds)" "$LOG_DIR" | tee -a "$SUMMARY"
+printf '=== Test-model sweep at %s; logs: %s ===\n' "$(date -Iseconds)" "$LOG_DIR" | tee -a "$SUMMARY"
 passed=0
 failed=0
 skipped=0

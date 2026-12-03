@@ -1,42 +1,127 @@
 #!/usr/bin/env bash
+# Sequential FPGA build sweep.
+set -euo pipefail
 
-# Build configurations
-models=(gan) #gan small_resnet simple_mnist mnist mlp denoising_cnn
-parallelisms=(16)
-pipelining=1
-dualport=true
+usage() {
+    cat <<'EOF'
+Usage: ./model_sweep.sh [MAKE_VARIABLE=value ...]
 
-# Logging
-LOG_DIR="logs/sweep_$(date +%Y%m%d_%H%M%S)_dualport${dualport}_pipeline${pipelining}"
-mkdir -p "$LOG_DIR"
+Environment (space-separated lists):
+  MODELS         Artifact directory names; default: artifacts/*/model.json
+  PARALLELISMS   Default: "1 2 4 8 16 32"
+  DUALPORTS      Default: "false true" (true/P=1 is skipped)
+  PIPELININGS    Default: "0 1"
+  LOG_DIR        New output directory; default: logs/model_sweep_<timestamp>_<id>
 
-SUMMARY="$LOG_DIR/summary.log"
+Runs make fpga-build for each valid combination.
+MODELS uses exact artifact names, e.g. mnist_int8 or gan_generator_int8.
+Extra Make assignments apply to every run (e.g. FPGA_PROFILE=default).
+Set sweep axes through the environment, not Make assignments.
+Keeps stdout/stderr per configuration, summary.log and summary.tsv.
+Continues after failures and exits nonzero if any configuration fails.
+Relative LOG_DIR paths are resolved from the repository root.
+EOF
+}
 
-# Build sweep
-for model in "${models[@]}"; do
-    for p in "${parallelisms[@]}"; do
-        name="${model}_p${p}_dualport${dualport}_pipeline${pipelining}"
-        start=$SECONDS
+die() { printf 'Error: %s\n' "$*" >&2; exit 2; }
 
-        echo "=== Starting $name at $(date) ===" | tee -a "$SUMMARY"
-
-        if make fpga-build \
-            MODEL="$model" \
-            PARALLELISM="$p" \
-            DUALPORT="$dualport" \
-            PIPELINING="$pipelining" \
-            > "$LOG_DIR/${name}.log" 2>&1; then
-
-            status="PASSED"
-        else
-            status="FAILED"
-        fi
-
-        elapsed=$((SECONDS - start))
-
-        echo "=== $name: $status (${elapsed}s) ===" | tee -a "$SUMMARY"
-    done
-    echo "" | tee -a "$SUMMARY"
+if [[ ${1:-} == --help || ${1:-} == -h ]]; then
+    usage
+    exit 0
+fi
+for argument in "$@"; do
+    [[ $argument =~ ^[a-zA-Z_][a-zA-Z0-9_]*= ]] || die "Expected a Make assignment: $argument"
+    case ${argument%%=*} in
+        MODEL|QUANT_MODEL|PARALLELISM|DUALPORT|PIPELINING)
+            die "Set MODELS, PARALLELISMS, DUALPORTS and PIPELININGS in the environment" ;;
+    esac
 done
 
-echo "=== All builds finished at $(date) ===" | tee -a "$SUMMARY"
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
+shopt -s nullglob
+models=()
+if [[ ${MODELS+x} ]]; then
+    read -r -a models <<< "$MODELS"
+else
+    for metadata in artifacts/*/model.json; do
+        model=${metadata%/model.json}
+        models+=("${model##*/}")
+    done
+fi
+read -r -a parallelisms <<< "${PARALLELISMS-1 2 4 8 16 32}"
+read -r -a dualports <<< "${DUALPORTS-false true}"
+read -r -a pipelinings <<< "${PIPELININGS-0 1}"
+
+(( ${#models[@]} )) || die "No models selected; create extracted artifacts first"
+(( ${#parallelisms[@]} && ${#dualports[@]} && ${#pipelinings[@]} )) || die "Sweep axes must not be empty"
+for model in "${models[@]}"; do
+    [[ $model =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] || die "Invalid artifact name: $model"
+    [[ -f artifacts/$model/model.json ]] || die "Missing artifacts/$model/model.json"
+done
+for p in "${parallelisms[@]}"; do
+    [[ $p =~ ^[1-9][0-9]{0,8}$ ]] && (( (p & (p - 1)) == 0 )) || die "Parallelism must be a positive power of two: $p"
+done
+for dualport in "${dualports[@]}"; do
+    [[ $dualport == true || $dualport == false ]] || die "Invalid dualport value: $dualport"
+done
+for pipelining in "${pipelinings[@]}"; do
+    [[ $pipelining == 0 || $pipelining == 1 ]] || die "Invalid pipelining value: $pipelining"
+done
+
+# Require a fresh directory so an earlier campaign's evidence cannot be replaced.
+if [[ ${LOG_DIR+x} ]]; then
+    [[ -n $LOG_DIR ]] || die "LOG_DIR must not be empty"
+    mkdir -p -- "$(dirname -- "$LOG_DIR")"
+    mkdir -- "$LOG_DIR"
+else
+    mkdir -p logs
+    LOG_DIR=$(mktemp -d "logs/model_sweep_$(date +%Y%m%d_%H%M%S)_XXXXXX")
+fi
+SUMMARY="$LOG_DIR/summary.log"
+TABLE="$LOG_DIR/summary.tsv"
+printf 'model\tparallelism\tdualport\tpipelining\tstatus\texit_code\telapsed_seconds\tlog\n' > "$TABLE"
+printf '=== FPGA build sweep at %s; logs: %s ===\n' "$(date -Iseconds)" "$LOG_DIR" | tee -a "$SUMMARY"
+passed=0
+failed=0
+skipped=0
+
+for model in "${models[@]}"; do
+    for p in "${parallelisms[@]}"; do
+        for dualport in "${dualports[@]}"; do
+            for pipelining in "${pipelinings[@]}"; do
+                name="${model}_p${p}_dualport${dualport}_pipeline${pipelining}"
+                if [[ $dualport == true && $p == 1 ]]; then
+                    printf '=== %s: SKIPPED (dualport requires P>=2) ===\n' "$name" | tee -a "$SUMMARY"
+                    printf '%s\t%s\t%s\t%s\tSKIPPED\t-\t0\t-\n' "$model" "$p" "$dualport" "$pipelining" >> "$TABLE"
+                    skipped=$((skipped + 1))
+                    continue
+                fi
+                log="$LOG_DIR/$name.log"
+                # Also avoid overwrites if an axis accidentally contains duplicates.
+                [[ ! -e $log ]] || die "Duplicate configuration: $name"
+                command=(make fpga-build "$@" "MODEL=$model" "QUANT_MODEL=$model"
+                    "PARALLELISM=$p" "DUALPORT=$dualport" "PIPELINING=$pipelining")
+                printf '=== Starting %s at %s ===\n' "$name" "$(date -Iseconds)" | tee -a "$SUMMARY"
+                printf 'Command:' > "$log"
+                printf ' %q' "${command[@]}" >> "$log"
+                printf '\n' >> "$log"
+                start=$SECONDS
+                if "${command[@]}" >> "$log" 2>&1; then
+                    status=PASSED
+                    code=0
+                    passed=$((passed + 1))
+                else
+                    code=$?
+                    status=FAILED
+                    failed=$((failed + 1))
+                fi
+                elapsed=$((SECONDS - start))
+                printf '=== %s: %s (exit %s, %ss) ===\n' "$name" "$status" "$code" "$elapsed" | tee -a "$SUMMARY"
+                printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$model" "$p" "$dualport" "$pipelining" "$status" "$code" "$elapsed" "${log##*/}" >> "$TABLE"
+            done
+        done
+    done
+done
+
+printf '=== Finished at %s: %s passed, %s failed, %s skipped ===\n' "$(date -Iseconds)" "$passed" "$failed" "$skipped" | tee -a "$SUMMARY"
+(( failed == 0 && passed > 0 ))
