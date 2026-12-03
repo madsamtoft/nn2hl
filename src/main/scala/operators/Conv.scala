@@ -12,7 +12,7 @@ import config.HardwareConfig._
   * The completed MAC result is consumed while the next window starts.
   * last marks the final assigned window, independent of its global identity.
   */
-class Conv(taps: Int, pipelineParameters: Boolean = false) extends Module {
+class Conv(taps: Int, pipelineParameters: Boolean = false, sharedMac: Boolean = false) extends Module {
   require(taps > 0)
   require(activationBitWidth == weightBitWidth)
   val io = IO(new TraversalOperatorIO(1, activationBitWidth, accumulatorBitWidth))
@@ -64,14 +64,25 @@ class Conv(taps: Int, pipelineParameters: Boolean = false) extends Module {
   private val finishGroup = step && valid && computeOperands.endGroup
   computeValid.foreach { v => when(computeReady) { v := operandsValid } }
 
-  val mac = Module(new MAC(activationBitWidth, accumulatorBitWidth))
-  mac.io.xInput := activation
-  mac.io.yInput := weight
-  mac.io.first := computeOperands.first
-  mac.io.enable := macEnable
+  val shared = if (sharedMac) Some(IO(new interfaces.SharedMacPort)) else None
+  val macPort = Wire(new interfaces.SharedMacPort)
+  shared match {
+    case Some(port) => port <> macPort
+    case None =>
+      val mac = Module(new MAC(activationBitWidth, accumulatorBitWidth))
+      mac.io.xInput := macPort.x
+      mac.io.yInput := macPort.y
+      mac.io.enable := macPort.enable
+      mac.io.first := macPort.first
+      macPort.result := mac.io.result
+  }
+  macPort.x := activation
+  macPort.y := weight
+  macPort.first := computeOperands.first
+  macPort.enable := macEnable
 
   io.out.valid := resultValid
-  io.out.bits.data(0) := mac.io.result + resultBias.pad(accumulatorBitWidth)
+  io.out.bits.data(0) := macPort.result + resultBias.pad(accumulatorBitWidth)
   io.out.bits.laneValid(0) := resultLaneValid
   io.out.bits.last := resultLast
 

@@ -24,12 +24,13 @@ object ExecutionStage {
 class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
                      precision: NumericalPrecision, linearLane: Option[LinearLane] = None,
                      externalConv: Boolean = false, resultInstances: Int = 1,
-                     pipelining: Boolean = MemoryPipelining.enabled) extends Module {
+                     pipelining: Boolean = MemoryPipelining.enabled, sharedMac: Boolean = false) extends Module {
   val io = IO(new Bundle {
     val control = new ExecutionControl
     val in = Flipped(new TraversalStreamPort(parallelism, plan.input.bitWidth))
     val out = new TensorStreamPort(parallelism, plan.output.bitWidth)
   })
+  val shared = if (sharedMac) Some(IO(new SharedMacPort)) else None
   val convParameters = if (externalConv) Some(IO(Input(new ScalarParameterResponse(
     config.HardwareConfig.weightBitWidth, config.HardwareConfig.biasBitWidth)))) else None
   val skipData = plan.head.node match {
@@ -72,7 +73,7 @@ class ExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
       StreamTensor(add.io.out, node.outputShape, node.output.bits, 1)
     } else if (plan.hasMemoryOperator) {
       NodeBuilder.buildTraversalNode(model, plan.head.node, input, parallelism, precision, linearLane, convParameters,
-        pipelineConvParameters = pipelining && externalConv)
+        pipelineConvParameters = pipelining && externalConv, sharedMac = shared)
     } else {
       val port = Wire(new TensorStreamPort(parallelism, plan.input.bitWidth))
       port.valid := inputPort.valid

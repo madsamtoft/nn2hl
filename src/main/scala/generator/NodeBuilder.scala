@@ -31,11 +31,11 @@ object NodeBuilder {
                          parallelism: Int, precision: NumericalPrecision,
                          linearLane: Option[LinearLane] = None,
                          convParameters: Option[ScalarParameterResponse] = None,
-                         pipelineConvParameters: Boolean = false): StreamTensor = {
+                         pipelineConvParameters: Boolean = false, sharedMac: Option[interfaces.SharedMacPort] = None): StreamTensor = {
     require(input.lanes == parallelism)
     node match {
-      case n: ConvNode => buildConv(model, n, input, convParameters, pipelineConvParameters)
-      case n: LinearNode => buildLinear(model, n, input, linearLane)
+      case n: ConvNode => buildConv(model, n, input, convParameters, pipelineConvParameters, sharedMac)
+      case n: LinearNode => buildLinear(model, n, input, linearLane, sharedMac)
       case n: MaxPoolNode => buildMaxPool(n, input)
       case n: SoftmaxNode => buildSoftMax(n, input, precision)
       case other => throw new IllegalArgumentException(s"${other.nodeType} requires a stream input")
@@ -56,7 +56,7 @@ object NodeBuilder {
   }
 
   private def buildConv(model: QuantizedModel, node: ConvNode, input: TraversalTensor,
-                        parameters: Option[ScalarParameterResponse], pipelineParameters: Boolean): StreamTensor = {
+                        parameters: Option[ScalarParameterResponse], pipelineParameters: Boolean, sharedMac: Option[interfaces.SharedMacPort]): StreamTensor = {
     require(input.bitWidth == node.input.bits, s"Conv '${node.name}' expects ${node.input.bits}-bit input, got ${input.bitWidth}-bit")
     require(input.shape.length == 3, s"Conv expects input shape [C, H, W], got ${input.shape.mkString("[", ", ", "]")}")
     val inChannels = input.shape(0)
@@ -102,7 +102,8 @@ object NodeBuilder {
           weightData, biasData))
         connectTraversalOperator(input, conv.io.in, conv.io.out, outputShape, node.accumulator.bits)
       case Some(response) =>
-        val conv = Module(new Conv(inChannels * kernelSize * kernelSize, pipelineParameters))
+        val conv = Module(new Conv(inChannels * kernelSize * kernelSize, pipelineParameters, sharedMac.isDefined))
+        sharedMac.foreach(_ <> conv.shared.get)
         conv.parameters := response
         connectTraversalOperator(input, conv.io.in, conv.io.out, outputShape, node.accumulator.bits)
     }
@@ -116,7 +117,7 @@ object NodeBuilder {
   }
 
   private def buildLinear(model: QuantizedModel, node: LinearNode, input: TraversalTensor,
-                          lane: Option[LinearLane]): StreamTensor = {
+                          lane: Option[LinearLane], sharedMac: Option[interfaces.SharedMacPort]): StreamTensor = {
     require(input.shape.length == 1, s"Linear expects input shape [features], got ${input.shape.mkString("[", ", ", "]")}")
     val inFeatures = input.shape.head
 
@@ -145,7 +146,8 @@ object NodeBuilder {
           outFeatures, inFeatures, work.parallelism)(work.lane)
         val biases = LinearParameterBanks.partition(model.parameter(node.bias.name).values,
           outFeatures, 1, work.parallelism)(work.lane)
-        val linear = Module(new LaneLinear(inFeatures, weights, biases))
+        val linear = Module(new LaneLinear(inFeatures, weights, biases, sharedMac.isDefined))
+        sharedMac.foreach(_ <> linear.shared.get)
         connectTraversalOperator(input, linear.io.in, linear.io.out, Seq(outFeatures), node.accumulator.bits)
     }
   }

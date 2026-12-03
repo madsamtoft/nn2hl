@@ -57,10 +57,14 @@ class BankedExecutionStageIO(parallelism: Int, capacity: Int, width: Int) extend
   */
 class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
                            capacity: Int, width: Int, precision: NumericalPrecision,
-                           readReservations: Int, pipelining: Boolean = config.MemoryPipelining.enabled) extends Module {
+                           readReservations: Int, pipelining: Boolean = config.MemoryPipelining.enabled, sharedMac: Boolean = false) extends Module {
   require(parallelism > 0 && isPow2(parallelism))
   val activeLaneIds = BankedExecutionStage.directLaneIds(plan, parallelism)
   val io = IO(new BankedExecutionStageIO(parallelism, capacity, width))
+  val shared = if (sharedMac) Some(IO(Vec(parallelism, new SharedMacPort))) else None
+  shared.foreach { ports => for (l <- 0 until parallelism if !activeLaneIds.contains(l)) {
+    ports(l).x := 0.S; ports(l).y := 0.S; ports(l).enable := false.B; ports(l).first := false.B
+  }}
   val dispatcher = Module(new BankedReadDispatcher(capacity, parallelism, width, readReservations, withSkip = plan.readSkip))
   val skipRead = if (plan.readSkip) Some(IO(new StreamPort(new BankedReadRequest(capacity, parallelism, width, 8)))) else None
   val skipResponse = if (plan.readSkip) Some(IO(Flipped(new StreamPort(new BankedReadResponse(parallelism, width, 8))))) else None
@@ -119,7 +123,8 @@ class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, paralle
         case _ => None
       }
       val core = Module(new ExecutionStage(model, plan, 1, precision, linearLane, convDelivery.nonEmpty,
-        resultInstances = activeLaneIds.size, pipelining = pipelining))
+        resultInstances = activeLaneIds.size, pipelining = pipelining, sharedMac = sharedMac))
+      shared.foreach(_(lane) <> core.shared.get)
       core.suggestName(s"lane_$lane")
       val work = if (BankedExecutionStage.parallel(plan))
         plan.laneWork(lane, parallelism)
@@ -242,19 +247,22 @@ class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, paralle
   */
 class BankedExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
                            capacity: Int, width: Int, precision: NumericalPrecision,
-                           readReservations: Int, pipelining: Boolean = config.MemoryPipelining.enabled) extends Module {
+                           readReservations: Int, pipelining: Boolean = config.MemoryPipelining.enabled, sharedMac: Boolean = false) extends Module {
   val io = IO(new BankedExecutionStageIO(parallelism, capacity, width))
+  val shared = if (sharedMac) Some(IO(Vec(parallelism, new SharedMacPort))) else None
   val skipRead = if (plan.readSkip) Some(IO(new StreamPort(new BankedReadRequest(capacity, parallelism, width, 8)))) else None
   val skipResponse = if (plan.readSkip) Some(IO(Flipped(new StreamPort(new BankedReadResponse(parallelism, width, 8))))) else None
   val waitTraffic = if (Profiling.enabled) Some(IO(Output(new LaneWaitTraffic(parallelism)))) else None
   val parameterTraffic = if (Profiling.enabled) Some(IO(Output(new ConvParameterTraffic(parallelism)))) else None
   if (parallelism > 1 && plan.head.node.isInstanceOf[ConvNode]) {
-    val stage = Module(new BufferedConvStage(model, plan, parallelism, capacity, width, precision, pipelining))
+    val stage = Module(new BufferedConvStage(model, plan, parallelism, capacity, width, precision, pipelining, sharedMac))
+    shared.foreach(_ <> stage.shared.get)
     io <> stage.io
     waitTraffic.foreach(_ := stage.waitTraffic.get)
     parameterTraffic.foreach(_ := stage.parameterTraffic.get)
   } else {
-    val stage = Module(new DirectBankedExecutionStage(model, plan, parallelism, capacity, width, precision, readReservations, pipelining))
+    val stage = Module(new DirectBankedExecutionStage(model, plan, parallelism, capacity, width, precision, readReservations, pipelining, sharedMac))
+    shared.foreach(_ <> stage.shared.get)
     io <> stage.io
     skipRead.foreach(_ <> stage.skipRead.get)
     skipResponse.foreach(stage.skipResponse.get <> _)

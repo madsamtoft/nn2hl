@@ -10,7 +10,7 @@ import config.HardwareConfig._
 /** Scalar dot-product arithmetic. Traversal and parameter addressing are external.
   * last marks the final assigned neuron, independent of its global identity.
   */
-class Linear(inFeatures: Int) extends Module {
+class Linear(inFeatures: Int, sharedMac: Boolean = false) extends Module {
   require(inFeatures > 0)
   require(activationBitWidth == weightBitWidth, "MAC currently requires equal activation and weight widths")
 
@@ -49,14 +49,25 @@ class Linear(inFeatures: Int) extends Module {
   // commit. Only the final feature needs a drain clock before exposing its sum.
   private val weightReg = RegEnable(weightRead, state === accumulate)
   private val macPending = RegNext(state === accumulate && operands.laneValid(0), false.B)
-  val mac = Module(new MAC(activationBitWidth, accumulatorBitWidth))
-  mac.io.xInput := operands.data(0)
-  mac.io.yInput := weightReg
-  mac.io.enable := macPending
-  mac.io.first := firstAcc
+  val shared = if (sharedMac) Some(IO(new interfaces.SharedMacPort)) else None
+  val macPort = Wire(new interfaces.SharedMacPort)
+  shared match {
+    case Some(port) => port <> macPort
+    case None =>
+      val mac = Module(new MAC(activationBitWidth, accumulatorBitWidth))
+      mac.io.xInput := macPort.x
+      mac.io.yInput := macPort.y
+      mac.io.enable := macPort.enable
+      mac.io.first := macPort.first
+      macPort.result := mac.io.result
+  }
+  macPort.x := operands.data(0)
+  macPort.y := weightReg
+  macPort.enable := macPending
+  macPort.first := firstAcc
 
   io.out.valid := state === waitMacResult
-  io.out.bits.data(0) := mac.io.result + biasReg.pad(accumulatorBitWidth)
+  io.out.bits.data(0) := macPort.result + biasReg.pad(accumulatorBitWidth)
   io.out.bits.laneValid(0) := operands.laneValid(0)
   io.out.bits.last := finalOutputBeat
 

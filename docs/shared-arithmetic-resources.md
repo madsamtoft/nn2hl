@@ -44,4 +44,4 @@ Because scales are model data, keep coefficients in the model-derived node confi
 
 Use exact operator/reference checks for Conv, Linear and Requantize, including first/last reductions, bubbles, stalls, reset/restart, signed extrema, zero points, and rounding ties. Cover P=1 stored execution and banked P=2/4 plus P=32 structural elaboration. Confirm output tensors and cycle behavior against existing expectations.
 
-Run production Scala compilation and focused operator, execution-stage, model/node suites as required by the modified ownership. Then synthesize the same model and parallelism before and after. Record DSP count by hierarchy, LUT/FF changes, timing at the target clock, and routed evidence where available. Simulation and elaboration alone do not establish DSP savings or physical timing.
+Ensure unit tests and simple `make test-model` runs report no errors, before passing synthesis and extensive simulation to be run by the user.

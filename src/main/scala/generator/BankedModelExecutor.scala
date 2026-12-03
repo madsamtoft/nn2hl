@@ -6,7 +6,9 @@ import config.{NumericalPrecision, Profiling}
 import control._
 import interfaces._
 import memory._
-import model.QuantizedModel
+import model.{QuantizedModel, ConvNode, LinearNode}
+import operators.common.MAC
+import config.HardwareConfig._
 
 class ParallelExecutionMetrics(capacity: Int, parallelism: Int) extends Bundle {
   val enqueued = UInt(math.max(1, log2Ceil(capacity + 1)).W)
@@ -156,6 +158,9 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
       memory.io.write.bits := delivery.io.skip.bits
     }
   }
+  val macStages = plan.stages.filter(e => e.head.node.isInstanceOf[ConvNode] || e.head.node.isInstanceOf[LinearNode])
+  val sharedMacs = if (macStages.nonEmpty) Seq.fill(parallelism)(Module(new MAC(activationBitWidth, accumulatorBitWidth))) else Seq.empty
+  val macRequests = scala.collection.mutable.ArrayBuffer.empty[(StagePlan, Vec[SharedMacPort])]
   val stages = plan.stages.map { entry =>
     val selected = stageIndex === entry.index.U
     val active = if (stageControlPlan.registered) {
@@ -175,8 +180,10 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
     }
     val stage = withReset(reset.asBool || !active) {
       Module(new BankedExecutionStage(model, entry, parallelism, plan.capacity, plan.storageWidth, precision,
-        readReservations = fabric.slots, pipelining = pipelining))
+        readReservations = fabric.slots, pipelining = pipelining,
+        sharedMac = entry.head.node.isInstanceOf[ConvNode] || entry.head.node.isInstanceOf[LinearNode]))
     }
+    stage.shared.foreach(ports => macRequests += ((entry, ports)))
     stage.suggestName(s"stage_${entry.index}")
     val destinationsReady = (if (entry.skipOnly) true.B else fabric.io.configure.ready) &&
       (if (entry.saveToSkip) skip.get.io.configure.ready else true.B)
@@ -317,6 +324,16 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
   outputMetadata.io.enq.bits := 0.U.asTypeOf(outputMetadata.io.enq.bits)
   outputMetadata.io.enq.bits.laneValid := outputTraversal.io.request.laneValid
   outputMetadata.io.enq.bits.last := outputTraversal.io.request.last
+  for ((mac, lane) <- sharedMacs.zipWithIndex) {
+    val owners = macRequests.toVector.map { case (entry, ports) =>
+      (stageIndex === entry.index.U && state === execute, ports(lane))
+    }
+    mac.io.xInput := Mux1H(owners.map { case (select, port) => select -> port.x })
+    mac.io.yInput := Mux1H(owners.map { case (select, port) => select -> port.y })
+    mac.io.first := Mux1H(owners.map { case (select, port) => select -> port.first })
+    mac.io.enable := owners.map { case (select, port) => select && port.enable }.reduce(_ || _)
+    owners.foreach { case (_, port) => port.result := mac.io.result }
+  }
   outputMetadata.io.deq.ready := io.out.fire
   when(state === launchDrain) { state := drain; outputEnded := false.B }
   when(state === drain) {
