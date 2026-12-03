@@ -32,6 +32,7 @@ project/target/
 *.tasty
 *.log
 /logs/test_model_sweep_*/
+/logs/*.txt
 
 # virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
 hs_err_pid*
@@ -81,12 +82,8 @@ bin/
 /dist/
 /nbdist/
 /.nb-gradle/
-build/
-!/build/
-/build/**
-!/build/**/
-!/build/**/README*
-!/build/**/readme*
+build/fpga_test_sweep_*
+build/test_model_sweep_*
 !/vivado/build/
 !**/src/main/**/build/
 !**/src/test/**/build/
