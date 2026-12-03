@@ -15,6 +15,7 @@ __pycache__/
 data/
 
 # Generated model artifacts
+archived/
 artifacts/**
 !artifacts/**/
 !artifacts/.gitkeep
