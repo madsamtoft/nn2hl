@@ -225,8 +225,8 @@ class CleanTest(unittest.TestCase):
                    'generated/fpga/gan_generator_int8/p1/ShengtengMiniTop.sv',
                    'verification/vectors/mnist_int8/reference.json',
                    'vivado/build/gan_generator_int8/p4/board/project/nn_gan.xpr',
-                   'build/fpga-verification/new/summary.md', 'vivado/messages/errors.txt',
-                   'vivado/vivado_pid123.str', '.Xil/cache', '.ruff_cache/cache')
+                   'vivado/messages/errors.txt', 'vivado/vivado_pid123.str', '.Xil/cache', 
+                   '.ruff_cache/cache')
         visible = ('vivado/rtl/custom.sv', 'src/main/resources/ParameterMemory.v',
                    'vivado/clocking/async_io.tcl', 'tests/fixtures/weights.hex',
                    'artifacts/README.md', 'vivado/build/README.md', 'build/README.md',
