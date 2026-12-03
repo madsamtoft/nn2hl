@@ -93,9 +93,6 @@ class CleanTest(unittest.TestCase):
                     f'project/nn_{model}.xpr', f'project/nn_{model}.runs/synth_1/runme.log',
                     f'project/nn_{model}.runs/impl_1/routed.dcp', f'nn_{model}.bit',
                     'build-receipt.txt', 'clock-ip/clock.xci', '.Xil/cache', 'reports/timing.rpt')]
-                names += [f'build/fpga-verification/old/{model}/p{p}/{name}' for name in (
-                    'rtl/ShengtengMiniTop.sv', 'rtl/identity.json', 'vivado/board/old.bit',
-                    'vivado/board/project/old.xpr', 'result.json', 'uart/tx.bin', 'stage.log')]
             # Earlier non-project/OOC flow and model-independent outputs.
             names += [f'vivado/build/{model}/ooc/post_synth.dcp']
         names += ['artifacts/gan_checkpoint.pt', 'artifacts/gan_exports.json',

@@ -68,8 +68,8 @@ class CiTest(unittest.TestCase):
 
     def test_triggers_and_all_required_stages(self):
         workflow = yaml.load(Path('.github/workflows/tests.yml').read_text(), Loader=yaml.BaseLoader)
-        self.assertEqual(workflow['on']['push']['branches'], ['main'])
-        self.assertEqual(workflow['on']['pull_request']['branches'], ['main'])
+        self.assertEqual(workflow['on']['push'], '')
+        self.assertEqual(workflow['on']['pull_request'], '')
         self.assertIn('workflow_dispatch', workflow['on'])
         self.assertEqual(set(workflow['jobs']), {"python-tests", "fixtures", "scala-tests", "scala", "models"})
         matrix = workflow['jobs']['scala-tests']
