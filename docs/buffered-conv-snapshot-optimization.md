@@ -85,7 +85,7 @@ Raw logs and the before-change RTL are retained outside source under
 Production `sbt compile` passed. `model.ParallelConvSpec` passed all **48**
 cases (11m33s), including the new ten-clock snapshot schedule, reset during
 preparation, reset on final capture and reset on the first replay clock. Two
-complete controller restarts use different signed data, with held replay beats
+complete controller restarts use different signed data, with held replay packets
 and partial channel groups. Existing cases check independent convolution sums,
 INT32 wrapping and fused tails, padding/boundaries, large/singleton kernels,
 stride, channel spacing, C_out<P, delayed/stalled refills, stable held writes,

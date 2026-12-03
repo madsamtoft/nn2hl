@@ -70,7 +70,7 @@ class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int, skipCapacit
 
   private val fetching = RegInit(false.B)
   private val held = RegInit(false.B)
-  private val saved = Reg(new TraversalBeat(1, dataWidth))
+  private val saved = Reg(new TraversalPacket(1, dataWidth))
   private val request = fetching && !held && (!io.read.out.valid || io.read.out.ready)
   private val normalReadReady = Mux(sourceIsB, memoryB.io.read.ready, memoryA.io.read.ready)
   private val skipReadReady = memorySkip.map(_.io.read.ready).getOrElse(false.B)
@@ -78,7 +78,7 @@ class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int, skipCapacit
   private val accepted = issueRead && normalReadReady
   private val pending = RegNext(accepted, false.B)
   private val metadata = RegEnable(io.read.request, accepted)
-  private val response = Wire(new TraversalBeat(1, dataWidth))
+  private val response = Wire(new TraversalPacket(1, dataWidth))
   private val data = Mux(sourceIsB, memoryB.io.read.data(0), memoryA.io.read.data(0))
   private val dataValid = Mux(sourceIsB, memoryB.io.read.dataValid, memoryA.io.read.dataValid)
   response.first := metadata.first

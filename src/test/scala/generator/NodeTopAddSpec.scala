@@ -36,35 +36,35 @@ class NodeTopAddSpec extends AnyFlatSpec with ChiselScalatestTester {
           val expected = left.zip(right).map { case (a, b) =>
             clampSigned((divideRoundEven((a - 3) + 3 * (b + 2), 2) - 5).max(-5), 8)
           }
-          val beats = tensorTransferCount(n, p)
+          val packets = tensorTransferCount(n, p)
           var sent = 0
           var received = 0
           var cycles = 0
           var stalled: Option[(Vector[BigInt], Vector[Boolean], Boolean)] = None
-          while (received < beats && cycles < 1000) {
-            dut.io.in.valid.poke((sent < beats).B)
-            if (sent < beats) {
+          while (received < packets && cycles < 1000) {
+            dut.io.in.valid.poke((sent < packets).B)
+            if (sent < packets) {
               pokeTensorTransfer(dut.io.in, left, sent)
               for (lane <- 0 until p)
                 dut.skip.get(lane).poke(right.lift(sent * p + lane).getOrElse(BigInt(0)).S)
             }
             val ready = cycles % 5 == 4
             dut.io.out.ready.poke(ready.B)
-            val accepted = sent < beats && dut.io.in.ready.peek().litToBoolean
+            val accepted = sent < packets && dut.io.in.ready.peek().litToBoolean
             if (dut.io.out.valid.peek().litToBoolean) {
-              val beat = (dut.io.out.bits.data.map(_.peek().litValue).toVector,
+              val packet = (dut.io.out.bits.data.map(_.peek().litValue).toVector,
                 dut.io.out.bits.laneValid.map(_.peek().litToBoolean).toVector,
                 dut.io.out.bits.last.peek().litToBoolean)
-              stalled.foreach(previous => assert(beat == previous, "Stalled Add output changed"))
+              stalled.foreach(previous => assert(packet == previous, "Stalled Add output changed"))
               expectTensorTransfer(dut.io.out, expected, received)
-              stalled = if (ready) None else Some(beat)
+              stalled = if (ready) None else Some(packet)
               if (ready) received += 1
             } else assert(stalled.isEmpty)
             dut.clock.step()
             if (accepted) sent += 1
             cycles += 1
           }
-          assert(sent == beats && received == beats)
+          assert(sent == packets && received == packets)
           dut.io.in.valid.poke(false.B)
           dut.io.out.ready.poke(true.B)
           dut.io.out.valid.expect(false.B)

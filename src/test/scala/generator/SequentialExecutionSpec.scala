@@ -79,16 +79,16 @@ class SequentialExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
           while (!dut.io.out.valid.peek().litToBoolean) tick()
           // Output is exposed only after every operation's final memory write.
           assert(lastFinished == plan.stages.size - 1)
-          val beat = (0 until lanes).filter(l => dut.io.out.bits.laneValid(l).peek().litToBoolean)
+          val packet = (0 until lanes).filter(l => dut.io.out.bits.laneValid(l).peek().litToBoolean)
             .map(l => dut.io.out.bits.data(l).peek().litValue.toInt)
-          assert(beat == expected.slice(received, received + beat.size))
+          assert(packet == expected.slice(received, received + packet.size))
           tick() // Stall the external output for a cycle.
           dut.io.out.valid.expect(true.B)
           dut.io.out.ready.poke(true.B)
-          dut.io.out.bits.last.expect((received + beat.size == expected.size).B)
+          dut.io.out.bits.last.expect((received + packet.size == expected.size).B)
           tick()
           dut.io.out.ready.poke(false.B)
-          received += beat.size
+          received += packet.size
         }
         assert(launches == plan.stages.indices.toVector)
         dut.io.status.done.expect(true.B)
@@ -268,7 +268,7 @@ class SequentialExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
         dut.clock.step()
         val taps = values.zipWithIndex.map { case (v, i) => Tap(v, i == 0, i == values.size - 1, i == values.size - 1) }
         val cycles = transferStage(dut, taps, expected, stalls = false)
-        assert(cycles == values.size + 4, "Two requantizers must retain four registers and sustain one beat per clock")
+        assert(cycles == values.size + 4, "Two requantizers must retain four registers and sustain one packet per clock")
         transferStage(dut, taps, expected, stalls = true)
       }
   }

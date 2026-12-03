@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 
 # Build configurations
-models=(simple_mnist mnist mlp denoising_cnn gan small_resnet)
-parallelisms=(16 32)
+models=(gan) #gan small_resnet simple_mnist mnist mlp denoising_cnn
+parallelisms=(16)
 pipelining=1
 dualport=true
 

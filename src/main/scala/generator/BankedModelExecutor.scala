@@ -315,7 +315,7 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
   val outputTraversal = Module(new SequentialTraversal(Sequential(plan.output.shape), parallelism,
     plan.capacity, plan.storageWidth, staticLayout = plan.outputStorage))
   val outputMetadata = withReset(reset.asBool || state === restart) {
-    Module(new Queue(new TensorBeat(parallelism, 1), math.max(4, 2 * parallelism)))
+    Module(new Queue(new TensorPacket(parallelism, 1), math.max(4, 2 * parallelism)))
   }
   val outputEnded = RegInit(false.B)
   outputTraversal.io.start := state === launchDrain

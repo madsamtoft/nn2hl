@@ -58,7 +58,7 @@ L = substantial artifact preparation or FPGA evaluation.
 - [x] **Extend complete-model protocol stress, crediting existing coverage.**
   `ModelTopTest` now runs two deterministic schedules at P=1/2/4 using the
   selected saved vectors. MNIST and the two-vector, 63-output pooling fixture
-  pass input bubbles, early next-input readiness waits, sustained/final-beat
+  pass input bubbles, early next-input readiness waits, sustained/final-packet
   output stalls, consecutive inference, partial-input reset, active reset and
   held-final-response reset. The existing CI mixed-chain fixture also passes
   at P=4 with three outputs, covering fewer outputs than lanes. Exact values,

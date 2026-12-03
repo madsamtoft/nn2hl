@@ -45,13 +45,13 @@ The following checks passed:
 - Vendor XSim PLL and MMCM board tests: lock/relock, output period, button reset,
   synchronous release, injected lock loss and UART idle. The repeated MMCM test
   reused its XCI and generated no IP output targets.
-- Twelve existing Verilator cases in `top.UartHeartbeatSpec`, `fpga.Uart50MHzSpec`
+- Twelve existing Verilator cases in `top.UartHeartpacketSpec`, `fpga.Uart50MHzSpec`
   and `operators.ReLUTest`.
 - Both P=1 `top.ModelTopTest` cases, including saved-vector equality and stalls/
   reset cancellation. Existing references require the explicit
   `-Dnn2hl.legacyReferences=true` opt-in; their legacy provenance is labeled
   UNVERIFIED, and no references were regenerated.
-- New Make profile/frequency/local-override coverage and native-heartbeat
+- New Make profile/frequency/local-override coverage and native-heartpacket
   isolation with the clocked profile selected. Tcl rejects stale 100 MHz UART
   metadata requested at 125 MHz and unsupported clock primitives.
 - `git diff --check`.

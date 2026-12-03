@@ -31,8 +31,8 @@ class TensorTransferSpec extends AnyFlatSpec with ChiselScalatestTester {
       val error = intercept[TestFailedException] {
         sendTensor(dut.clock, dut.io.in, Seq(BigInt(7)), 3, clue)
       }
-      for (detail <- Seq(clue, "phase=load", "cycles=3 limit=3", "accepted_input_beats=0/1",
-        "accepted_output_beats=0", "valid=true ready=false", "last=true", "laneValid=[true]", "data=[7]")) {
+      for (detail <- Seq(clue, "phase=load", "cycles=3 limit=3", "accepted_input_packets=0/1",
+        "accepted_output_packets=0", "valid=true ready=false", "last=true", "laneValid=[true]", "data=[7]")) {
         assert(error.getMessage.contains(detail), error.getMessage)
       }
     }
@@ -50,10 +50,10 @@ class TensorTransferSpec extends AnyFlatSpec with ChiselScalatestTester {
     test(new TransferProgressProbe(0)).withAnnotations(SimulationBackend.select(Seq.empty)) { dut =>
       dut.io.in.valid.poke(false.B)
       val error = intercept[TestFailedException] {
-        receiveTensor(dut.clock, dut.io.out, Seq(BigInt(42)), 3, s"$clue accepted_input_beats=1/1")
+        receiveTensor(dut.clock, dut.io.out, Seq(BigInt(42)), 3, s"$clue accepted_input_packets=1/1")
       }
-      for (detail <- Seq(clue, "phase=drain", "cycles=3 limit=3", "accepted_input_beats=1/1",
-        "accepted_output_beats=0/1", "valid=false ready=false")) {
+      for (detail <- Seq(clue, "phase=drain", "cycles=3 limit=3", "accepted_input_packets=1/1",
+        "accepted_output_packets=0/1", "valid=false ready=false")) {
         assert(error.getMessage.contains(detail), error.getMessage)
       }
     }
@@ -65,12 +65,12 @@ class TensorTransferSpec extends AnyFlatSpec with ChiselScalatestTester {
       val loadError = intercept[TestFailedException] {
         sendTensor(dut.clock, dut.io.in, Seq(BigInt(7), BigInt(8)), 1, clue)
       }
-      assert(loadError.getMessage.contains("accepted_input_beats=1/2"))
+      assert(loadError.getMessage.contains("accepted_input_packets=1/2"))
       dut.io.in.valid.poke(false.B)
       val drainError = intercept[TestFailedException] {
         receiveTensor(dut.clock, dut.io.out, Seq(BigInt(42), BigInt(43)), 1, clue)
       }
-      assert(drainError.getMessage.contains("accepted_output_beats=1/2"))
+      assert(drainError.getMessage.contains("accepted_output_packets=1/2"))
       assert(drainError.getMessage.contains("cycles=1 limit=1"))
     }
   }

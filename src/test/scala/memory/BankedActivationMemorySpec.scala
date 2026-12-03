@@ -932,8 +932,8 @@ abstract class BankedActivationMemoryBehaviors(
     }
   }
 
-  for (p <- Seq(1, 2, 4, 8); invalid <- Seq("read", "write", "duplicate", "length", "duplicate-beat")
-       if (invalid != "duplicate-beat" || p > 1) && accepts(p, false)) {
+  for (p <- Seq(1, 2, 4, 8); invalid <- Seq("read", "write", "duplicate", "length", "duplicate-packet")
+       if (invalid != "duplicate-packet" || p > 1) && accepts(p, false)) {
     it should s"reject invalid $invalid transactions at P=$p" in {
       intercept[ChiselAssertionError] {
         test(Verification.withEnabled(true) { new ObservedBankedMemory(17, p, 2) })
@@ -948,9 +948,9 @@ abstract class BankedActivationMemoryBehaviors(
               dut.io.read.valid.poke(true.B); d.step()
             } else {
               d.configure(2, load = true)
-              val values = if (invalid == "duplicate-beat") Seq(0 -> 7, 0 -> 9)
+              val values = if (invalid == "duplicate-packet") Seq(0 -> 7, 0 -> 9)
                            else Seq((if (invalid == "write") 17 else 0) -> 7)
-              d.presentWrite(values, last = invalid == "duplicate-beat")
+              d.presentWrite(values, last = invalid == "duplicate-packet")
               dut.io.write.valid.poke(true.B); d.step()
               d.presentWrite(Seq(0 -> 9), last = true); d.step()
             }

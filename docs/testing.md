@@ -197,7 +197,7 @@ Distinguish missing data, native compilation, timeout and numerical failures.
 
 Find the first failing expanded node with `test-nodes`. If nodes pass but the
 model fails, inspect layout/scheduling/ownership. Check widths, overflow,
-scale/zero point, rounding/saturation and accepted beats; never weaken unexplained
+scale/zero point, rounding/saturation and accepted packets; never weaken unexplained
 assertions. The [mismatch skill](../.agents/skills/debug-reference-mismatch/SKILL.md)
 provides the debugging sequence, and [arithmetic limits](architecture.md#quantization-and-numerical-limits)
 explain known approximations.

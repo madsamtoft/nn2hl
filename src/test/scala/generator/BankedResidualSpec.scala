@@ -44,18 +44,18 @@ class BankedResidualSpec extends AnyFlatSpec with ChiselScalatestTester {
           val ready = cycles % 5 == 0
           dut.io.out.ready.poke(ready.B)
           if (dut.io.out.valid.peek().litToBoolean) {
-            val beat = (dut.io.out.bits.data.map(_.peek().litValue).toVector,
+            val packet = (dut.io.out.bits.data.map(_.peek().litValue).toVector,
               dut.io.out.bits.laneValid.map(_.peek().litToBoolean).toVector,
               dut.io.out.bits.last.peek().litToBoolean)
-            previous.foreach(old => assert(beat == old, "Stalled output changed"))
+            previous.foreach(old => assert(packet == old, "Stalled output changed"))
             for (l <- 0 until p) {
-              assert(beat._2(l) == (received + l < expected.size))
-              if (beat._2(l)) assert(beat._1(l) == expected(received + l))
+              assert(packet._2(l) == (received + l < expected.size))
+              if (packet._2(l)) assert(packet._1(l) == expected(received + l))
             }
-            assert(beat._3 == (received + p >= expected.size))
+            assert(packet._3 == (received + p >= expected.size))
             assert(finished == plan.stages.indices)
-            previous = if (ready) None else Some(beat)
-            if (ready) received += beat._2.count(identity)
+            previous = if (ready) None else Some(packet)
+            if (ready) received += packet._2.count(identity)
           } else assert(previous.isEmpty)
           dut.clock.step(); cycles += 1
         }

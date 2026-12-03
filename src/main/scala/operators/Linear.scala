@@ -26,13 +26,13 @@ class Linear(inFeatures: Int, sharedMac: Boolean = false) extends Module {
   when(readFire) { operands := io.in.bits }
   private val firstAcc = operands.first
   private val lastAcc = operands.endGroup
-  private val finalOutputBeat = operands.last
+  private val finalOutputPacket = operands.last
 
   val parameters = IO(Input(new ScalarParameterResponse(weightBitWidth, biasBitWidth)))
   val parameterProgress = IO(Output(new LinearParameterProgress(inFeatures)))
   parameterProgress.valid := state === accumulate
   parameterProgress.feature := inFeature
-  parameterProgress.last := finalOutputBeat
+  parameterProgress.last := finalOutputPacket
   val weightRead = parameters.weight
   val biasRead = parameters.bias
   // First accumulated operand initializes bias before waitMacResult exposes it.
@@ -69,11 +69,11 @@ class Linear(inFeatures: Int, sharedMac: Boolean = false) extends Module {
   io.out.valid := state === waitMacResult
   io.out.bits.data(0) := macPort.result + biasReg.pad(accumulatorBitWidth)
   io.out.bits.laneValid(0) := operands.laneValid(0)
-  io.out.bits.last := finalOutputBeat
+  io.out.bits.last := finalOutputPacket
 
   // Controller
   switch(state) {
-    // Accept the next traversal beat and launch its parameter reads.
+    // Accept the next traversal packet and launch its parameter reads.
     is(readOperands) {
       when(readFire) {
         state := accumulate

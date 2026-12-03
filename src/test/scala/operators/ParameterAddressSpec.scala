@@ -74,7 +74,7 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
       test(new ExternalParameterHarness(taps, convolution))
         .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
           val jobs = Seq(4, 1, 7, 0, 9) // deliberately not a full tensor/channel sweep
-          val beats = jobs.size * taps
+          val packets = jobs.size * taps
           def activation(i: Int): BigInt = Seq(-128, 127, -3, 11)(i % 4)
           def weight(i: Int): BigInt = Seq(127, -128, 3, -7)((jobs(i / taps) + i % taps) % 4)
           def bias(i: Int): BigInt = (BigInt(1) << 31) - 1 - jobs(i / taps)
@@ -96,13 +96,13 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
               val outputReady = cycle % 11 >= 4
               val output = if (convolution) result else if (linearState == 2) operand else None
               val ready = if (convolution) output.isEmpty || outputReady else linearState == 0
-              val valid = sent < beats && (inputHeld || cycle % 7 != 2)
+              val valid = sent < packets && (inputHeld || cycle % 7 != 2)
               dut.io.in.valid.poke(valid.B)
               dut.io.in.bits.data(0).poke(activation(sent).S)
               dut.io.in.bits.laneValid(0).poke(true.B)
               dut.io.in.bits.first.poke((sent % taps == 0).B)
               dut.io.in.bits.endGroup.poke((sent % taps == taps - 1).B)
-              dut.io.in.bits.last.poke((sent == beats - 1).B)
+              dut.io.in.bits.last.poke((sent == packets - 1).B)
               dut.io.out.ready.poke(outputReady.B)
               // Only the response immediately after acceptance is guaranteed.
               // Poison later cycles to verify the core's existing hold/capture.
@@ -112,7 +112,7 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
               dut.io.out.valid.expect(output.nonEmpty.B)
               output.foreach { i =>
                 dut.io.out.bits.data(0).expect(expected(i).S)
-                dut.io.out.bits.last.expect((i == beats - 1).B)
+                dut.io.out.bits.last.expect((i == packets - 1).B)
                 dut.io.out.bits.laneValid(0).expect(true.B)
                 assert(i / taps == received)
               }
@@ -135,7 +135,7 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
               dut.clock.step()
               cycle += 1
             }
-            assert(sent == beats && received == jobs.size)
+            assert(sent == packets && received == jobs.size)
             dut.io.in.valid.poke(false.B)
             dut.io.out.ready.poke(true.B)
             dut.clock.step(4)
@@ -173,12 +173,12 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
                        taps: Int, channels: Int, plane: Int, convolution: Boolean,
                        weights: Seq[BigInt], biases: Seq[BigInt], stalled: Boolean): Unit = {
     val outputs = channels * plane
-    val beats = outputs * taps
+    val packets = outputs * taps
     val runs = 3
-    def activation(index: Int): Int = (index * 7 + index / beats * 3) % 23 - 11
+    def activation(index: Int): Int = (index * 7 + index / packets * 3) % 23 - 11
     def tap(index: Int): Int = index % taps
     def channel(index: Int): Int = (index / taps % outputs) / plane
-    def last(index: Int): Boolean = index % beats == beats - 1
+    def last(index: Int): Boolean = index % packets == packets - 1
     def expected(index: Int): BigInt = {
       val start = index - tap(index)
       biases(channel(index)) + (0 until taps).map { t =>
@@ -193,19 +193,19 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
     var operand = Option.empty[Int]
     var result = Option.empty[Int]
     var linearState = 0 // read, capture response, output, final MAC drain
-    var delayedBeat = -1
+    var delayedPacket = -1
     var delay = 0
     var outputHold = 0
     var blocked = Set.empty[String]
     var weightResponse = Option.empty[BigInt]
     var biasResponse = Option.empty[BigInt]
-    while (received < outputs * runs && cycle < beats * runs * 30 + 100) {
-      if (delayedBeat != sent) {
-        delayedBeat = sent
-        delay = if (!stalled || sent / beats % 2 == 0) 0
+    while (received < outputs * runs && cycle < packets * runs * 30 + 100) {
+      if (delayedPacket != sent) {
+        delayedPacket = sent
+        delay = if (!stalled || sent / packets % 2 == 0) 0
                 else if (tap(sent) == 0 || tap(sent) == taps - 1) 2 else 1
       }
-      val inputValid = sent < beats * runs && delay == 0
+      val inputValid = sent < packets * runs && delay == 0
       val outputReady = !stalled || outputHold >= 4
       val output = if (convolution) result else if (linearState == 2) operand else None
       val ready = if (convolution) output.isEmpty || outputReady else linearState == 0
@@ -273,7 +273,7 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
       biasResponse.foreach(value => reads.biasResponse.expect(value.S))
       cycle += 1
     }
-    assert(sent == beats * runs && received == outputs * runs, "Missing transfers or timeout")
+    assert(sent == packets * runs && received == outputs * runs, "Missing transfers or timeout")
     if (stalled) {
       assert(blocked.contains("input"), "The schedule must exercise backpressure")
       if (taps <= 2 && plane > 1 && channels > 1) {
@@ -281,7 +281,7 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
         if (taps == 2) assert(blocked.contains("kernel"))
       }
     } else if (convolution) {
-      assert(cycle == beats * runs + 2, "Conv must accept one tap/clock and drain in two clocks")
+      assert(cycle == packets * runs + 2, "Conv must accept one tap/clock and drain in two clocks")
     }
     io.in.valid.poke(false.B)
     io.out.ready.poke(true.B)

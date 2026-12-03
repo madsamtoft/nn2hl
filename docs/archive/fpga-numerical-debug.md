@@ -219,14 +219,14 @@ Sources: [FPGATop](../../src/main/scala/top/FPGATop.scala),
   The model/bridge use the synchronized reset. The host does not toggle it.
   Board reset polarity and idle level still need physical verification.
 - BytesToTensor reinterprets byte bits as SInt. At P=1 it accepts a byte only
-  when its beat register is free, holds the beat while stalled, and marks
+  when its packet register is free, holds the packet while stalled, and marks
   element 783 final. At larger P it packs contiguous lanes and a partial final
   mask; this investigation exercises P=1 only.
 - TensorUartBridge accepts exactly one input tensor in `receive`, then switches
-  to `compute` after the model accepts its final beat. Receiving unexpected
+  to `compute` after the model accepts its final packet. Receiving unexpected
   bytes during compute/transmit, RX framing/overrun, or invalid output
   count/mask/final metadata latches `fault`, requiring reset.
-- Output serialization accepts beats only when free, emits contiguous lanes in
+- Output serialization accepts packets only when free, emits contiguous lanes in
   ascending order, preserves INT8 bits, and advances on accepted TX bytes.
   The bridge rearms only after the final TX stop bit completes. No full-tensor
   bridge FIFO or host backpressure wire exists.

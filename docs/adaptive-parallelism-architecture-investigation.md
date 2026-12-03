@@ -87,7 +87,7 @@ cores and queues are stage-local. P=1 remains a distinct legacy executor.
 
 | Boundary | Current behavior / source |
 |---|---|
-| User and physical wrapper | `PARALLELISM` is passed through `ModelTop` to the executor and the UART packer/serializer. It fixes model tensor-beat width; Mini pins/clock do not change ([ModelTop:21](../src/main/scala/top/ModelTop.scala#L21), [FPGATop:48](../src/main/scala/top/FPGATop.scala#L48)). |
+| User and physical wrapper | `PARALLELISM` is passed through `ModelTop` to the executor and the UART packer/serializer. It fixes model tensor-packet width; Mini pins/clock do not change ([ModelTop:21](../src/main/scala/top/ModelTop.scala#L21), [FPGATop:48](../src/main/scala/top/FPGATop.scala#L48)). |
 | Semantic planning | `ExecutionPlan.build` has no requested-P argument; it derives layouts, stages, capacity and storage width. `Window.parallelism=1` is a placeholder, not a selected compute budget ([plan:55](../src/main/scala/generator/ExecutionPlan.scala#L55), [semantics:80](../src/main/scala/generator/NodeSemantics.scala#L80)). |
 | Stage selection | `BankedExecutionStage.lanes` returns P for supported parallel heads, one for Softmax. It does not inspect work count ([stage:11](../src/main/scala/generator/BankedExecutionStage.scala#L11)). Conv uses `BufferedConvStage`; other heads use the direct stage ([stage:186](../src/main/scala/generator/BankedExecutionStage.scala#L186)). |
 | Replication | Every stage gets global P, and every parallel stage currently gets P scalar `ExecutionStage` instances ([executor:100](../src/main/scala/generator/BankedModelExecutor.scala#L100)). Each instance constructs its own scalar operator and fused tail ([chain:28](../src/main/scala/generator/ExecutionStage.scala#L28)). |
@@ -610,7 +610,7 @@ not merely the average read rates of the saved vector.
 
 | Quantity | Meaning / initial policy |
 |---|---|
-| Requested parallelism G | Existing user maximum; remains the model tensor beat and global activation transaction width. Positive power-of-two constraint and board interface remain unchanged. |
+| Requested parallelism G | Existing user maximum; remains the model tensor packet and global activation transaction width. Positive power-of-two constraint and board interface remain unchanged. |
 | Effective compute C | Static nonempty lane IDs for the stage head, inherited by its fused tail. May be non-power-of-two or one without changing global executor type. |
 | Assignment stride S | Initially keep original G-based work IDs/parameter partitioning. Explicitly separate this from the number of instantiated chains; later rescheduling requires its own proof. |
 | Local refill width R | Values the Conv loader can reserve/accept/store per transaction; initially G. A lower count is a bandwidth policy, not a consequence of C. |

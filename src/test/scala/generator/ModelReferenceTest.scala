@@ -26,21 +26,21 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
                           expected: Seq[BigInt], maxCycles: Long, clue: String): Long = {
     require(primary.size == skip.size && primary.size == expected.size,
       s"$clue: Add operands and output must have equal element counts")
-    val beats = tensorTransferCount(primary.size, parallelism)
+    val packets = tensorTransferCount(primary.size, parallelism)
     var sent = 0
     var received = 0
     var cycles = 0L
     dut.io.out.ready.poke(true.B)
-    while (received < beats && cycles < maxCycles) {
-      dut.io.in.valid.poke((sent < beats).B)
-      if (sent < beats) {
+    while (received < packets && cycles < maxCycles) {
+      dut.io.in.valid.poke((sent < packets).B)
+      if (sent < packets) {
         pokeTensorTransfer(dut.io.in, primary, sent)
         for (lane <- 0 until parallelism) {
           val index = sent * parallelism + lane
           dut.skip.get(lane).poke(skip.lift(index).getOrElse(BigInt(0)).S)
         }
       }
-      val accepted = sent < beats && dut.io.in.ready.peek().litToBoolean
+      val accepted = sent < packets && dut.io.in.ready.peek().litToBoolean
       if (dut.io.out.valid.peek().litToBoolean) {
         expectTensorTransfer(dut.io.out, expected, received, clue)
         received += 1
@@ -49,8 +49,8 @@ class ModelReferenceTest extends AnyFlatSpec with ChiselScalatestTester with Mat
       if (accepted) sent += 1
       cycles += 1
     }
-    assert(sent == beats && received == beats,
-      s"$clue: Add transferred $sent/$beats input and $received/$beats output beats in $cycles cycles")
+    assert(sent == packets && received == packets,
+      s"$clue: Add transferred $sent/$packets input and $received/$packets output packets in $cycles cycles")
     dut.io.in.valid.poke(false.B)
     dut.io.out.valid.expect(false.B)
     dut.io.out.ready.poke(false.B)

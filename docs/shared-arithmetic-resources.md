@@ -29,7 +29,7 @@ The result timing must remain aligned with each operator's current control. Conv
 
 ## Requantize multiplier sharing
 
-Separate the requantize arithmetic core from node-specific configuration. A per-lane unit selects the active node's compile-time multiplier, input/output widths, zero points, and fractional precision, while carrying that configuration with the accepted beat until the product and rounding decision are committed. Retain input and output elastic behavior under backpressure, metadata alignment, exact guard/sticky/tie rounding, output zero point addition, and signed saturation.
+Separate the requantize arithmetic core from node-specific configuration. A per-lane unit selects the active node's compile-time multiplier, input/output widths, zero points, and fractional precision, while carrying that configuration with the accepted packet until the product and rounding decision are committed. Retain input and output elastic behavior under backpressure, metadata alignment, exact guard/sticky/tie rounding, output zero point addition, and signed saturation.
 
 Likely files:
 

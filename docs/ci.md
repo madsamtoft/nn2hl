@@ -191,7 +191,7 @@ and P=2/4/8/16/32 in both modes (11 pairs).
 | Single-port structure | P=1/2/4/8/16, capacity=17, slots=2 within one case; invalid P=0/3/6 and fabric P=3 | 1 | 1 |
 | Physical latency | ActivationBank capacity=3, width=16 | 1 | 1 |
 | Scalar adapter | P=1, capacity=3; requests=(2,true), (0,true), (3,false) | 1 | 1 |
-| Invalid transactions | P=1/2/4/8 single-port; read/write/duplicate/length plus duplicate-beat for P>1; capacity=17, slots=2 | 19 | 19 |
+| Invalid transactions | P=1/2/4/8 single-port; read/write/duplicate/length plus duplicate-packet for P>1; capacity=17, slots=2 | 19 | 19 |
 | **Total registered cases** | | **99** | **99** |
 
 | Metric | Before | After |

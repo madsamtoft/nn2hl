@@ -23,7 +23,7 @@ class PoolAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
       test(new PoolControl(p, capacity, 8, Some(stride)))
         .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
           dut.clock.setTimeout(0)
-          // Independent coordinate oracle; include disabled padding beats and metadata.
+          // Independent coordinate oracle; include disabled padding packets and metadata.
           val taps = for {
             c <- 0 until p.channels
             oy <- 0 until p.outputHeight

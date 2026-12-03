@@ -50,14 +50,14 @@ class TensorUartBridgeSpec extends AnyFlatSpec with ChiselScalatestTester {
       }
       val valid = dut.io.modelIn.valid.peek().litToBoolean
       val ready = dut.io.modelIn.ready.peek().litToBoolean
-      val beat = ((0 until p).filter(i => dut.io.modelIn.bits.laneValid(i).peek().litToBoolean)
+      val packet = ((0 until p).filter(i => dut.io.modelIn.bits.laneValid(i).peek().litToBoolean)
         .map(i => dut.io.modelIn.bits.data(i).peek().litValue.toInt & 255),
         dut.io.modelIn.bits.last.peek().litToBoolean)
       if (!dut.io.fault.peek().litToBoolean) stalled.foreach { old =>
-        assert(valid && beat == old, s"Input beat changed under backpressure at $cycle")
+        assert(valid && packet == old, s"Input packet changed under backpressure at $cycle")
       }
-      stalled = if (valid && !ready) Some(beat) else None
-      if (valid && ready) inputs += beat
+      stalled = if (valid && !ready) Some(packet) else None
+      if (valid && ready) inputs += packet
       if (pending.nonEmpty && dut.io.modelOut.ready.peek().litToBoolean) pending = pending.tail
 
       val tx = dut.io.tx.peek().litToBoolean
@@ -88,8 +88,8 @@ class TensorUartBridgeSpec extends AnyFlatSpec with ChiselScalatestTester {
       dut.io.inferenceCycles.valid.poke(true.B)
       dut.io.inferenceCycles.bits.poke(cycles.U)
       expected = values ++ (0 until 8).map(i => ((cycles >> (8 * i)) & 255).toInt); frames = 0
-      pending = values.grouped(p).toList.zipWithIndex.map { case (beat, i) =>
-        (beat, (i + 1) * p >= values.size)
+      pending = values.grouped(p).toList.zipWithIndex.map { case (packet, i) =>
+        (packet, (i + 1) * p >= values.size)
       }
     }
 
@@ -149,7 +149,7 @@ class TensorUartBridgeSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  it should "hold full and partial input beats under stalls and serialize a partial final output beat" in {
+  it should "hold full and partial input packets under stalls and serialize a partial final output packet" in {
     test(new TensorUartBridge(5, 6, 4, 800, 100)).withAnnotations(SimulationBackend.select(Seq.empty)) { dut =>
       dut.clock.setTimeout(5000)
       val d = new Driver(dut, 4); d.reset(); d.allowInput = false

@@ -62,7 +62,7 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
           dut.io.in.bits.laneValid(0).poke(true.B); dut.io.in.bits.last.poke(last.B)
           dut.io.in.bits.first.poke(false.B); dut.io.in.bits.endGroup.poke(false.B)
         }
-        // Abort at every pipeline occupancy, including a held terminal beat.
+        // Abort at every pipeline occupancy, including a held terminal packet.
         for (offset <- 0 to 4) {
           initialize()
           drive(127, true); dut.io.in.ready.expect(true.B); dut.clock.step()
@@ -110,7 +110,7 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
           if (run == 0) assert(finalStalls >= 4)
           else {
             assert(outputTimes.head - inputTimes.head == (if (enable) 3 else 2))
-            assert(outputTimes.sliding(2).forall(p => p(1) - p(0) == 1), "Result boundary must retain one beat/cycle")
+            assert(outputTimes.sliding(2).forall(p => p(1) - p(0) == 1), "Result boundary must retain one packet/cycle")
           }
           dut.io.in.valid.poke(false.B); dut.io.control.busy.expect(false.B)
           dut.io.out.valid.expect(false.B); dut.clock.step(2)

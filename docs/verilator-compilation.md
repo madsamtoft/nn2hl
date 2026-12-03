@@ -273,7 +273,7 @@ Coverage retained and deliberate differences:
 - Flatten retains 100 original tensors / 810 element comparisons; Reshape retains
   110 / 1710. Each adds a five-value signed tensor. The new scalar helper checks
   valid, backpressure, exact values, lane masks and last on three held cycles and
-  on acceptance of every beat, including the final beat. Existing always-ready
+  on acceptance of every packet, including the final packet. Existing always-ready
   ordering/mask/final-transfer checks remain unchanged.
 - The executor keeps all P={1,2,4,8}, pooling=false/true and stalled/unstalled
   schedules: 16 schedules, 32 full inferences, 5792 input elements and 5120 exact

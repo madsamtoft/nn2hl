@@ -36,17 +36,17 @@ combinational optimization is included.
 
 ## Transaction and completion contract
 
-The new one-entry elastic stage captures the complete `TensorBeat`: data,
+The new one-entry elastic stage captures the complete `TensorPacket`: data,
 `laneValid`, and `last`, with a single validity register. There is no forward
-bypass. Empty or draining state accepts one new beat; full stalled state holds
-all payload bits and validity. Simultaneous drain/refill retains one beat per
-cycle. The boundary adds one unstalled cycle per selected node and one beat of
+bypass. Empty or draining state accepts one new packet; full stalled state holds
+all payload bits and validity. Simultaneous drain/refill retains one packet per
+cycle. The boundary adds one unstalled cycle per selected node and one packet of
 storage per selected scalar chain. It does not add a fixed-cycle scheduler delay.
 
 The register lives inside `ExecutionStage`'s existing inactive/reset scope.
 Reset/inactivation cancels validity and gates acceptance/delivery. Completion
 still uses the final accepted external stage output; a held final registered
-beat keeps the core busy. Both banked parents still assign addresses and advance
+packet keeps the core busy. Both banked parents still assign addresses and advance
 positions only on that same accepted core output. Their drained conditions and
 the executor's physical memory-commit barrier are unchanged. The existing memory
 banking, port mapping, response capture, arbitration, reservations, duplicate
@@ -171,7 +171,7 @@ path remains combinational through the elastic stage. Extra local data/control
 paths can create hold-fixing work, and extra registers can increase clock/reset
 load and congestion. Neither setup closure nor hold closure follows from adding
 registers. The reported Conv cache/MAC family is not cut by this change, and
-other paths may remain limiting. One-beat-per-cycle local throughput is preserved; model-cycle and
+other paths may remain limiting. One-packet-per-cycle local throughput is preserved; model-cycle and
 occupancy effects must be read from the measured results above.
 
 The existing manual command, **not executed by this experiment**, is:

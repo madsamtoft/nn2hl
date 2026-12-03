@@ -28,7 +28,7 @@ selection, subprocess failures/timeouts, stage ordering, sweep continuation,
 recovery success/failure/budget exhaustion, unexpected exceptions, checkpoints,
 interruption, existing report-directory refusal and stale/modified build identity.
 Production UART protocol tests remain in `test_fpga_diagnostics.py` and the two
-Scala suites. Heartbeat/echo-specific tests and their retired dependencies were
+Scala suites. Heartpacket/echo-specific tests and their retired dependencies were
 removed from discovery.
 
 Logs, emitted RTL/identity, Make dry runs and the missing-model failure report

@@ -65,7 +65,7 @@ class Requantize(inputWidth: Int, outputWidth: Int, scale: Double, outputZeroPoi
   }
 
   // Advance tensor metadata with the arithmetic stage so both hold the same
-  // beat under downstream backpressure.
+  // packet under downstream backpressure.
   val outputLaneValidReg = Reg(Bool())
   val outputLastReg = Reg(Bool())
   when(arithmeticReady) {

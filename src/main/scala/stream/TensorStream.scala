@@ -5,8 +5,8 @@ import chisel3.util._
 import interfaces.TensorStreamPort
 
 object TensorStream {
-  /** One elastic beat, without combinational forward bypass. Drain and refill
-    * may coincide, preserving one beat/cycle after the extra initial cycle.
+  /** One elastic packet, without combinational forward bypass. Drain and refill
+    * may coincide, preserving one packet/cycle after the extra initial cycle.
     * The caller's reset scope cancels the complete transaction atomically.
     */
   def registered(input: TensorStreamPort, lanes: Int, width: Int): TensorStreamPort = {
@@ -27,7 +27,7 @@ object TensorStream {
 
   def counterWidth(elements: Int): Int = math.max(1, log2Ceil(elements))
 
-  def finalBeat(index: UInt, lanes: Int, elements: Int): Bool = index +& lanes.U >= elements.U
+  def finalPacket(index: UInt, lanes: Int, elements: Int): Bool = index +& lanes.U >= elements.U
 
   def laneAddress(index: UInt, lane: Int, elements: Int): LaneAddress = {
     val elementIndex = index +& lane.U

@@ -1,4 +1,4 @@
-# Shengteng Mini native UART heartbeat
+# Shengteng Mini native UART heartpacket
 
 > Archived evidence. Statements, commands and source paths below describe the
 > recorded revision and setup, including retired components. They are not current
@@ -13,7 +13,7 @@ The native image was physically verified on 2026-10-18: six exact patterns in
 6.0013 seconds, mean host-observed interval 0.999990 s. See
 `build/fpga-mini-physical-20261018-140500-505211/REPORT.md`. This verifies the tested
 TX route, not external RESET or FPGA RX. The next isolated stage is the
-[Mini PLL heartbeat](fpga-uart-heartbeat-mini-pll.md).
+[Mini PLL heartpacket](fpga-uart-heartpacket-mini-pll.md).
 
 The operator identified the connected carrier's printed `升腾 Mini` label on
 2026-10-18. Earlier Pro-profile silence does not test the Mini UART pin route.
@@ -54,9 +54,9 @@ never load both board maps in one implementation.
 
 ## Isolated startup and build
 
-`top.UartHeartbeatMiniTop` reuses the existing 50 MHz/115200 UART transmitter and
-heartbeat sequencer. Only its reset source differs from the Pro diagnostic.
-`UartHeartbeatStartup.v` explicitly initializes a four-bit FPGA counter to zero,
+`top.UartHeartpacketMiniTop` reuses the existing 50 MHz/115200 UART transmitter and
+heartpacket sequencer. Only its reset source differs from the Pro diagnostic.
+`UartHeartpacketStartup.v` explicitly initializes a four-bit FPGA counter to zero,
 holds the diagnostic in synchronous reset for 15 rising edges, then saturates
 at 15 and releases reset. RESET and UART1_RX remain unused input ports for pin
 identity; neither level can inhibit transmission. No PLL or model is present.
@@ -67,23 +67,23 @@ The image sends `55 aa 00 ff` immediately after startup and then every
 50,000,000 clocks. UART is 8N1, 434 clocks per bit (about 8.68 µs).
 
 ```bash
-trial_dir="build/uart-heartbeat-mini-$(date +%Y%m%d-%H%M%S)"
-make fpga-uart-heartbeat FPGA_HEARTBEAT_PROFILE=shengteng_mini \
+trial_dir="build/uart-heartpacket-mini-$(date +%Y%m%d-%H%M%S)"
+make fpga-uart-heartpacket FPGA_HEARTBEAT_PROFILE=shengteng_mini \
   FPGA_HEARTBEAT_RTL_DIR="$trial_dir/rtl" \
   FPGA_HEARTBEAT_BUILD_ROOT="$trial_dir/implementation"
 ```
 
 This diagnostic selector is `FPGA_HEARTBEAT_PROFILE`, separate from the
 production `FPGA_PROFILE`. It does not add a Mini production-model clock/reset
-contract. The default heartbeat remains `shengteng_pro`. Each diagnostic loads
+contract. The default heartpacket remains `shengteng_pro`. Each diagnostic loads
 only its selected XDC, disables clock IP and supplies no parameters/wrappers.
 No build target above programs hardware.
 
 Run focused waveform regression with:
 
 ```bash
-sbt -Dsimulator=verilator 'testOnly top.UartHeartbeatSpec'
-python3 -B -m unittest discover -s tests -p test_uart_heartbeat_makefile.py -v
+sbt -Dsimulator=verilator 'testOnly top.UartHeartpacketSpec'
+python3 -B -m unittest discover -s tests -p test_uart_heartpacket_makefile.py -v
 ```
 
 The Mini case starts without an external reset sequence, checks real-baud

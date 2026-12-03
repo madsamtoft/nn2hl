@@ -50,7 +50,7 @@ class QuantizedAddSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   for (pipeline <- Seq(false, true); relu <- Seq(false, true); width <- Seq(8, 16, 32)) {
-    it should s"round a widened sum once and preserve stalled beats at INT$width with ReLU=$relu and operands=$pipeline" in {
+    it should s"round a widened sum once and preserve stalled packets at INT$width with ReLU=$relu and operands=$pipeline" in {
       val q = QuantizedTensorSpec("main", s"int$width", width, true, 0.5, 3)
       val node = AddNode("add", q, q.copy(tensor = "skip", scale = 1.5, zeroPoint = -2),
         q.copy(tensor = "out", dataType = "int8", bits = 8, scale = 1.0, zeroPoint = -5), Seq(7),
@@ -79,11 +79,11 @@ class QuantizedAddSpec extends AnyFlatSpec with ChiselScalatestTester {
           dut.io.out.ready.poke(ready.B)
           val valid = dut.io.out.valid.peek().litToBoolean
           if (valid) {
-            val beat = (dut.io.out.bits.data(0).peek().litValue,
+            val packet = (dut.io.out.bits.data(0).peek().litValue,
               dut.io.out.bits.laneValid(0).peek().litToBoolean, dut.io.out.bits.last.peek().litToBoolean)
-            stalled.foreach(previous => assert(beat == previous))
-            assert(beat == ((expected(received), received != 3, received == left.size - 1)))
-            stalled = if (ready) None else Some(beat)
+            stalled.foreach(previous => assert(packet == previous))
+            assert(packet == ((expected(received), received != 3, received == left.size - 1)))
+            stalled = if (ready) None else Some(packet)
             if (ready) received += 1
           } else assert(stalled.isEmpty)
           if (sent < left.size && dut.io.in.ready.peek().litToBoolean) sent += 1
@@ -129,11 +129,11 @@ class QuantizedAddSpec extends AnyFlatSpec with ChiselScalatestTester {
           val ready = cycles % 11 != 3
           dut.io.out.ready.poke(ready.B)
           if (dut.io.out.valid.peek().litToBoolean) {
-            val beat = (dut.io.out.bits.data(0).peek().litValue,
+            val packet = (dut.io.out.bits.data(0).peek().litValue,
               dut.io.out.bits.laneValid(0).peek().litToBoolean, dut.io.out.bits.last.peek().litToBoolean)
-            stalled.foreach(previous => assert(beat == previous))
-            assert(beat == ((expected(received), received % 17 != 3, received == 65535)))
-            stalled = if (ready) None else Some(beat)
+            stalled.foreach(previous => assert(packet == previous))
+            assert(packet == ((expected(received), received % 17 != 3, received == 65535)))
+            stalled = if (ready) None else Some(packet)
             if (ready) received += 1
           } else assert(stalled.isEmpty)
           if (sent < 65536 && dut.io.in.ready.peek().litToBoolean) sent += 1

@@ -2,7 +2,7 @@ package control
 
 import chisel3._
 import chisel3.util.{MuxCase, log2Ceil}
-import control.TraversalMath.{counterWidth, addConstant, beats}
+import control.TraversalMath.{counterWidth, addConstant, packets}
 
 /** Internal descriptor: activation addresses never leave the layer for an operator. */
 class TraversalRequest(parallelism: Int, capacity: Int, dataWidth: Int) extends Bundle {
@@ -38,7 +38,7 @@ private[control] object TraversalMath {
     if (increment == 0) value else value + increment.U(width.W)
   }
 
-  def beats(elements: Int, lanes: Int): Int = ((elements.toLong + lanes - 1) / lanes).toInt
+  def packets(elements: Int, lanes: Int): Int = ((elements.toLong + lanes - 1) / lanes).toInt
 }
 
 
@@ -117,11 +117,11 @@ class SequentialTraversal(p: Sequential, parallelism: Int, capacity: Int, dataWi
     case Some(outputs) =>
       // All active result lanes share one activation feature address.
       val addressReg = RegInit(0.U(addressWidth.W))
-      val outputBeats = beats(outputs, parallelism)
-      val outputBeatReg = RegInit(0.U(counterWidth(outputBeats).W))
+      val outputPackets = packets(outputs, parallelism)
+      val outputPacketReg = RegInit(0.U(counterWidth(outputPackets).W))
       val laneValidReg = RegInit(VecInit((0 until parallelism).map(l => (l < outputs).B)))
       val end = addressReg === (p.elements - 1).U
-      val lastOutput = outputBeatReg === (outputBeats - 1).U
+      val lastOutput = outputPacketReg === (outputPackets - 1).U
       io.request.first := addressReg === 0.U
       io.request.endGroup := end
       io.request.last := end && lastOutput
@@ -133,25 +133,25 @@ class SequentialTraversal(p: Sequential, parallelism: Int, capacity: Int, dataWi
       when(io.advance) {
         when(end) {
           addressReg := 0.U
-          outputBeatReg := Mux(lastOutput, 0.U, addConstant(outputBeatReg, 1))
+          outputPacketReg := Mux(lastOutput, 0.U, addConstant(outputPacketReg, 1))
           for (lane <- 0 until parallelism) {
-            val finalLane = lane < outputs - (outputBeats - 1) * parallelism
-            val nextValid = if (outputBeats == 1) (lane < outputs).B else (lastOutput || outputBeatReg =/= (outputBeats - 2).U || finalLane.B)
+            val finalLane = lane < outputs - (outputPackets - 1) * parallelism
+            val nextValid = if (outputPackets == 1) (lane < outputs).B else (lastOutput || outputPacketReg =/= (outputPackets - 2).U || finalLane.B)
             laneValidReg(lane) := nextValid
           }
         }.otherwise { addressReg := addConstant(addressReg, 1) }
       }
       when(io.start) {
         addressReg := 0.U
-        outputBeatReg := 0.U
+        outputPacketReg := 0.U
         for (lane <- 0 until parallelism) { laneValidReg(lane) := (lane < outputs).B }
       }
 
     case None =>
-      val axisBeats = beats(p.axisSize, parallelism)
-      val flatBeats = beats(p.elements, parallelism)
+      val axisPackets = packets(p.axisSize, parallelism)
+      val flatPackets = packets(p.elements, parallelism)
       val outerSize = p.elements / (p.axisSize * p.innerSize)
-      val beatReg = RegInit(0.U(counterWidth(if (p.finalFlatPass) flatBeats else axisBeats).W))
+      val packetReg = RegInit(0.U(counterWidth(if (p.finalFlatPass) flatPackets else axisPackets).W))
       val innerReg = RegInit(0.U(counterWidth(p.innerSize).W))
       val outerReg = RegInit(0.U(counterWidth(outerSize).W))
       val passReg = RegInit(0.U(counterWidth(p.passes).W))
@@ -160,13 +160,13 @@ class SequentialTraversal(p: Sequential, parallelism: Int, capacity: Int, dataWi
       // Invalid lanes use a safe reset value and are always masked at the port.
       val addressReg = RegInit(VecInit((0 until parallelism).map(l => (if (l < p.axisSize) l * p.innerSize else 0).U(addressWidth.W))))
       val laneValidReg = RegInit(VecInit((0 until parallelism).map(l => (l < p.axisSize).B)))
-      val end = Mux(flatReg, beatReg === (flatBeats - 1).U, beatReg === (axisBeats - 1).U)
+      val end = Mux(flatReg, packetReg === (flatPackets - 1).U, packetReg === (axisPackets - 1).U)
       val innerLast = innerReg === (p.innerSize - 1).U
       val lastGroup = flatReg || (innerLast && outerReg === (outerSize - 1).U)
       val lastPass = passReg === (p.passes - 1).U
       // Move from (..., last-inner) to (next-outer, 0), skipping the axis span.
       val outerCorrection = BigInt(p.axisSize - 1) * p.innerSize + 1
-      io.request.first := beatReg === 0.U
+      io.request.first := packetReg === 0.U
       io.request.endGroup := end
       io.request.last := end && lastGroup && lastPass
       for (lane <- 0 until parallelism) {
@@ -175,16 +175,16 @@ class SequentialTraversal(p: Sequential, parallelism: Int, capacity: Int, dataWi
         io.request.laneValid(lane) := laneValidReg(lane)
       }
 
-      // Mask for the *next* beat, without forming a live element index.
+      // Mask for the *next* packet, without forming a live element index.
       def nextLaneValid(elements: Int, count: Int, lane: Int): Bool = {
         if (count == 1) (lane < elements).B
         else if (lane < elements - (count - 1) * parallelism) true.B
-        else beatReg =/= (count - 2).U
+        else packetReg =/= (count - 2).U
       }
 
       when(io.advance) {
         when(end) {
-          beatReg := 0.U
+          packetReg := 0.U
           when(lastGroup) {
             innerReg := 0.U
             outerReg := 0.U
@@ -207,15 +207,15 @@ class SequentialTraversal(p: Sequential, parallelism: Int, capacity: Int, dataWi
             }
           }
         }.otherwise {
-          beatReg := addConstant(beatReg, 1)
+          packetReg := addConstant(packetReg, 1)
           for (lane <- 0 until parallelism) {
             addressReg(lane) := Mux(flatReg, addConstant(addressReg(lane), parallelism), addConstant(addressReg(lane), BigInt(parallelism) * p.innerSize))
-            laneValidReg(lane) := Mux(flatReg, nextLaneValid(p.elements, flatBeats, lane), nextLaneValid(p.axisSize, axisBeats, lane))
+            laneValidReg(lane) := Mux(flatReg, nextLaneValid(p.elements, flatPackets, lane), nextLaneValid(p.axisSize, axisPackets, lane))
           }
         }
       }
       when(io.start) {
-        beatReg := 0.U
+        packetReg := 0.U
         innerReg := 0.U
         outerReg := 0.U
         passReg := 0.U

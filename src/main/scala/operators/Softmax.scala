@@ -10,7 +10,7 @@ import operators.common.QuantizedMath._
 import operators.common.DivideRoundEven
 import config.Verification
 
-/** Softmax over one logical vector; reductionWidth values contribute to each reduction beat. */
+/** Softmax over one logical vector; reductionWidth values contribute to each reduction packet. */
 class Softmax(inputShape: Seq[Int], axis: Int, reductionWidth: Int, inputWidth: Int, outputWidth: Int, inputScale: Double,
               outputScale: Double, outputZeroPoint: Int,
               fractionalBits: Int = NumericalPrecision.Default.softmaxFractionalBits) extends Module {
@@ -96,15 +96,15 @@ class Softmax(inputShape: Seq[Int], axis: Int, reductionWidth: Int, inputWidth: 
     when(state === maxRead || state === expRead) {
       axisIndex.foreach { index =>
         assert(io.in.bits.first === (index === 0.U), "Reduction group starts out of order")
-        assert(io.in.bits.endGroup === finalBeat(index, reductionWidth, axisSize), "Reduction group ends out of order")
+        assert(io.in.bits.endGroup === finalPacket(index, reductionWidth, axisSize), "Reduction group ends out of order")
       }
       assert(!io.in.bits.last, "Only the final probability pass may complete the traversal")
     }
   }
 
   // Maximum
-  val finalAxisBeat = operands.endGroup
-  val beatMaximum = (0 until reductionWidth).map { lane =>
+  val finalAxisPacket = operands.endGroup
+  val packetMaximum = (0 until reductionWidth).map { lane =>
     Mux(operands.laneValid(lane), operands.data(lane).asSInt, inputMinimum.S(inputWidth.W))
   }.reduce { (left, right) =>
     Mux(left > right, left, right)
@@ -122,12 +122,12 @@ class Softmax(inputShape: Seq[Int], axis: Int, reductionWidth: Int, inputWidth: 
     laneExponentials(lane) := Mux(operands.laneValid(lane), exponentialTable(tableIndex), 0.U)
   }
 
-  val beatSum = laneExponentials.foldLeft(0.U(sumWidth.W)) {
+  val packetSum = laneExponentials.foldLeft(0.U(sumWidth.W)) {
     (sum, exponential) => sum + exponential
   }
 
   // Probability calculation
-  val finalOutputBeat = operands.last
+  val finalOutputPacket = operands.last
 
   // Registered output
   io.out.valid := state === emitOutput
@@ -180,10 +180,10 @@ class Softmax(inputShape: Seq[Int], axis: Int, reductionWidth: Int, inputWidth: 
       }
     }
 
-    // Process the registered input beat.
+    // Process the registered input packet.
     is(maxProcess) {
-      val nextMaximum = Mux(beatMaximum > currentMaximum, beatMaximum, currentMaximum)
-      when(finalAxisBeat) {
+      val nextMaximum = Mux(packetMaximum > currentMaximum, packetMaximum, currentMaximum)
+      when(finalAxisPacket) {
         maxima(groupIndex) := nextMaximum
         axisIndex.foreach(_ := 0.U)
         currentMaximum := inputMinimum.S(inputWidth.W)
@@ -210,8 +210,8 @@ class Softmax(inputShape: Seq[Int], axis: Int, reductionWidth: Int, inputWidth: 
 
     // Calculate exponentials and accumulate the denominator.
     is(expProcess) {
-      val nextSum = currentNormalizationSum + beatSum
-      when(finalAxisBeat) {
+      val nextSum = currentNormalizationSum + packetSum
+      when(finalAxisPacket) {
         assert(nextSum =/= 0.U, "SoftMax normalization sum must not be zero")
         normalizationSums(groupIndex) := nextSum
         axisIndex.foreach(_ := 0.U)
@@ -243,7 +243,7 @@ class Softmax(inputShape: Seq[Int], axis: Int, reductionWidth: Int, inputWidth: 
       for (lane <- 0 until reductionWidth) {
         outputLaneValidReg(lane) := emitLaneValid(lane)
       }
-      outputLastReg := finalOutputBeat
+      outputLastReg := finalOutputPacket
       state := emitDivideWait
     }
 
