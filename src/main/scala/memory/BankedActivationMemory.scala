@@ -6,9 +6,13 @@ import config.Profiling
 import interfaces.StreamChecks
 
 /** Shared ping-pong fabric for P>1 execution; P=1 retains MemoryHandler.
-  * Each accepted read reserves a result slot through response consumption.
-  * The optional dual-port layout partitions each tensor over P/2 shared arrays.
-  * Banks choose the oldest requesting slot independently; only delivery is FIFO.
+  * Composes four parts:
+  *  - ActivationBufferOwnership: configure, A/B source/destination roles, completion.
+  *  - BankedReadEngine: one slot per accepted read through response consumption;
+  *    ports choose the oldest requesting slot independently, delivery is FIFO.
+  *  - BankedWriteEngine: queued write packets retired on physical commit.
+  *  - BankedActivationStorage: P scalar or P/2 dual-port banks per buffer; lane
+  *    b and lane b+P/2 use separate ports of dual-port bank b.
   */
 class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
                              queueDepth: Int = 0, tagWidth: Int = 8,
@@ -18,136 +22,81 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
   require(parallelism > 0 && isPow2(parallelism))
   require(dataWidth > 0 && tagWidth > 0)
   require(!dualPortActivation || parallelism >= 2, "Dual-port activation layout requires P>=2")
-  private val buffers = if (singleBuffer) 1 else 2
   val bankCount = if (dualPortActivation) parallelism / 2 else parallelism
   val banking = ActivationBanking(capacity, bankCount)
-  // Contiguous lane halves use separate ports: lane b and lane b+P/2 can
-  // access bank b together. A port arbitrates matching lanes oldest-first.
   val slots: Int = if (queueDepth == 0) math.max(4, 2 * parallelism) else queueDepth
   val pipelinePlan = config.MemoryPipelining.plan(pipelining, parallelism, bankCount, slots, capacity, dataWidth)
   println(s"Activation memory: P=$parallelism banks=$bankCount slots=$slots pipelining=$pipelining $pipelinePlan")
   require(slots > 0 && isPow2(slots), "Transaction slots must be a positive power of two")
   private val slotCountWidth = math.max(1, log2Ceil(slots + 1))
   val io = IO(new BankedActivationIO(capacity, parallelism, dataWidth, tagWidth))
-  val banks = withReset(reset.asBool || io.restart) {
-    if (dualPortActivation) Seq.empty[Seq[ActivationBank]] else Seq.tabulate(buffers, parallelism) { (buffer, bank) =>
-      val memory = Module(new ActivationBank(banking.depths(bank), dataWidth))
-      memory.suggestName(s"memory${if (buffer == 0) "A" else "B"}_bank_$bank")
-      memory
-    }
-  }
-  // Two ports share each partition; no tensor or partition is copied per lane.
-  val dualBanks = if (dualPortActivation) Seq.tabulate(buffers, bankCount) { (buffer, bank) =>
-    val memory = Module(new DualPortRAM(SInt(dataWidth.W), banking.depths(bank) max 1, useFpgaRam = true))
-    memory.suggestName(s"memory${if (buffer == 0) "A" else "B"}_dual_$bank")
-    memory
-  } else Seq.empty[Seq[DualPortRAM[SInt]]]
   val traffic = if (Profiling.enabled) Some(IO(Output(new Bundle {
     val reads = UInt(log2Ceil(parallelism + 1).W)
     val writes = UInt(log2Ceil(parallelism + 1).W)
   }))) else None
+  // Restart cancels transactions and ownership metadata, never clears the RAMs.
+  val storage = withReset(reset.asBool || io.restart) {
+    Module(new BankedActivationStorage(banking, parallelism, dataWidth, dualPortActivation, singleBuffer))
+  }
   withReset(reset.asBool || io.restart) {
     val running = !reset.asBool && !io.restart
-    val sourceIsB = RegInit(false.B)
-    val sourceFull = RegInit(false.B)
-    val active = RegInit(false.B)
-    val loading = RegInit(false.B)
-    val completed = RegInit(false.B)
-    completed := false.B
-    io.sourceIsB := sourceIsB
-    io.sourceFull := sourceFull
-    io.writeActive := active
-    io.completed := completed && running
-
+    val ownership = Module(new ActivationBufferOwnership(capacity, singleBuffer))
     val reads = Module(new BankedReadEngine(banking, parallelism, dataWidth, slots, tagWidth,
       dualPortActivation, pipelinePlan, singleBuffer))
     val writes = Module(new BankedWriteEngine(banking, parallelism, dataWidth, slots,
       dualPortActivation, pipelinePlan))
+
+    val active = ownership.io.active
+    val loading = ownership.io.loading
+    val readCount = reads.io.count
+    val writeCount = writes.io.count
+
+    // Ownership: configure, buffer roles and stage completion.
+    ownership.io.running := running
+    ownership.io.configure <> io.configure
+    ownership.io.readIdle := readCount === 0.U
+    ownership.io.writeIdle := writeCount === 0.U
+    ownership.io.writesDone := writes.io.writesDone
+    ownership.io.finalQueued := writes.io.finalQueued
+    io.sourceIsB := ownership.io.sourceIsB
+    io.sourceFull := ownership.io.sourceFull
+    io.writeActive := active
+    io.completed := ownership.io.completed
+
+    // Read engine: request slots, issue and ordered responses.
     reads.io.read <> io.read
     io.response <> reads.io.response
-    writes.io.write <> io.write
     reads.io.running := running
-    reads.io.acceptEnabled := sourceFull && (!active || (!loading && !writes.io.finalQueued))
-    reads.io.sourceIsB := sourceIsB
+    reads.io.acceptEnabled := ownership.io.readAcceptEnabled
+    reads.io.sourceIsB := ownership.io.sourceIsB
+    reads.io.dataFromA := storage.io.dataFromA
+    reads.io.dataFromB := storage.io.dataFromB
+    reads.io.validFromA := storage.io.validFromA
+    reads.io.validFromB := storage.io.validFromB
+    io.readBusy := readCount =/= 0.U
+
+    // Write engine: packet queue, physical commit and fill accounting.
+    writes.io.write <> io.write
     writes.io.running := running
     writes.io.active := active
     writes.io.begin := io.configure.fire
     writes.io.length := io.configure.bits.length
-
-    val readCount = reads.io.count
-    val writeCount = writes.io.count
-    io.readBusy := readCount =/= 0.U
+    writes.io.finish := ownership.io.fillComplete
     io.enqueued := writes.io.enqueued
     io.committed := writes.io.committed
 
-    // Return both buffer outputs so the read engine can select using the
-    // source captured at issue, alongside the slot and lane mask.
-    for (port <- 0 until parallelism) {
-      if (dualPortActivation) {
-        val a = dualBanks(0)(port / 2).io
-        val b = dualBanks(if (singleBuffer) 0 else 1)(port / 2).io
-        reads.io.dataFromA(port) := (if (port % 2 == 0) a.q_a else a.q_b)
-        reads.io.dataFromB(port) := (if (port % 2 == 0) b.q_a else b.q_b)
-        reads.io.validFromA(port) := true.B
-        reads.io.validFromB(port) := true.B
-      } else {
-        reads.io.dataFromA(port) := banks(0)(port).io.readData
-        reads.io.dataFromB(port) := banks(if (singleBuffer) 0 else 1)(port).io.readData
-        reads.io.validFromA(port) := banks(0)(port).io.readValid
-        reads.io.validFromB(port) := banks(if (singleBuffer) 0 else 1)(port).io.readValid
-      }
-    }
-    for (buffer <- 0 until buffers; bank <- 0 until parallelism) {
-      val isSource = sourceIsB === (buffer == 1).B
-      val isDestination = if (singleBuffer) true.B else Mux(loading, (buffer == 0).B, !isSource)
-      if (dualPortActivation) {
-        val memory = dualBanks(buffer)(bank / 2)
-        val writing = writes.io.writeEnable(bank) && isDestination
-        val address = banking.row(Mux(writing, writes.io.address(bank), reads.io.address(bank)))
-        if (bank % 2 == 0) {
-          memory.io.en_a := (reads.io.readEnable(bank) && isSource) || writing
-          memory.io.addr_a := address
-          memory.io.data_a := writes.io.data(bank)
-          memory.io.wren_a := writing
-        } else {
-          memory.io.en_b := (reads.io.readEnable(bank) && isSource) || writing
-          memory.io.addr_b := address
-          memory.io.data_b := writes.io.data(bank)
-          memory.io.wren_b := writing
-        }
-      } else {
-        val memory = banks(buffer)(bank)
-        memory.io.readEnable := reads.io.readEnable(bank) && isSource
-        memory.io.readRow := banking.row(reads.io.address(bank))
-        memory.io.writeEnable := writes.io.writeEnable(bank) && isDestination
-        memory.io.writeRow := banking.row(writes.io.address(bank))
-        memory.io.writeData := writes.io.data(bank)
-      }
-    }
+    // Storage: per-port commands routed to the source/destination buffer.
+    storage.io.sourceIsB := ownership.io.sourceIsB
+    storage.io.writeToB := ownership.io.writeToB
+    storage.io.readEnable := reads.io.readEnable
+    storage.io.readAddress := reads.io.address
+    storage.io.writeEnable := writes.io.writeEnable
+    storage.io.writeAddress := writes.io.address
+    storage.io.writeData := writes.io.data
+
     traffic.foreach { t =>
       t.reads := PopCount(reads.io.readEnable)
       t.writes := PopCount(writes.io.writeEnable)
-    }
-
-    io.configure.ready := running && !active && readCount === 0.U && writeCount === 0.U &&
-      (if (singleBuffer) io.configure.bits.load else Mux(io.configure.bits.load, !sourceFull, sourceFull))
-    when(io.configure.fire) {
-      assert(io.configure.bits.length > 0.U && io.configure.bits.length <= capacity.U,
-        "Tensor length exceeds capacity")
-      if (singleBuffer) {
-        assert(io.configure.bits.load, "Single-buffer storage only accepts complete replacement fills")
-        sourceFull := false.B
-      }
-      active := true.B
-      loading := io.configure.bits.load
-    }
-    val fillComplete = running && active && writes.io.writesDone && writeCount === 0.U && readCount === 0.U
-    writes.io.finish := fillComplete
-    when(fillComplete) {
-      active := false.B
-      completed := true.B
-      sourceFull := true.B
-      sourceIsB := (if (singleBuffer) false.B else Mux(loading, false.B, !sourceIsB))
     }
 
     // Diagnostic-only occupancy and fill/drain measurements. Reservations

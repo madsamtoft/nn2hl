@@ -3,6 +3,7 @@ package memory
 import chisel3._
 import chisel3.stage.ChiselStage
 import chisel3.util._
+import chisel3.util.experimental.BoringUtils
 import chiseltest._
 import config.Verification
 import org.scalatest.flatspec.AnyFlatSpec
@@ -42,23 +43,30 @@ class ObservedBankedMemory(capacity: Int, lanes: Int, slots: Int, val dual: Bool
     val writeRow = Vec(2 * lanes, UInt(math.max(1, log2Ceil(capacity)).W))
     val writeData = Vec(2 * lanes, SInt(16.W))
   }))
+  // The RAMs live inside the storage submodule; bore their pins out unchanged.
+  private def tap[T <: Data](source: T): T = {
+    val sink = Wire(chiselTypeOf(source))
+    BoringUtils.bore(source, Seq(sink))
+    sink
+  }
   for (buffer <- 0 until 2; bank <- 0 until lanes) {
     val index = buffer * lanes + bank
     if (dual) {
-      val ram = dualBanks(buffer)(bank / 2).io
-      val enabled = if (bank % 2 == 0) ram.en_a else ram.en_b
-      val writing = if (bank % 2 == 0) ram.wren_a else ram.wren_b
+      val ram = storage.dualBanks(buffer)(bank / 2).io
+      val enabled = tap(if (bank % 2 == 0) ram.en_a else ram.en_b)
+      val writing = tap(if (bank % 2 == 0) ram.wren_a else ram.wren_b)
       probe.read(index) := enabled && !writing
       probe.write(index) := enabled && writing
-      probe.readRow(index) := (if (bank % 2 == 0) ram.addr_a else ram.addr_b)
+      probe.readRow(index) := tap(if (bank % 2 == 0) ram.addr_a else ram.addr_b)
       probe.writeRow(index) := probe.readRow(index)
-      probe.writeData(index) := (if (bank % 2 == 0) ram.data_a else ram.data_b)
+      probe.writeData(index) := tap(if (bank % 2 == 0) ram.data_a else ram.data_b)
     } else {
-      probe.read(index) := banks(buffer)(bank).io.readEnable
-      probe.readRow(index) := banks(buffer)(bank).io.readRow
-      probe.write(index) := banks(buffer)(bank).io.writeEnable
-      probe.writeRow(index) := banks(buffer)(bank).io.writeRow
-      probe.writeData(index) := banks(buffer)(bank).io.writeData
+      val ram = storage.banks(buffer)(bank).io
+      probe.read(index) := tap(ram.readEnable)
+      probe.readRow(index) := tap(ram.readRow)
+      probe.write(index) := tap(ram.writeEnable)
+      probe.writeRow(index) := tap(ram.writeRow)
+      probe.writeData(index) := tap(ram.writeData)
     }
   }
 }
