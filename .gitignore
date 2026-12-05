@@ -17,11 +17,6 @@ data/
 # Generated model artifacts
 archived/
 artifacts/**
-!artifacts/**/
-!artifacts/.gitkeep
-!artifacts/**/README*
-!artifacts/**/readme*
-
 notes/records/
 
 # Scala
@@ -83,8 +78,7 @@ bin/
 /dist/
 /nbdist/
 /.nb-gradle/
-build/fpga_test_sweep_*
-build/test_model_sweep_*
+build/
 !/vivado/build/
 !**/src/main/**/build/
 !**/src/test/**/build/

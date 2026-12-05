@@ -3,7 +3,7 @@ package operators
 import chisel3._
 
 import operators.common.QuantizedMath._
-import interfaces.TensorStreamIO
+import interfaces.{TensorStreamIO, TensorStreamPort}
 import stream.TensorStream
 
 /** Applies quantized tanh to one stream element. */
@@ -17,8 +17,13 @@ class Tanh(inputWidth: Int, outputWidth: Int, inputScale: Double, outputScale: D
   val table = generateTanh(inputWidth, outputWidth, inputScale, outputScale, inputZeroPoint, outputZeroPoint)
   val lut = VecInit(table.map(_.S(outputWidth.W)))
 
-  TensorStream.connectCombinational(io.in, io.out)
+  val result = Wire(new TensorStreamPort(1, outputWidth))
+  result.valid := io.in.valid
+  io.in.ready := result.ready
+  result.bits.laneValid := io.in.bits.laneValid
+  result.bits.last := io.in.bits.last
 
   val index = io.in.bits.data(0).asUInt ^ (BigInt(1) << (inputWidth - 1)).U
-  io.out.bits.data(0) := lut(index)
+  result.bits.data(0) := lut(index)
+  io.out <> TensorStream.registered(result, 1, outputWidth)
 }

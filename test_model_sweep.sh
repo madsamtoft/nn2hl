@@ -7,14 +7,14 @@ usage() {
 Usage: ./test_model_sweep.sh [MAKE_VARIABLE=value ...]
 
 Environment (space-separated lists):
-  MODELS         Artifact directory names; default: artifacts/*/model.json
-  PARALLELISMS   Default: "1 2 4 8 16 32"
-  DUALPORTS      Default: "false true" (true/P=1 is skipped)
-  PIPELININGS    Default: "0 1"
+  MODELS         Default: "mnist small_resnet gan simple_mnist mlp denoising_cnn"
+  PARALLELISMS   Default: "32 16 8 4 2 1"
+  DUALPORTS      Default: "true false" (true/P=1 is skipped)
+  PIPELININGS    Default: "1 0"
   LOG_DIR        New output directory; default: logs/test_model_sweep_<timestamp>_<id>
 
 Runs make test-model for each valid combination using existing references.
-MODELS uses exact artifact names, e.g. mnist_int8 or gan_generator_int8.
+MODELS accepts base names or exact quantized artifact names.
 Extra Make assignments apply to every run (e.g. TEST_VECTORS=3).
 Set sweep axes through the environment, not Make assignments.
 Keeps stdout/stderr per configuration, summary.log and summary.tsv.
@@ -38,25 +38,23 @@ for argument in "$@"; do
 done
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-shopt -s nullglob
-models=()
-if [[ ${MODELS+x} ]]; then
-    read -r -a models <<< "$MODELS"
-else
-    for metadata in artifacts/*/model.json; do
-        model=${metadata%/model.json}
-        models+=("${model##*/}")
-    done
-fi
-read -r -a parallelisms <<< "${PARALLELISMS-1 2 4 8 16 32}"
-read -r -a dualports <<< "${DUALPORTS-false true}"
-read -r -a pipelinings <<< "${PIPELININGS-0 1}"
+read -r -a models <<< "${MODELS-mnist small_resnet gan simple_mnist mlp denoising_cnn}"
+read -r -a parallelisms <<< "${PARALLELISMS-32 16 8 4 2 1}"
+read -r -a dualports <<< "${DUALPORTS-true false}"
+read -r -a pipelinings <<< "${PIPELININGS-1 0}"
 
 (( ${#models[@]} )) || die "No models selected; create extracted artifacts first"
 (( ${#parallelisms[@]} && ${#dualports[@]} && ${#pipelinings[@]} )) || die "Sweep axes must not be empty"
 for model in "${models[@]}"; do
     [[ $model =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] || die "Invalid artifact name: $model"
-    [[ -f artifacts/$model/model.json ]] || die "Missing artifacts/$model/model.json"
+    if [[ $model == *_int8 ]]; then
+        quantized=$model
+    elif [[ $model == gan ]]; then
+        quantized=gan_generator_int8
+    else
+        quantized=${model}_int8
+    fi
+    [[ -f artifacts/$quantized/model.json ]] || die "Missing artifacts/$quantized/model.json"
 done
 for p in "${parallelisms[@]}"; do
     [[ $p =~ ^[1-9][0-9]{0,8}$ ]] && (( (p & (p - 1)) == 0 )) || die "Parallelism must be a positive power of two: $p"
@@ -86,6 +84,13 @@ failed=0
 skipped=0
 
 for model in "${models[@]}"; do
+    if [[ $model == *_int8 ]]; then
+        quantized=$model
+    elif [[ $model == gan ]]; then
+        quantized=gan_generator_int8
+    else
+        quantized=${model}_int8
+    fi
     for p in "${parallelisms[@]}"; do
         for dualport in "${dualports[@]}"; do
             for pipelining in "${pipelinings[@]}"; do
@@ -99,7 +104,7 @@ for model in "${models[@]}"; do
                 log="$LOG_DIR/$name.log"
                 # Also avoid overwrites if an axis accidentally contains duplicates.
                 [[ ! -e $log ]] || die "Duplicate configuration: $name"
-                command=(make test-model "$@" "MODEL=$model" "QUANT_MODEL=$model"
+                command=(make test-model "$@" "MODEL=$model" "QUANT_MODEL=$quantized"
                     "PARALLELISM=$p" "DUALPORT=$dualport" "PIPELINING=$pipelining")
                 printf '=== Starting %s at %s ===\n' "$name" "$(date -Iseconds)" | tee -a "$SUMMARY"
                 printf 'Command:' > "$log"
