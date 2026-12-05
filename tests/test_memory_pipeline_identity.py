@@ -14,7 +14,7 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
 
     @staticmethod
     def plan():
-        plan = dict(version=27, architecture=dict(fabric_write_latency=1, fabric_write_capacity=2,
+        plan = dict(version=28, architecture=dict(fabric_write_latency=1, fabric_write_capacity=2,
                     registered_write_admission=True, control_group_size=8, local_control_latency=1),
                     write_candidate_refill_interval=2, conv_result_addresses_in_logic=True, enabled=True, depth=5, stage_count=7, registered_write_completion=True, registered_read_admission=True, read_classification_format="port-lanes",
                     additional_read_latency=5, additional_write_latency=2, estimated_read_initialization_terms=1920,
@@ -64,7 +64,7 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
                                       candidate_mask_control=self.mask_control(local=True))
                 (root / 'memory-pipeline.json').write_text(json.dumps(variant))
                 self.assertEqual(pipeline_identity(root, True), {'memory_pipeline': variant})
-            for patch in (dict(version=26), dict(write_candidate_refill_interval=None),
+            for patch in (dict(version=27), dict(version=26), dict(write_candidate_refill_interval=None),
                           dict(write_candidate_refill_interval=True), dict(write_candidate_refill_interval=1), dict(version=23), dict(version=19), dict(registered_read_admission=False), dict(registered_read_admission=None), dict(registered_read_admission=1), dict(version=15), dict(version=14), dict(version=13), dict(version=12), dict(version=11), dict(version=10), dict(version=9), dict(version=8), dict(version=7), dict(version=6), dict(depth=1), dict(enabled=False),
                           dict(additional_write_latency=0), dict(additional_read_latency=1),
                           dict(stage_count=2), dict(boundaries=['write-command', 'write-command']),

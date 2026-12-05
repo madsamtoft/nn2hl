@@ -101,7 +101,7 @@ class CampaignTest(unittest.TestCase):
             rtl.mkdir(parents=True)
             (rtl / 'ShengtengMiniTop.sv').write_text('module ShengtengMiniTop; endmodule\n')
             if settings.get('PIPELINING') == '1':
-                plan = dict(version=27, architecture=dict(fabric_write_latency=0, fabric_write_capacity=0,
+                plan = dict(version=28, architecture=dict(fabric_write_latency=0, fabric_write_capacity=0,
                     registered_write_admission=False, control_group_size=0, local_control_latency=0),
                     write_candidate_refill_interval=1, conv_result_addresses_in_logic=False, enabled=True, depth=0, stage_count=0, boundaries=[],
                     additional_read_latency=0, additional_write_latency=0, registered_write_completion=False, registered_read_admission=False,

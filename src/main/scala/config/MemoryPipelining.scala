@@ -5,7 +5,7 @@ package config
   * has an explicit reservation/commit protocol; this is not arbitrary retiming.
   */
 object MemoryPipelining {
-  val version = 27
+  val version = 28
   case class ArchitecturalPlan(fabricWriteDepth: Int, controlGroupSize: Int) {
     def writeCapacity: Int = if (fabricWriteDepth > 0) 2 else 0
     def controlLatency: Int = if (controlGroupSize > 0) 1 else 0
@@ -48,10 +48,10 @@ object MemoryPipelining {
   // not predictions of slack, and do not select by model or layer number.
   val ReplaySelectionBits = 128L
   val ReplayBroadcastBits = 128L
-  // Placed traversal -> needed capture spans 15 levels at a 960-term
-  // initialization footprint. Reuse the already reserved request payload as
-  // the range/padding initialization cut from this structural budget onward.
-  val ReadInitializationTermsBudget = 512L
+  // The routed traversal -> needed path also fails at 480 terms. Reuse the
+  // reserved request payload as a conservative range/padding initialization
+  // cut; this structural budget does not guarantee routed timing.
+  val ReadInitializationTermsBudget = 256L
   case class ReplayPlan(registered: Boolean, instances: Int, taps: Int, dataWidth: Int,
                         registerParameters: Boolean, registerSnapshot: Boolean) {
     def latency: Int = if (registered) 1 else 0
