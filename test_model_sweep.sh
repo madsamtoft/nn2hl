@@ -17,6 +17,7 @@ Runs make test-model for each valid combination using existing references.
 MODELS accepts base names or exact quantized artifact names.
 Extra Make assignments apply to every run (e.g. TEST_VECTORS=3).
 Set sweep axes through the environment, not Make assignments.
+Models change first, then parallelism, then the dualport/pipelining pair.
 Keeps stdout/stderr per configuration, summary.log and summary.tsv.
 Continues after failures and exits nonzero if any configuration fails.
 Relative LOG_DIR paths are resolved from the repository root.
@@ -72,28 +73,28 @@ if [[ ${LOG_DIR+x} ]]; then
     mkdir -p -- "$(dirname -- "$LOG_DIR")"
     mkdir -- "$LOG_DIR"
 else
-    mkdir -p build
-    LOG_DIR=$(mktemp -d "build/test_model_sweep_$(date +%Y%m%d_%H%M%S)_XXXXXX")
+    mkdir -p logs
+    LOG_DIR=$(mktemp -d "logs/test_model_sweep_$(date +%Y%m%d_%H%M%S)_XXXXXX")
 fi
 SUMMARY="$LOG_DIR/summary.log"
 TABLE="$LOG_DIR/summary.tsv"
 printf 'model\tparallelism\tdualport\tpipelining\tstatus\texit_code\telapsed_seconds\tlog\n' > "$TABLE"
-printf '=== Test-model sweep at %s; build: %s ===\n' "$(date -Iseconds)" "$LOG_DIR" | tee -a "$SUMMARY"
+printf '=== Test-model sweep at %s; logs: %s ===\n' "$(date -Iseconds)" "$LOG_DIR" | tee -a "$SUMMARY"
 passed=0
 failed=0
 skipped=0
 
-for model in "${models[@]}"; do
-    if [[ $model == *_int8 ]]; then
-        quantized=$model
-    elif [[ $model == gan ]]; then
-        quantized=gan_generator_int8
-    else
-        quantized=${model}_int8
-    fi
-    for p in "${parallelisms[@]}"; do
-        for dualport in "${dualports[@]}"; do
-            for pipelining in "${pipelinings[@]}"; do
+for dualport in "${dualports[@]}"; do
+    for pipelining in "${pipelinings[@]}"; do
+        for p in "${parallelisms[@]}"; do
+            for model in "${models[@]}"; do
+                if [[ $model == *_int8 ]]; then
+                    quantized=$model
+                elif [[ $model == gan ]]; then
+                    quantized=gan_generator_int8
+                else
+                    quantized=${model}_int8
+                fi
                 name="${model}_p${p}_dualport${dualport}_pipeline${pipelining}"
                 if [[ $dualport == true && $p == 1 ]]; then
                     printf '=== %s: SKIPPED (dualport requires P>=2) ===\n' "$name" | tee -a "$SUMMARY"

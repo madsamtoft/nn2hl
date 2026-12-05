@@ -17,6 +17,7 @@ Runs make fpga-build for each valid combination.
 MODELS accepts base names or exact quantized artifact names.
 Extra Make assignments apply to every run (e.g. FPGA_PROFILE=default).
 Set sweep axes through the environment, not Make assignments.
+Models change first, then parallelism, then the dualport/pipelining pair.
 Keeps stdout/stderr per configuration, summary.log and summary.tsv.
 Continues after failures and exits nonzero if any configuration fails.
 Relative LOG_DIR paths are resolved from the repository root.
@@ -83,17 +84,17 @@ passed=0
 failed=0
 skipped=0
 
-for model in "${models[@]}"; do
-    if [[ $model == *_int8 ]]; then
-        quantized=$model
-    elif [[ $model == gan ]]; then
-        quantized=gan_generator_int8
-    else
-        quantized=${model}_int8
-    fi
-    for p in "${parallelisms[@]}"; do
-        for dualport in "${dualports[@]}"; do
-            for pipelining in "${pipelinings[@]}"; do
+for dualport in "${dualports[@]}"; do
+    for pipelining in "${pipelinings[@]}"; do
+        for p in "${parallelisms[@]}"; do
+            for model in "${models[@]}"; do
+                if [[ $model == *_int8 ]]; then
+                    quantized=$model
+                elif [[ $model == gan ]]; then
+                    quantized=gan_generator_int8
+                else
+                    quantized=${model}_int8
+                fi
                 name="${model}_p${p}_dualport${dualport}_pipeline${pipelining}"
                 if [[ $dualport == true && $p == 1 ]]; then
                     printf '=== %s: SKIPPED (dualport requires P>=2) ===\n' "$name" | tee -a "$SUMMARY"
