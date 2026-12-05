@@ -439,7 +439,7 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  for ((lanes, tail) <- Seq(4 -> false, 16 -> true, 32 -> true)) {
+  for ((lanes, tail) <- Seq(2 -> true, 4 -> false, 16 -> true, 32 -> true)) {
   it should s"retain a partial lane broadcast across an independent lane stall P=$lanes tail=$tail" in {
     // P32 exercises a selected snapshot-selection/broadcast boundary, including
     // a partial final channel group. P4 retains the direct delivery path.
@@ -646,7 +646,7 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   for((lanes,channels,pad) <- (for(l <- Seq(2,4,8); pad <- Seq(0,1)) yield (l,5,pad)) ++
-      Seq((16,1,1),(16,10,1),(64,32,1))) {
+      Seq((16,1,1),(16,10,1),(32,3,1),(64,32,1))) {
     it should s"align delayed spaced activation responses, held writes and reset cancellation P=$lanes C=$channels pad=$pad" in {
       val p=Window(3,channels,3,5,2,1,pad); val m=fixture(p,false)
       val plan=SchedulingPlan.build(m).stages.head.copy(inputStorage=StorageLayout.ChannelSpaced(15,21))
@@ -765,14 +765,15 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
 
   it should "elaborate only nonempty Conv chains and tails with unchanged scalar and dual-port activation banks" in {
     for(p <- Seq(2,4,8,16,32,64); channels <- Seq(1,3,p,p+1,32,64).distinct;
-        dual <- (if(p<=8) Seq(false,true) else Seq(false))) {
+        dual <- Seq(false,true)) {
       val w=Window(2,channels,3,5,2,1,0); val m=fixture(w,true)
       val plan=SchedulingPlan.build(m)
       // Count large-P compute chains without repeatedly constructing the global
       // crossbar. Existing small-P checks retain both complete fabric variants.
       val rtl=(new ChiselStage).emitChirrtl(Verification.withEnabled(false){
         if(p<=8) new BankedModelExecutor(m,p,NumericalPrecision.fromSystemProperties,dualPortActivation=dual)
-        else new BankedStageScheduler(m,plan.stages.head,p,plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties, readReservations = 8)
+        else new BankedStageScheduler(m,plan.stages.head,p,plan.capacity,plan.storageWidth,
+          NumericalPrecision.fromSystemProperties, readReservations = 8, dualPort = dual)
       },
         Array("--target-dir",s"build/parallel-conv/structure/p${p}c${channels}dual$dual"))
       def count(name:String)=rtl.linesIterator.map(_.trim.split("\\s+")).count(f =>
@@ -785,9 +786,15 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
       assert("inst results_[0-9]+ of Queue".r.findAllIn(rtl).size == active)
       assert(count("ActivationBank")== (if(p<=8 && !dual) 2*p else 0))
       assert(count("DualPortRAM")== (if(p<=8 && dual) p else 0))
-      assert(count("ParameterMemory")==2*(p min channels))
-      assert(count("ParameterMemoryBank")==2*(p min channels))
-      val depths=rtl.split("\n\n").filter(_.contains("defname = ParameterMemoryBank"))
+      val pairs = if (dual) active / 2 else 0
+      val singlePortCount = 2 * (active - 2 * pairs)
+      val dualPortCount = 2 * pairs
+      assert(count("ParameterMemory") == singlePortCount)
+      assert(count("ParameterMemoryBank") == singlePortCount)
+      assert(count("DualReadParameterMemory") == dualPortCount)
+      assert(count("DualReadParameterMemoryBank") == dualPortCount)
+      val depths=rtl.split("\n\n").filter(block =>
+        block.contains("defname = ParameterMemoryBank") || block.contains("defname = DualReadParameterMemoryBank"))
         .flatMap(block => "parameter DEPTH = ([0-9]+)".r.findAllMatchIn(block).map(_.group(1).toInt)).sum
       assert(depths==channels*(w.taps+1)); assert(!rtl.contains("div(") && !rtl.contains("rem("))
     }

@@ -181,7 +181,8 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
     val stage = withReset(reset.asBool || !active) {
       Module(new BankedStageScheduler(model, entry, parallelism, plan.capacity, plan.storageWidth, precision,
         readReservations = fabric.slots, pipelining = pipelining,
-        sharedMac = entry.head.node.isInstanceOf[ConvNode] || entry.head.node.isInstanceOf[LinearNode]))
+        sharedMac = entry.head.node.isInstanceOf[ConvNode] || entry.head.node.isInstanceOf[LinearNode],
+        dualPort = dualPortActivation))
     }
     stage.shared.foreach(ports => macRequests += ((entry, ports)))
     stage.suggestName(s"stage_${entry.index}")

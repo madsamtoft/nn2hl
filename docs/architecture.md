@@ -299,10 +299,13 @@ lanes share external delivery instead of replicating full-ROM adapters.
 `LinearParameterBanks` partitions neuron weights/biases with dedicated lane feeders;
 `LaneTraversal` repeats complete feature sweeps and the dispatcher broadcasts/holds
 activation responses. Conv parameters partition by output channel. Direct-window
-Conv delivery broadcasts identical reads/arbitrates divergent requests; current
-buffered Conv gives active lanes unique channel-partitioned ROMs. Requests follow
-accepted scalar work and preserve response/hold alignment. Geometry is elaborated;
-address updates and storage enables remain explicit hardware.
+Conv delivery broadcasts identical reads/arbitrates divergent requests. Buffered
+Conv uses channel-partitioned ROMs. With `DUALPORT=true`, consecutive active lanes
+form pairs that share one dual-read weight ROM and one dual-read bias ROM per
+pair. Each lane has an independent read port. Unpaired lanes and all lanes with
+`DUALPORT=false` use single-read ROMs. Requests follow accepted scalar work and preserve response/hold
+alignment. Geometry is set during elaboration. The generated hardware drives
+addresses and storage enables.
 [Parallel Linear](archive/parallel-linear.md) retains assignments/capacity/timing evidence.
 
 ### Buffered Conv cache and snapshot ownership

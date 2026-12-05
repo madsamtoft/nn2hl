@@ -13,7 +13,8 @@ __pycache__/
 
 # MNIST dataset
 data/
-
+figures/
+build/
 # Generated model artifacts
 archived/
 artifacts/**
