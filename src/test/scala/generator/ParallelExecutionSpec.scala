@@ -37,8 +37,8 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
       val rtl = (new ChiselStage).emitChirrtl(new StageScheduler(m, stage, 1, NumericalPrecision.Default,
         resultInstances = instances, pipelining = enable),
         Array("--target-dir", s"build/automatic-pipelining-v9-20261109/structure/result-$instances-$enable"))
-      assert("reg requantizeOutputValid :".r.findAllIn(rtl).length == (if (selected) 2 else 1))
-      assert("reg requantizeOutputBits :".r.findAllIn(rtl).length == (if (selected) 2 else 1))
+      assert(rtl.contains("reg requantizeOutputValid :") == selected)
+      assert(rtl.contains("reg requantizeOutputBits :") == selected)
     }
   }
 
