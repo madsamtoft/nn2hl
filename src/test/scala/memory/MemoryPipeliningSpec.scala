@@ -107,7 +107,13 @@ class MemoryPipeliningSpec extends AnyFlatSpec {
     // Same lanes, different arbitration fan-in: selection is not a P threshold.
     assert(MemoryPipelining.plan(true, 2, 2, 2, 17).depth == 0)
     assert(MemoryPipelining.plan(true, 2, 2, 4, 17).depth == 1)
-    assert(MemoryPipelining.plan(true, 16, 8, 4, 17).additionalReadLatency == 2)
+    // Non-power-of-two range initialization adds a cut at 16 * 4 * 5 = 320 terms.
+    val initializedRead = MemoryPipelining.plan(true, 16, 8, 4, 17)
+    assert(initializedRead.registerReadInitialization)
+    assert(initializedRead.additionalReadLatency == 3)
+    val powerOfTwoRead = MemoryPipelining.plan(true, 16, 8, 4, 16)
+    assert(!powerOfTwoRead.registerReadInitialization)
+    assert(powerOfTwoRead.additionalReadLatency == 2)
     assert(!MemoryPipelining.plan(true, 16, 8, 1, 17).registerResponse)
     assert(MemoryPipelining.plan(true, 16, 16, 4, 4096).readClassificationFormat == "row-relations")
     assert(MemoryPipelining.plan(true, 32, 16, 4, 4096).readClassificationFormat == "port-lanes")

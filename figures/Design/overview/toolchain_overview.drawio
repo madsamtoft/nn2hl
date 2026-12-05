@@ -1,6 +1,6 @@
 <mxfile host="Electron" agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) draw.io/24.7.5 Chrome/126.0.6478.183 Electron/31.3.0 Safari/537.36" version="24.7.5">
   <diagram id="toolchain-overview" name="Toolchain overview">
-    <mxGraphModel dx="656" dy="419" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="760" pageHeight="850" background="#ffffff" math="0" shadow="0">
+    <mxGraphModel dx="1158" dy="739" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="760" pageHeight="850" background="#ffffff" math="0" shadow="0">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
@@ -76,8 +76,8 @@
             <mxPoint x="169.66" y="410" as="targetPoint" />
           </mxGeometry>
         </mxCell>
-        <mxCell id="oqU3E-hn5xyWmvcZj56H-12" value="&lt;span style=&quot;text-wrap: nowrap;&quot;&gt;.pt&lt;/span&gt;" style="text;html=1;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontColor=#000000;" vertex="1" parent="1">
-          <mxGeometry x="160" y="200" width="100" height="40" as="geometry" />
+        <mxCell id="oqU3E-hn5xyWmvcZj56H-12" value="&lt;span style=&quot;text-wrap: nowrap;&quot;&gt;Trained QAT model&lt;/span&gt;" style="text;html=1;align=left;verticalAlign=middle;whiteSpace=wrap;rounded=0;fontColor=#000000;" vertex="1" parent="1">
+          <mxGeometry x="160" y="200" width="120" height="40" as="geometry" />
         </mxCell>
         <mxCell id="oqU3E-hn5xyWmvcZj56H-13" value="" style="endArrow=classic;html=1;rounded=0;strokeColor=#000000;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.5;entryY=0;entryDx=0;entryDy=0;fontColor=#000000;" edge="1" parent="1" source="train" target="onnx">
           <mxGeometry width="50" height="50" relative="1" as="geometry">
