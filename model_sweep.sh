@@ -105,7 +105,7 @@ for dualport in "${dualports[@]}"; do
                 log="$LOG_DIR/$name.log"
                 # Also avoid overwrites if an axis accidentally contains duplicates.
                 [[ ! -e $log ]] || die "Duplicate configuration: $name"
-                command=(make fpga-build "$@" "MODEL=$model" "QUANT_MODEL=$quantized"
+                command=(make fpga-build "$@" "MODEL=$model" "QUANT_MODEL=$quantized" "FPGA_THREADS=8"
                     "PARALLELISM=$p" "DUALPORT=$dualport" "PIPELINING=$pipelining")
                 printf '=== Starting %s at %s ===\n' "$name" "$(date -Iseconds)" | tee -a "$SUMMARY"
                 printf 'Command:' > "$log"
