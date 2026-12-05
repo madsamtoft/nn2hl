@@ -82,8 +82,8 @@ bin/
 /dist/
 /nbdist/
 /.nb-gradle/
-build/fpga_test_sweep_*
-build/test_model_sweep_*
+build/
+build/*
 !/vivado/build/
 !**/src/main/**/build/
 !**/src/test/**/build/
