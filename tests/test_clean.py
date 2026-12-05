@@ -44,7 +44,7 @@ class CleanTest(unittest.TestCase):
         for name in ('data/MNIST/raw/images', '.venv/bin/python',
                      '.venv/lib/__pycache__/installed.pyc', 'vivado/local.mk',
                      'tools/custom-python/pyvenv.cfg', 'tools/custom-python/lib/__pycache__/installed.pyc',
-                     'artifacts/README.md', 'artifacts/.gitkeep',
+                     'artifacts/.gitkeep',
                      'build/README.md', 'generated/README.md',
                      'verification/vectors/README.md', 'vivado/build/README.md',
                      'vivado/build/docs/README.txt', 'notes/private.txt'):
@@ -186,14 +186,14 @@ class CleanTest(unittest.TestCase):
         (self.root / 'target').symlink_to(outside, target_is_directory=True)
         (self.root / 'test_run_dir').symlink_to(self.base / 'missing', target_is_directory=True)
         (self.root / 'training/__pycache__').symlink_to(outside, target_is_directory=True)
-        (self.root / 'artifacts/README.md').unlink()
-        (self.root / 'artifacts/README.md').symlink_to(outside / 'source.sv')
+        (self.root / 'build/README.md').unlink()
+        (self.root / 'build/README.md').symlink_to(outside / 'source.sv')
         result = self.run_make('clean')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((outside / 'source.sv').read_text(), 'source')
         self.assertFalse(os.path.lexists(self.root / 'target'))
         self.assertFalse(os.path.lexists(self.root / 'test_run_dir'))
-        self.assertTrue((self.root / 'artifacts/README.md').is_symlink())
+        self.assertTrue((self.root / 'build/README.md').is_symlink())
         self.assertTrue((self.root / 'training/models/model.py').is_file())
 
     def test_symlink_parent_fails_preflight_before_any_deletion(self):
@@ -232,7 +232,7 @@ class CleanTest(unittest.TestCase):
                    'vivado/vivado_pid123.str', '.Xil/cache', '.ruff_cache/cache')
         visible = ('vivado/rtl/custom.sv', 'src/main/resources/ParameterMemory.v',
                    'vivado/clocking/async_io.tcl', 'tests/fixtures/weights.hex',
-                   'artifacts/README.md', 'vivado/build/README.md', 'build/README.md',
+                   'vivado/build/README.md', 'build/README.md',
                    'generated/README.md', 'verification/vectors/README.md')
         for expected, names in ((0, ignored), (1, visible)):
             for name in names:
