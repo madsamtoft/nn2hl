@@ -72,13 +72,13 @@ if [[ ${LOG_DIR+x} ]]; then
     mkdir -p -- "$(dirname -- "$LOG_DIR")"
     mkdir -- "$LOG_DIR"
 else
-    mkdir -p logs
-    LOG_DIR=$(mktemp -d "logs/test_model_sweep_$(date +%Y%m%d_%H%M%S)_XXXXXX")
+    mkdir -p build
+    LOG_DIR=$(mktemp -d "build/test_model_sweep_$(date +%Y%m%d_%H%M%S)_XXXXXX")
 fi
 SUMMARY="$LOG_DIR/summary.log"
 TABLE="$LOG_DIR/summary.tsv"
 printf 'model\tparallelism\tdualport\tpipelining\tstatus\texit_code\telapsed_seconds\tlog\n' > "$TABLE"
-printf '=== Test-model sweep at %s; logs: %s ===\n' "$(date -Iseconds)" "$LOG_DIR" | tee -a "$SUMMARY"
+printf '=== Test-model sweep at %s; build: %s ===\n' "$(date -Iseconds)" "$LOG_DIR" | tee -a "$SUMMARY"
 passed=0
 failed=0
 skipped=0
