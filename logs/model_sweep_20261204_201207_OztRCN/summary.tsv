@@ -27,3 +27,6 @@ small_resnet	32	true	1	FAILED	2	2159	small_resnet_p32_dualporttrue_pipeline1.log
 small_resnet	32	true	0	FAILED	2	7972	small_resnet_p32_dualporttrue_pipeline0.log
 small_resnet	32	false	1	FAILED	2	2488	small_resnet_p32_dualportfalse_pipeline1.log
 small_resnet	32	false	0	FAILED	2	14543	small_resnet_p32_dualportfalse_pipeline0.log
+small_resnet	16	true	1	PASSED	0	3992	small_resnet_p16_dualporttrue_pipeline1.log
+small_resnet	16	true	0	FAILED	2	2658	small_resnet_p16_dualporttrue_pipeline0.log
+small_resnet	16	false	1	FAILED	2	1219	small_resnet_p16_dualportfalse_pipeline1.log

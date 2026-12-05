@@ -37,8 +37,8 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
       val rtl = (new ChiselStage).emitChirrtl(new StageScheduler(m, stage, 1, NumericalPrecision.Default,
         resultInstances = instances, pipelining = enable),
         Array("--target-dir", s"build/automatic-pipelining-v9-20261109/structure/result-$instances-$enable"))
-      assert(rtl.contains("reg requantizeOutputValid :") == selected)
-      assert(rtl.contains("reg requantizeOutputBits :") == selected)
+      assert("reg requantizeOutputValid :".r.findAllIn(rtl).length == (if (selected) 2 else 1))
+      assert("reg requantizeOutputBits :".r.findAllIn(rtl).length == (if (selected) 2 else 1))
     }
   }
 
@@ -109,7 +109,7 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
           assert(received == input.size && sent == input.size)
           if (run == 0) assert(finalStalls >= 4)
           else {
-            assert(outputTimes.head - inputTimes.head == (if (enable) 3 else 2))
+            assert(outputTimes.head - inputTimes.head == (if (enable) 4 else 3))
             assert(outputTimes.sliding(2).forall(p => p(1) - p(0) == 1), "Result boundary must retain one packet/cycle")
           }
           dut.io.in.valid.poke(false.B); dut.io.control.busy.expect(false.B)

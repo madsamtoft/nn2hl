@@ -58,7 +58,7 @@ class ReLUTest extends AnyFlatSpec with ChiselScalatestTester {
       val edges = Seq(-(BigInt(1) << 31), -(BigInt(1) << 31) + 1, BigInt(-1),
         BigInt(0), BigInt(1), (BigInt(1) << 31) - 2, (BigInt(1) << 31) - 1)
       info("SCENARIO signed int32 boundaries with stalled nonfinal and final transfers")
-      testutil.ScalarStreamChecks.heldTransfers(dut.clock, dut.io.in, dut.io.out,
+      testutil.ScalarStreamChecks.heldRegisteredTransfers(dut.clock, dut.io.in, dut.io.out,
         edges, edges.map(_.max(BigInt(0))), "ReLU signed boundaries")
     }
   }

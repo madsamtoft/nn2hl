@@ -268,7 +268,7 @@ class SequentialExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
         dut.clock.step()
         val taps = values.zipWithIndex.map { case (v, i) => Tap(v, i == 0, i == values.size - 1, i == values.size - 1) }
         val cycles = transferStage(dut, taps, expected, stalls = false)
-        assert(cycles == values.size + 4, "Two requantizers must retain four registers and sustain one packet per clock")
+        assert(cycles == values.size + 6, "Two requantizers, Tanh and ReLU must sustain one packet per clock")
         transferStage(dut, taps, expected, stalls = true)
       }
   }
