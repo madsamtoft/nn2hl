@@ -16,7 +16,7 @@ def pipeline_identity(directory, enabled):
     if not path.exists() and not enabled:
         return {}  # Existing disabled artifacts remain readable.
     plan = read_json(path)
-    if plan.get('enabled') is not enabled or plan.get('version') != 27:
+    if plan.get('enabled') is not enabled or plan.get('version') != 28:
         raise ValueError('Memory pipeline selection differs from requested configuration')
     architecture = plan.get('architecture')
     if not isinstance(architecture, dict):
