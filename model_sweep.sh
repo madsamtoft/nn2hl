@@ -2,8 +2,8 @@
 
 # Build configurations
 models=(simple_mnist mnist mlp denoising_cnn gan small_resnet)
-parallelisms=(2 4 8 16 32)
-pipelining=0
+parallelisms=(1 2 4 8 16 32)
+pipelining=1
 dualport=true
 
 # Logging
