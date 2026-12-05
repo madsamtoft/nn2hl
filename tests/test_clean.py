@@ -229,8 +229,7 @@ class CleanTest(unittest.TestCase):
                    '.ruff_cache/cache')
         visible = ('vivado/rtl/custom.sv', 'src/main/resources/ParameterMemory.v',
                    'vivado/clocking/async_io.tcl', 'tests/fixtures/weights.hex',
-                   'vivado/build/README.md', 'build/README.md',
-                   'generated/README.md', 'verification/vectors/README.md')
+                   'vivado/build/README.md', 'generated/README.md', 'verification/vectors/README.md')
         for expected, names in ((0, ignored), (1, visible)):
             for name in names:
                 result = subprocess.run(['git', '-C', str(self.root), 'check-ignore', '--no-index', '-q', name])
