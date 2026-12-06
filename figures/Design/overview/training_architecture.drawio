@@ -1,0 +1,57 @@
+<mxfile host="Electron" agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) draw.io/24.7.5 Chrome/126.0.6478.183 Electron/31.3.0 Safari/537.36" version="24.7.5">
+  <diagram id="training-architecture" name="Training architecture">
+    <mxGraphModel dx="937" dy="598" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="720" pageHeight="540" background="#ffffff" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="boundary" value="&lt;font color=&quot;#000000&quot;&gt;Training framework&lt;/font&gt;" style="rounded=1;arcSize=4;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#788391;dashed=1;dashPattern=6 4;align=left;verticalAlign=top;spacingLeft=15;spacingTop=7;fontSize=14;fontStyle=1;connectable=0;" parent="1" vertex="1">
+          <mxGeometry x="30" y="40" width="580" height="320" as="geometry" />
+        </mxCell>
+        <mxCell id="KWdJx3CfQF_AOAXWn9gT-2" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;exitDx=0;exitDy=0;entryX=0.25;entryY=0;entryDx=0;entryDy=0;strokeColor=#000000;" edge="1" parent="1" source="models" target="orchestration">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="models" value="&lt;b&gt;Models&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:12px&quot;&gt;Network architectures&lt;/span&gt;" style="rounded=1;arcSize=7;whiteSpace=wrap;html=1;fillColor=#80A6D9;strokeColor=#333333;strokeWidth=1.2;fontColor=#111111;fontSize=15;align=center;verticalAlign=middle;spacing=4;" parent="1" vertex="1">
+          <mxGeometry x="40" y="80" width="160" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="KWdJx3CfQF_AOAXWn9gT-3" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;entryX=0.5;entryY=0;entryDx=0;entryDy=0;strokeColor=#000000;" edge="1" parent="1" source="datasets" target="orchestration">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="datasets" value="&lt;b&gt;Datasets&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:12px&quot;&gt;Dataset providers&lt;/span&gt;" style="rounded=1;arcSize=7;whiteSpace=wrap;html=1;fillColor=#80A6D9;strokeColor=#333333;strokeWidth=1.2;fontColor=#111111;fontSize=15;align=center;verticalAlign=middle;spacing=4;" parent="1" vertex="1">
+          <mxGeometry x="239" y="80" width="161" height="42" as="geometry" />
+        </mxCell>
+        <mxCell id="KWdJx3CfQF_AOAXWn9gT-5" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;entryX=0.75;entryY=0;entryDx=0;entryDy=0;strokeColor=#000000;" edge="1" parent="1" source="tasks" target="orchestration">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="520" y="140" />
+              <mxPoint x="380" y="140" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="tasks" value="&lt;b&gt;Tasks&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:12px&quot;&gt;Training procedures&lt;/span&gt;" style="rounded=1;arcSize=7;whiteSpace=wrap;html=1;fillColor=#80A6D9;strokeColor=#333333;strokeWidth=1.2;fontColor=#111111;fontSize=15;align=center;verticalAlign=middle;spacing=4;" parent="1" vertex="1">
+          <mxGeometry x="440" y="80" width="160" height="42" as="geometry" />
+        </mxCell>
+        <mxCell id="orchestration" value="&lt;b&gt;Training&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:12px&quot;&gt;Model preparation and task-specific training&lt;/span&gt;" style="rounded=1;arcSize=7;whiteSpace=wrap;html=1;fillColor=#80A6D9;strokeColor=#333333;strokeWidth=1.2;fontColor=#111111;fontSize=15;align=center;verticalAlign=middle;spacing=4;" parent="1" vertex="1">
+          <mxGeometry x="200" y="160" width="240" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="KWdJx3CfQF_AOAXWn9gT-8" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.25;entryY=1;entryDx=0;entryDy=0;strokeColor=#000000;" edge="1" parent="1" source="quantization" target="orchestration">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="quantization" value="&lt;b&gt;Quantization framework&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:12px&quot;&gt;Common QAT configuration · FX preparation&lt;/span&gt;" style="rounded=1;arcSize=7;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#333333;strokeWidth=1.2;fontColor=#111111;fontSize=15;align=center;verticalAlign=middle;spacing=4;" parent="1" vertex="1">
+          <mxGeometry x="80" y="280" width="200" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="KWdJx3CfQF_AOAXWn9gT-9" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=0;exitDx=0;exitDy=0;entryX=0.75;entryY=1;entryDx=0;entryDy=0;strokeColor=#000000;" edge="1" parent="1" source="export" target="orchestration">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="KWdJx3CfQF_AOAXWn9gT-10" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;entryX=0.5;entryY=0;entryDx=0;entryDy=0;strokeColor=#000000;" edge="1" parent="1" source="export" target="interface">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="export" value="&lt;b&gt;Export framework&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:12px&quot;&gt;Common ONNX export functionality&lt;/span&gt;" style="rounded=1;arcSize=7;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#333333;strokeWidth=1.2;fontColor=#111111;fontSize=15;align=center;verticalAlign=middle;spacing=4;" parent="1" vertex="1">
+          <mxGeometry x="359" y="280" width="201" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="interface" value="&lt;b&gt;Model extraction interface&lt;/b&gt;&lt;br&gt;&lt;span style=&quot;font-size:12px&quot;&gt;ONNX Q/DQ graphs and export manifest&lt;/span&gt;" style="rounded=1;arcSize=7;whiteSpace=wrap;html=1;fillColor=#98CE7E;strokeColor=#333333;strokeWidth=1.2;fontColor=#111111;fontSize=15;align=center;verticalAlign=middle;spacing=4;" parent="1" vertex="1">
+          <mxGeometry x="360" y="380" width="200" height="60" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
