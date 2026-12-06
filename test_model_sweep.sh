@@ -18,7 +18,7 @@ MODELS accepts base names or exact quantized artifact names.
 Extra Make assignments apply to every run (e.g. TEST_VECTORS=3).
 Set sweep axes through the environment, not Make assignments.
 Models change first, then parallelism, then the dualport/pipelining pair.
-Keeps stdout/stderr per configuration, summary.log and summary.tsv.
+Keeps stdout/stderr per configuration and a formatted summary.log.
 Continues after failures and exits nonzero if any configuration fails.
 Relative LOG_DIR paths are resolved from the repository root.
 EOF
@@ -76,10 +76,24 @@ else
     mkdir -p logs
     LOG_DIR=$(mktemp -d "logs/test_model_sweep_$(date +%Y%m%d_%H%M%S)_XXXXXX")
 fi
+
 SUMMARY="$LOG_DIR/summary.log"
-TABLE="$LOG_DIR/summary.tsv"
-printf 'model\tparallelism\tdualport\tpipelining\tstatus\texit_code\telapsed_seconds\tlog\n' > "$TABLE"
-printf '=== Test-model sweep at %s; logs: %s ===\n' "$(date -Iseconds)" "$LOG_DIR" | tee -a "$SUMMARY"
+
+model_width=20
+for model in "${models[@]}"; do
+    if (( ${#model} > model_width )); then
+        model_width=${#model}
+    fi
+done
+
+TABLE_FORMAT="%-${model_width}s %-12s %-10s %-12s %-10s %-10s %-17s %s\n"
+
+write_row() {
+    printf "$TABLE_FORMAT" "$@" >> "$SUMMARY"
+}
+
+write_row model parallelism dualport pipelining status exit_code elapsed_seconds log
+printf '=== Test-model sweep at %s; logs: %s ===\n' "$(date -Iseconds)" "$LOG_DIR"
 passed=0
 failed=0
 skipped=0
@@ -97,8 +111,8 @@ for dualport in "${dualports[@]}"; do
                 fi
                 name="${model}_p${p}_dualport${dualport}_pipeline${pipelining}"
                 if [[ $dualport == true && $p == 1 ]]; then
-                    printf '=== %s: SKIPPED (dualport requires P>=2) ===\n' "$name" | tee -a "$SUMMARY"
-                    printf '%s\t%s\t%s\t%s\tSKIPPED\t-\t0\t-\n' "$model" "$p" "$dualport" "$pipelining" >> "$TABLE"
+                    printf '=== %s: SKIPPED (dualport requires P>=2) ===\n' "$name"
+                    write_row "$model" "$p" "$dualport" "$pipelining" SKIPPED - 0 -
                     skipped=$((skipped + 1))
                     continue
                 fi
@@ -107,7 +121,7 @@ for dualport in "${dualports[@]}"; do
                 [[ ! -e $log ]] || die "Duplicate configuration: $name"
                 command=(make test-model "$@" "MODEL=$model" "QUANT_MODEL=$quantized"
                     "PARALLELISM=$p" "DUALPORT=$dualport" "PIPELINING=$pipelining")
-                printf '=== Starting %s at %s ===\n' "$name" "$(date -Iseconds)" | tee -a "$SUMMARY"
+                printf '=== Starting %s at %s ===\n' "$name" "$(date -Iseconds)"
                 printf 'Command:' > "$log"
                 printf ' %q' "${command[@]}" >> "$log"
                 printf '\n' >> "$log"
@@ -122,12 +136,12 @@ for dualport in "${dualports[@]}"; do
                     failed=$((failed + 1))
                 fi
                 elapsed=$((SECONDS - start))
-                printf '=== %s: %s (exit %s, %ss) ===\n' "$name" "$status" "$code" "$elapsed" | tee -a "$SUMMARY"
-                printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$model" "$p" "$dualport" "$pipelining" "$status" "$code" "$elapsed" "${log##*/}" >> "$TABLE"
+                printf '=== %s: %s (exit %s, %ss) ===\n' "$name" "$status" "$code" "$elapsed"
+                write_row "$model" "$p" "$dualport" "$pipelining" "$status" "$code" "$elapsed" "${log##*/}"
             done
         done
     done
 done
 
-printf '=== Finished at %s: %s passed, %s failed, %s skipped ===\n' "$(date -Iseconds)" "$passed" "$failed" "$skipped" | tee -a "$SUMMARY"
+printf '=== Finished at %s: %s passed, %s failed, %s skipped ===\n' "$(date -Iseconds)" "$passed" "$failed" "$skipped"
 (( failed == 0 && passed > 0 ))
