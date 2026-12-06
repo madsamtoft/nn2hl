@@ -7,7 +7,8 @@ Install the [requirements](requirements.md) first and run from repository root.
 ## Models
 
 The registry is [training/models/__init__.py](../training/models/__init__.py).
-Selecting a model also selects its dataset. `housing_mlp` uses California Housing.
+Selecting a model also selects its dataset. `housing_mlp` uses California Housing and
+`sms_cnn` uses the UCI SMS Spam Collection.
 All other registered models use MNIST. Training batch size is configurable;
 export and hardware batch size are 1.
 
@@ -17,6 +18,7 @@ export and hardware batch size are 1.
 | `mnist` | Two padded Conv/ReLU/MaxPool stages (32/64 channels), Flatten, Linear 3136→128→10, Softmax | `[1,28,28]` → `[10]` probabilities |
 | `mlp` | Flatten, Linear 784→256→128→64→10 with hidden ReLU | `[1,28,28]` → `[10]` logits |
 | `housing_mlp` | Linear 8→32→16→1 with hidden ReLU | `[8]` → `[1]` regression prediction |
+| `sms_cnn` | Two rectangular Conv/ReLU/MaxPool stages, Flatten, Linear 640→2 | `[128,1,160]` → `[2]` ham/spam logits |
 | `denoising_cnn` | Three padded Conv stages, channels 1→8→8→1 | `[1,28,28]` → `[1,28,28]` pixels |
 | `gan` | Paired generator/discriminator training; only dense generator exported | `[100]` → `[1,28,28]` |
 | `small_resnet` | Stem, residual blocks and classifier | `[1,28,28]` → `[10]`; unsupported Add/branches in hardware |
@@ -33,6 +35,32 @@ For California Housing, the provider standardizes the eight input features and
 returns one float32 target per row. Regression uses mean squared error.
 The trainer has no fixed seed, validation split or quality/accuracy evaluation;
 reference input seeds do not make training deterministic.
+
+### SMS classification
+
+The provider downloads and caches the tab-separated corpus at
+`data/sms_spam/SMSSpamCollection`. It keeps the text and labels in memory and
+encodes each message on access. Ham maps to 0 and spam to 1.
+The dataset is by Almeida and Hidalgo. [UCI SMS Spam Collection](https://doi.org/10.24432/C5CC84)
+
+For inference, `training.sms_spam.encode_sms(text).unsqueeze(0)` produces the
+float32 ONNX input. The first 160 characters select one of 128 ASCII channels
+at each position. Non-ASCII characters select `?`, and unused positions stay
+zero in every channel. The 1×5 and 1×3 convolutions preserve width and produce
+8 and 16 channels respectively. Each ReLU is followed by 1×2 max pooling,
+reducing width from 160 to 80 and then 40. The classifier flattens 640 features
+and trains the two logits with cross-entropy.
+
+```bash
+make train-onnx MODEL=sms_cnn EPOCHS=1
+make reference-only MODEL=sms_cnn REFERENCE_SEED=42
+make test-model MODEL=sms_cnn PARALLELISM=1
+make test-model MODEL=sms_cnn PARALLELISM=2 DUALPORT=true PIPELINING=1
+```
+
+The first two commands produce the exported model and integer reference vectors.
+Both simulation commands currently stop during scheduling. The default hardware
+sweep excludes this model. See [rectangular convolution support](architecture.md#rectangular-convolution).
 
 ## Commands and defaults
 

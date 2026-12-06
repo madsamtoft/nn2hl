@@ -3,6 +3,7 @@ from sklearn.datasets import fetch_california_housing
 from sklearn.preprocessing import StandardScaler
 from torch.utils.data import TensorDataset
 from torchvision import datasets, transforms
+from .sms_spam import get_sms_spam
 
 
 def mnist_transform():
@@ -52,6 +53,7 @@ def get_california_housing(data_dir):
 
 DATASETS = {
     "mnist": get_mnist,
+    "sms_spam": get_sms_spam,
     "california_housing": get_california_housing
 }
 

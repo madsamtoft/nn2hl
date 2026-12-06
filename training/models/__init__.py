@@ -9,6 +9,7 @@ from .simple_mnist import SimpleMNIST
 from .mnist import MNISTCNN
 from .small_resnet import SmallResNet
 from .denoising_cnn import DenoisingCNN
+from .sms_cnn import SMSCNN
 from .gan import GAN, Generator, Discriminator
 
 
@@ -26,6 +27,7 @@ MODEL_SPECS = {
     "mnist": ModelSpec(MNISTCNN, "mnist"),
     "small_resnet": ModelSpec(SmallResNet, "mnist"),
     "denoising_cnn": ModelSpec(DenoisingCNN, "mnist"),
+    "sms_cnn": ModelSpec(SMSCNN, "sms_spam"),
     "gan_generator": ModelSpec(Generator, "mnist"),
     "gan_discriminator": ModelSpec(Discriminator, "mnist"),
 }
