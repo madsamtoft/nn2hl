@@ -10,18 +10,17 @@ import interfaces.StreamChecks
   * The optional dual-port layout partitions each tensor over P/2 shared arrays.
   * Banks choose the oldest requesting slot independently; only delivery is FIFO.
   */
-class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
-                             queueDepth: Int = 0, tagWidth: Int = 8,
-                             dualPortActivation: Boolean = false,
-                             pipelining: Boolean = config.MemoryPipelining.enabled,
-                             singleBuffer: Boolean = false,
-                             activationDepths: Option[(Int, Int)] = None) extends Module {
+class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int, queueDepth: Int = 0, tagWidth: Int = 8,
+                             dualPortActivation: Boolean = false, pipelining: Boolean = config.MemoryPipelining.enabled,
+                             singleBuffer: Boolean = false, activationDepths: Option[(Int, Int)] = None, singleBufferDepth: Option[Int] = None) extends Module {
   require(parallelism > 0 && isPow2(parallelism))
   require(dataWidth > 0 && tagWidth > 0)
   require(!dualPortActivation || parallelism >= 2, "Dual-port activation layout requires P>=2")
   require(!singleBuffer || activationDepths.isEmpty)
+  require(!singleBuffer || activationDepths.isEmpty)
+  require(singleBuffer || singleBufferDepth.isEmpty)
   private val (depthA, depthB) = activationDepths.getOrElse((capacity, capacity))
-  private val bufferDepths = if (singleBuffer) Seq(capacity) else Seq(depthA, depthB)
+  private val bufferDepths = if (singleBuffer) Seq(singleBufferDepth.getOrElse(capacity)) else Seq(depthA, depthB)
   require(bufferDepths.forall(depth => depth > 0 && depth <= capacity))
   private val buffers = bufferDepths.size
   val bankCount = if (dualPortActivation) parallelism / 2 else parallelism
@@ -147,7 +146,7 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
     io.configure.ready := running && !active && readCount === 0.U && writeCount === 0.U &&
       (if (singleBuffer) io.configure.bits.load else Mux(io.configure.bits.load, !sourceFull, sourceFull))
     when(io.configure.fire) {
-      val destinationDepth = Mux(io.configure.bits.load || sourceIsB, depthA.U, depthB.U)
+      val destinationDepth = if (singleBuffer) bufferDepths.head.U else Mux(io.configure.bits.load || sourceIsB, depthA.U, depthB.U)
       assert(io.configure.bits.length > 0.U && io.configure.bits.length <= destinationDepth,
         "Tensor length exceeds destination buffer depth")
       if (singleBuffer) {

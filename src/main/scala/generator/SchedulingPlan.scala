@@ -66,6 +66,7 @@ case class SchedulingPlan(input: TensorLayout, output: TensorLayout, stages: Vec
     }
     (depths(0), depths(1))
   }
+  val skipCapacity: Option[Int] = stages.filter(_.saveToSkip).map(_.output.elements).maxOption
   val storageWidth: Int = storedTensors.map(_.bitWidth).max
 }
 
