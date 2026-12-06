@@ -52,7 +52,8 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
   // Four reserved transactions cover the physical read/assembly pipeline while
   // keeping the oldest-first arbitration bounded independently of lane count.
   val fabric = Module(new BankedActivationMemory(plan.capacity, parallelism, plan.storageWidth,
-    queueDepth = 4, dualPortActivation = dualPortActivation, pipelining = pipelining))
+    queueDepth = 4, dualPortActivation = dualPortActivation, pipelining = pipelining,
+    activationDepths = Some(plan.activationDepths)))
   val skip = if (needsSkip) Some(Module(new BankedActivationMemory(plan.capacity, parallelism, plan.storageWidth,
     queueDepth = 4, dualPortActivation = dualPortActivation, pipelining = pipelining, singleBuffer = true))) else None
   val writeDelivery = if (architecturalPlan.fabricWriteDepth > 0)

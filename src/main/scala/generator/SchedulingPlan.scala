@@ -55,6 +55,17 @@ case class SchedulingPlan(input: TensorLayout, output: TensorLayout, stages: Vec
   // Internal stream layouts do not need activation-memory storage.
   val storedTensors: Seq[TensorLayout] = input +: stages.map(_.output)
   val capacity: Int = storedTensors.map(_.elements).max
+  // The host fills A, then each primary write becomes the next source.
+  // Skip-only stages leave both primary buffers and their ownership intact.
+  val activationDepths: (Int, Int) = {
+    val primaryWrites = stages.iterator.filterNot(_.skipOnly).map(_.output.elements)
+    val depths = Array(input.elements, 1)
+    primaryWrites.zipWithIndex.foreach { case (elements, index) =>
+      val destination = (index + 1) % 2
+      depths(destination) = depths(destination) max elements
+    }
+    (depths(0), depths(1))
+  }
   val storageWidth: Int = storedTensors.map(_.bitWidth).max
 }
 

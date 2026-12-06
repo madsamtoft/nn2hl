@@ -23,7 +23,7 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int,
     val stageIndex = RegInit(0.U(math.max(1, log2Ceil(plan.stages.size max 1)).W))
     val needsSkip = plan.stages.exists(_.readSkip)
     val handler = Module(new MemoryHandler(plan.capacity, plan.storageWidth, plan.input.elements,
-      if (needsSkip) Some(plan.capacity) else None))
+      if (needsSkip) Some(plan.capacity) else None, activationDepths = Some(plan.activationDepths)))
     handler.io.load.active := state === load
     handler.io.load.stream.valid := io.in.valid
     handler.io.load.stream.bits.data(0) := io.in.bits.data(0)
