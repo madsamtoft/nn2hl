@@ -52,7 +52,7 @@ object MemoryPipelining {
   // reserved request payload as a conservative range/padding initialization
   // cut; this structural budget does not guarantee routed timing.
   val ReadInitializationTermsBudget = 480L // Was 512L
-                        registerParameters: Boolean, registerSnapshot: Boolean) {
+  case class ReplayPlan(registered: Boolean, instances: Int, taps: Int, dataWidth: Int, registerParameters: Boolean, registerSnapshot: Boolean) {
     def latency: Int = if (registered) 1 else 0
     def metadata: String = {
       val boundaries = if (registered) "[\"conv-replay\"]" else "[]"
