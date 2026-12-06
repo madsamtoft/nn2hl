@@ -528,7 +528,7 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
       assert(count("MaxPool") == p && count("Tanh") == p && count("Requantize") == 2 * p)
       assert(count("TensorMemory") == 0 && count("StoredConv") == 0 && count("StoredLinear") == 0)
       val rows = "smem ram : SInt<8> \\[([0-9]+)\\]".r.findAllMatchIn(circuit).map(_.group(1).toInt).sum
-      assert(rows == 2 * 105)
+      assert(rows == 105 + 63)
       assert(!circuit.contains("div(") && !circuit.contains("rem("))
     }
     for (p <- Seq(0, 3, 6)) intercept[IllegalArgumentException] {
