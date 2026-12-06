@@ -21,7 +21,6 @@ MODELS := simple_mnist mnist mlp denoising_cnn gan small_resnet
 
 MODEL         ?= simple_mnist
 QUANT_MODEL   ?= $(if $(filter %_int8,$(MODEL)),$(MODEL),$(if $(filter gan,$(MODEL)),gan_generator_int8,$(MODEL)_int8))
-DATASET       ?= mnist
 ONNX_FILES    ?=
 
 BATCH_SIZE    ?= 64

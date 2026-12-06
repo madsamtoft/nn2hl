@@ -64,9 +64,9 @@ source .venv/bin/activate
 make ensure-dependencies
 ```
 
-Developer dependencies in [training/requirements.txt](../training/requirements.txt)
-are unpinned: torch, torchvision, ONNX, ONNX Script, ONNX Runtime, NumPy and
-pyserial. Make selects `.venv/bin/python` on Linux, `.venv/Scripts/python.exe`
+Developer dependencies are pinned in [training/requirements.txt](../training/requirements.txt).
+The California Housing provider uses scikit-learn to load and standardize features.
+Make selects `.venv/bin/python` on Linux, `.venv/Scripts/python.exe`
 on Windows and `python3` on macOS. Activate the environment or pass `PYTHON`
 explicitly, for example `PYTHON=.venv/bin/python`. Native Windows activation
 syntax depends on the shell.

@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import numpy as np
 import onnx
 
 import torch
@@ -13,14 +14,50 @@ from torch.ao.quantization import FakeQuantize
 from torch.utils.data import DataLoader, TensorDataset
 
 from training import train
+from extract.pipeline import extract_paths
+from training.datasets import DATASETS, get_dataset
 from training.extract import resolve_exports
-from training.models import get_model
+from training.models import get_model, get_model_spec, model_names
 from training.tasks import RunSettings, get_task
 from training.tasks.gan import normalize_images
+from training.tasks.standard import prepare_batch
 from training.quantization import prepare_qat
 
 
 class TrainingTasksTest(unittest.TestCase):
+    def test_registered_model_datasets(self):
+        for name in model_names():
+            with self.subTest(model=name):
+                self.assertIn(get_model_spec(name).dataset, DATASETS)
+                self.assertEqual(train.parse_args(['--model', name]).model, name)
+        for name in ('mnist', 'mlp', 'simple_mnist', 'denoising_cnn', 'small_resnet',
+                     'gan', 'gan_generator', 'gan_discriminator'):
+            self.assertEqual(get_model_spec(name).dataset, 'mnist')
+        with self.assertRaisesRegex(ValueError, "Unknown model 'missing'.*Available models"):
+            get_model('missing')
+
+    def test_housing_regression_export_and_extraction(self):
+        features = np.arange(32).reshape(4, 8)
+        prices = np.array([1.25, 2.5, 3.75, 4.0])
+        with tempfile.TemporaryDirectory() as tmp, patch(
+            'training.datasets.fetch_california_housing', return_value=(features, prices)
+        ), patch.object(train, 'ARTIFACT_DIR', Path(tmp)):
+            dataset, _ = get_dataset('california_housing', Path(tmp))
+            inputs, targets = next(iter(DataLoader(dataset, batch_size=len(prices))))
+            prepared, labels = prepare_batch('regression', inputs, targets, torch.device('cpu'))
+            torch.testing.assert_close(prepared, inputs)
+            torch.testing.assert_close(labels, torch.tensor(prices, dtype=torch.float32)[:, None])
+            self.assertEqual(get_model('housing_mlp')(prepared).shape, labels.shape)
+
+            with contextlib.redirect_stdout(io.StringIO()):
+                train.main(['--model', 'housing_mlp', '--epochs', '1', '--max-batches', '1'])
+                paths = resolve_exports('housing_mlp', Path(tmp))
+                extract_paths(paths)
+            graph = json.loads((paths[0].with_suffix('') / 'model.json').read_text())
+            self.assertEqual(graph['inputs'][0]['shape'], [1, 8])
+            self.assertEqual(graph['outputs'][0]['shape'], [1, 1])
+            self.assertTrue(graph['quantization'])
+
     def test_device_selection(self):
         with patch.object(torch.cuda, 'is_available', return_value=True):
             self.assertEqual(train.get_device('auto'), torch.device('cuda'))
@@ -43,7 +80,7 @@ class TrainingTasksTest(unittest.TestCase):
                 output = Path(tmp) / 'custom' if custom_output else artifacts
                 torch.manual_seed(0)
                 dataset = TensorDataset(torch.rand(9, 1, 28, 28), torch.zeros(9, dtype=torch.long))
-                args = ['train', '--model', 'gan', '--dataset', 'mnist', '--epochs', '1',
+                args = ['train', '--model', 'gan', '--epochs', '1',
                         '--batch-size', '2']
                 if custom_output:
                     args += ['--output-dir', str(output)]

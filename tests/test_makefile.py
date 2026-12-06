@@ -62,7 +62,7 @@ class MakefileTest(unittest.TestCase):
             environment.pop(name, None)
         # Default-value assertions must not inherit a developer's training settings.
         # Tests of environment precedence opt in through environment_overrides.
-        for name in ('MODEL', 'DATASET', 'BATCH_SIZE', 'EPOCHS', 'LEARNING_RATE',
+        for name in ('MODEL', 'BATCH_SIZE', 'EPOCHS', 'LEARNING_RATE',
                      'DEVICE', 'ONNX_FILES', 'DUALPORT'):
             environment.pop(name, None)
         environment.update(environment_overrides or {})
@@ -83,7 +83,7 @@ class MakefileTest(unittest.TestCase):
         # Targets must run even when a file shares their name.
         for name in ('train-onnx', 'train'):
             (self.directory / name).touch()
-        result = self.run_make('-j4', 'train-onnx', 'MODEL=gan', 'DATASET=mnist',
+        result = self.run_make('-j4', 'train-onnx', 'MODEL=gan',
                                'BATCH_SIZE=7', 'EPOCHS=2', 'LEARNING_RATE=0.005')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         records = self.records()
@@ -92,7 +92,7 @@ class MakefileTest(unittest.TestCase):
             ('start', 'training.extract'), ('finish', 'training.extract'),
         ])
         self.assertEqual(records[0]['args'], [
-            '-m', 'training.train', '--model', 'gan', '--dataset', 'mnist',
+            '-m', 'training.train', '--model', 'gan',
             '--batch-size', '7', '--epochs', '2', '--device', 'cpu',
             '--learning-rate', '0.005',
         ])
@@ -298,14 +298,14 @@ class MakefileTest(unittest.TestCase):
         (self.directory / 'command_stub.py').write_text('''import json
 import os
 from pathlib import Path
-keys = ('PYTHON', 'DATASET', 'BATCH_SIZE', 'EPOCHS', 'LEARNING_RATE', 'DEVICE', 'DUALPORT')
+keys = ('PYTHON', 'BATCH_SIZE', 'EPOCHS', 'LEARNING_RATE', 'DEVICE', 'DUALPORT')
 Path(os.environ['MAKE_STUB_LOG']).write_text(json.dumps({k: os.environ.get(k) for k in keys}) + '\\n')
 ''')
         for target in ('fpga-verify', 'fpga-sweep'):
             result = self.run_make(target, 'EPOCHS=2', 'BATCH_SIZE=7', 'LEARNING_RATE=0.005',
-                                   'DATASET=mnist', 'DEVICE=cpu', 'PARALLELISM=4', 'DUALPORT=true')
+                                   'DEVICE=cpu', 'PARALLELISM=4', 'DUALPORT=true')
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(self.records(), [dict(PYTHON=self.python_command, DATASET='mnist',
+            self.assertEqual(self.records(), [dict(PYTHON=self.python_command,
                              BATCH_SIZE='7', EPOCHS='2', LEARNING_RATE='0.005', DEVICE='cpu', DUALPORT='true')])
 
     def vivado_stage_stub(self):
@@ -454,7 +454,7 @@ raise SystemExit(7)
     def test_standalone_training_and_cli_forwarding(self):
         cases = [
             (('train', 'MODEL=mlp'), [
-                '-m', 'training.train', '--model', 'mlp', '--dataset', 'mnist',
+                '-m', 'training.train', '--model', 'mlp',
                 '--batch-size', '64', '--epochs', '5', '--device', 'cpu',
                 '--learning-rate', '1e-3',
             ]),

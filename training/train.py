@@ -5,8 +5,8 @@ from pathlib import Path
 import torch
 from torch.utils.data import DataLoader
 
-from .models import get_model, model_names
-from .datasets import DATASETS, get_dataset
+from .models import get_model_spec, model_names
+from .datasets import get_dataset
 from .tasks import RunSettings, get_task
 from .quantization import prepare_qat
 from .export import save_artifacts, write_manifest
@@ -26,7 +26,6 @@ def parse_args(argv=None):
     parser = argparse.ArgumentParser()
 
     parser.add_argument("--model", required=True, choices=model_names())
-    parser.add_argument("--dataset", required=True, choices=DATASETS)
 
     parser.add_argument("--batch-size", type=positive_int, default=64)
     parser.add_argument("--epochs", type=positive_int, default=5)
@@ -64,13 +63,14 @@ def export_networks(model_name, networks, output_dir):
 
 def run(args):
     device = get_device(args.device)
-    model = get_model(args.model, args.dataset)
+    spec = get_model_spec(args.model)
+    model = spec.factory()
     task = get_task(getattr(model, "task", None))
-    dataset, example_input = get_dataset(args.dataset, DATA_DIR)
+    dataset, example_input = get_dataset(spec.dataset, DATA_DIR)
     networks = task.networks(model, args.model, example_input)
     output_dir = args.output_dir or ARTIFACT_DIR
     output_dir.mkdir(parents=True, exist_ok=True)
-    print(f"Model: {args.model}; Dataset: {args.dataset}; Task: {model.task}")
+    print(f"Model: {args.model}; Dataset: {spec.dataset}; Task: {model.task}")
     print(f"Device: {device}; QAT: enabled")
     loader = DataLoader(dataset, batch_size=args.batch_size, shuffle=True,
                         pin_memory=device.type == "cuda")

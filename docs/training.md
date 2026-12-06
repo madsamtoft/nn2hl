@@ -7,7 +7,8 @@ Install the [requirements](requirements.md) first and run from repository root.
 ## Models
 
 The registry is [training/models/__init__.py](../training/models/__init__.py).
-All registered models currently use MNIST. Training batch size is configurable;
+Selecting a model also selects its dataset. `housing_mlp` uses California Housing.
+All other registered models use MNIST. Training batch size is configurable;
 export and hardware batch size are 1.
 
 | `MODEL` | Model structure | Exported input → output (batch omitted) |
@@ -15,11 +16,12 @@ export and hardware batch size are 1.
 | `simple_mnist` | Conv 1→8 (3×3, unpadded), ReLU, Flatten, Linear 5408→10 | `[1,28,28]` → `[10]` logits |
 | `mnist` | Two padded Conv/ReLU/MaxPool stages (32/64 channels), Flatten, Linear 3136→128→10, Softmax | `[1,28,28]` → `[10]` probabilities |
 | `mlp` | Flatten, Linear 784→256→128→64→10 with hidden ReLU | `[1,28,28]` → `[10]` logits |
+| `housing_mlp` | Linear 8→32→16→1 with hidden ReLU | `[8]` → `[1]` regression prediction |
 | `denoising_cnn` | Three padded Conv stages, channels 1→8→8→1 | `[1,28,28]` → `[1,28,28]` pixels |
 | `gan` | Paired generator/discriminator training; only dense generator exported | `[100]` → `[1,28,28]` |
 | `small_resnet` | Stem, residual blocks and classifier | `[1,28,28]` → `[10]`; unsupported Add/branches in hardware |
 
-Make's configured model list excludes `small_resnet`. Registered standalone
+Registered standalone
 `gan_generator`/`gan_discriminator` names are not independent training tasks;
 train with `MODEL=gan`. See [operator/graph limits](architecture.md#supported-operators-and-fpga-interface).
 
@@ -27,6 +29,8 @@ train with `MODEL=gan`. See [operator/graph limits](architecture.md#supported-op
 into `data/` and uses `ToTensor()`. Classification uses labels; denoising adds
 clipped Gaussian noise (standard deviation 0.25) and targets clean images. GAN
 training uses real images in `[-1,1]` and 100-dimensional Gaussian noise.
+For California Housing, the provider standardizes the eight input features and
+returns one float32 target per row. Regression uses mean squared error.
 The trainer has no fixed seed, validation split or quality/accuracy evaluation;
 reference input seeds do not make training deterministic.
 
@@ -46,12 +50,12 @@ Use `reference` for initial preparation, not preservation of a trusted dataset.
 Archive existing artifacts/vectors before deliberate regeneration. Full physical
 verification only prepares references when absent; see [FPGA operation](fpga.md).
 
-[config.mk](../config.mk) defaults: `MODEL=simple_mnist`, `DATASET=mnist`,
+[config.mk](../config.mk) defaults: `MODEL=simple_mnist`,
 `BATCH_SIZE=64`, `EPOCHS=5`, `LEARNING_RATE=1e-3`, `DEVICE=cpu`. `auto`/`cuda`
 are Python device alternatives. For example:
 
 ```bash
-make train-onnx MODEL=mlp EPOCHS=2 BATCH_SIZE=32
+make train-onnx MODEL=housing_mlp EPOCHS=2 BATCH_SIZE=32
 make extract ONNX_FILES="artifacts/mnist_int8.onnx artifacts/mlp_int8.onnx"
 ```
 
@@ -94,14 +98,14 @@ Scala test resources. Extraction support is broader than execution support.
 
 ## Python-only options and extensions
 
-`python -m training.train` requires `--model` and `--dataset`. `--max-batches`
+`python -m training.train` requires only `--model`. `--max-batches`
 limits an epoch and `--output-dir` relocates exports; Make does not forward these
 two options. A custom export still updates the manifest under root `artifacts/`;
 extraction follows that manifest and writes beside its ONNX. The Scala loader,
 reference generator and physical runner expect default artifact locations and do
 not automatically discover custom output directories.
 
-To add a training model, register its factory/dataset tuple in `MODEL_SPECS` and
+To add a training model, register its factory and dataset name in `MODEL_SPECS` and
 reuse a task or implement the existing `Network`/`RunSettings` contract in
 `training/tasks/`. Add it to Make's `MODELS` only when it should participate in
 training/test workflows. New hardware operators require separate extraction,

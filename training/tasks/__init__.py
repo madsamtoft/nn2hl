@@ -38,6 +38,7 @@ def get_task(name: str) -> Task:
         "probability_classification": lambda: StandardTask("probability_classification"),
         "denoising": lambda: StandardTask("denoising"),
         "gan": GANTask,
+        "regression": lambda: StandardTask("regression"),
     }
     if name not in tasks:
         raise ValueError(f"Unsupported training task '{name}'")

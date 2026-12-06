@@ -18,7 +18,7 @@ def get_criterion(task):
     if task == "probability_classification":
         return ProbabilityNLLLoss()
 
-    if task == "denoising":
+    if task in ("denoising", "regression"):
         return nn.MSELoss()
 
     raise ValueError(
@@ -28,7 +28,7 @@ def get_criterion(task):
 def prepare_batch(task, inputs, labels, device):
     inputs = inputs.to(device)
 
-    if task in {"classification", "probability_classification"}:
+    if task in {"classification", "probability_classification", "regression"}:
         targets = labels.to(device)
 
         return inputs, targets

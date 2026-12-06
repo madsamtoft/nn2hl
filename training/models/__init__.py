@@ -4,6 +4,7 @@ from typing import Callable
 from torch import nn
 
 from .mlp import MLP
+from .housing_mlp import HousingMLP
 from .simple_mnist import SimpleMNIST
 from .mnist import MNISTCNN
 from .small_resnet import SmallResNet
@@ -14,18 +15,19 @@ from .gan import GAN, Generator, Discriminator
 @dataclass(frozen=True)
 class ModelSpec:
     factory: Callable[[], nn.Module]
-    datasets: tuple[str, ...]
+    dataset: str
 
 
 MODEL_SPECS = {
-    "gan": ModelSpec(GAN, ("mnist",)),
-    "mlp": ModelSpec(MLP, ("mnist",)),
-    "simple_mnist": ModelSpec(SimpleMNIST, ("mnist",)),
-    "mnist": ModelSpec(MNISTCNN, ("mnist",)),
-    "small_resnet": ModelSpec(SmallResNet, ("mnist",)),
-    "denoising_cnn": ModelSpec(DenoisingCNN, ("mnist",)),
-    "gan_generator": ModelSpec(Generator, ("mnist",)),
-    "gan_discriminator": ModelSpec(Discriminator, ("mnist",)),
+    "gan": ModelSpec(GAN, "mnist"),
+    "mlp": ModelSpec(MLP, "mnist"),
+    "housing_mlp": ModelSpec(HousingMLP, "california_housing"),
+    "simple_mnist": ModelSpec(SimpleMNIST, "mnist"),
+    "mnist": ModelSpec(MNISTCNN, "mnist"),
+    "small_resnet": ModelSpec(SmallResNet, "mnist"),
+    "denoising_cnn": ModelSpec(DenoisingCNN, "mnist"),
+    "gan_generator": ModelSpec(Generator, "mnist"),
+    "gan_discriminator": ModelSpec(Discriminator, "mnist"),
 }
 
 
@@ -37,7 +39,7 @@ def model_names():
     return tuple(MODEL_SPECS)
 
 
-def get_model(name, dataset=None):
+def get_model_spec(name):
     if name not in MODEL_SPECS:
         available = ", ".join(model_names())
 
@@ -46,12 +48,8 @@ def get_model(name, dataset=None):
             f"Available models: {available}"
         )
 
-    spec = MODEL_SPECS[name]
-    if dataset is not None and dataset not in spec.datasets:
-        supported = ", ".join(spec.datasets)
-        raise ValueError(
-            f"Model '{name}' does not support dataset '{dataset}'. "
-            f"Supported datasets: {supported}"
-        )
+    return MODEL_SPECS[name]
 
-    return spec.factory()
+
+def get_model(name):
+    return get_model_spec(name).factory()
