@@ -67,7 +67,7 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
   private def values(n: Int): Vector[BigInt] = Vector.tabulate(n)(i => BigInt((i * 29 + 7) % 256 - 128))
   private val shapes = Seq(
     Window(2,3,5,7,3,1,1), // overlapping odd planes; row/channel crossings and partial P=4
-    Window(3,3,5,7,2,2,0), // stride and channel-spaced destinations
+    Window(3,3,5,7,2,2,0), // stride and packed destinations
     Window(2,5,3,3,3,1,0), // output strides cross several channels
     Window(1,2,1,1,1,1,0), // empty assignments, singleton ROMs/reductions
     Window(2,3,1,2,1,2,3), // entirely padded windows; no physical activation reads

@@ -47,27 +47,14 @@ case class StagePlan(index: Int, nodes: Vector[PlannedNode], inputStorage: Stora
     require(lane >= 0 && lane < parallelism)
     LaneWork(lane, parallelism, (output.elements + parallelism - 1 - lane) / parallelism)
   }
-  val outputStorage: StorageLayout = accessPattern match {
-    case p: control.Window => StorageLayout.convolution(p)
-    case _ => StorageLayout.Packed
-  }
+  val outputStorage: StorageLayout = StorageLayout.Packed
 }
 
 case class SchedulingPlan(input: TensorLayout, output: TensorLayout, stages: Vector[StagePlan]) {
   val outputStorage: StorageLayout = stages.lastOption.map(_.outputStorage).getOrElse(StorageLayout.Packed)
   // Internal stream layouts do not need activation-memory storage.
   val storedTensors: Seq[TensorLayout] = input +: stages.map(_.output)
-  val capacity: Int =
-    (storedTensors.map(_.elements) ++ stages.collect {
-      case stage if stage.accessPattern.isInstanceOf[control.Window] =>
-        val w = stage.accessPattern.asInstanceOf[control.Window]
-        val slots = BigInt(w.outChannels) *
-          math.max(w.height * w.width,
-            w.outputHeight * w.outputWidth)
-        require(slots < Int.MaxValue,
-          "Convolution storage exceeds supported capacity")
-        slots.toInt
-    }).max
+  val capacity: Int = storedTensors.map(_.elements).max
   val storageWidth: Int = storedTensors.map(_.bitWidth).max
 }
 

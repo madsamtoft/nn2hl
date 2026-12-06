@@ -442,29 +442,29 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
         }
     }
 
-    it should s"use parallel Conv and spaced windows or compaction at P=$p" in {
+    it should s"read packed Conv results through reshapes and final views at P=$p" in {
       val base = ModelLoader.loadFrom(Paths.get("src/test/resources/models/channel_address_int8/model.json"))
       val input = (0 until 16).map(i => BigInt(i % 7 - 3))
       val first = for (y <- 0 until 3; x <- 0 until 3)
         yield (for (ky <- 0 until 2; kx <- 0 until 2) yield input((y + ky) * 4 + x + kx)).sum
       val conv = first ++ first.map(_ * 2)
-      for (kind <- Seq("spaced", "compact", "final")) {
+      for (kind <- Seq("within-channel", "across-channels", "final")) {
         val tail: Seq[ModelNode] = kind match {
-          case "spaced" => Seq(
+          case "within-channel" => Seq(
             ReshapeNode("shape", "conv", "shape", Seq(1, 2, 1, 9), Seq(2, 1, 9), 0),
             MaxPoolNode("pool", q.copy(tensor = "shape"), q.copy(tensor = "output"), Seq(2, 1, 7),
               MaxPoolAttributes(Seq(1, 3), Seq(0, 0, 0, 0), Seq(1, 1))))
-          case "compact" => Seq(
+          case "across-channels" => Seq(
             ReshapeNode("shape", "conv", "shape", Seq(1, 1, 3, 6), Seq(1, 3, 6), 0),
             ReLUNode("positive", "shape", "positive"),
             MaxPoolNode("pool", q.copy(tensor = "positive"), q.copy(tensor = "output"), Seq(1, 3, 6),
               MaxPoolAttributes(Seq(1, 1), Seq(0, 0, 0, 0), Seq(1, 1))))
           case _ => Seq(FlattenNode("view", "conv", "output", Seq(18), FlattenAttributes(1)))
         }
-        val shape = if (kind == "spaced") Seq(2, 1, 7) else if (kind == "compact") Seq(1, 3, 6) else Seq(18)
-        val golden = if (kind == "spaced") conv.grouped(9).flatMap(_.sliding(3).map(_.max)).toVector
-          else if (kind == "compact") conv.map(_ max BigInt(0)) else conv
-        val model = new QuantizedModel("spaced_parallel", base.source, base.parameterFormat, base.inputs,
+        val shape = if (kind == "within-channel") Seq(2, 1, 7) else if (kind == "across-channels") Seq(1, 3, 6) else Seq(18)
+        val golden = if (kind == "within-channel") conv.grouped(9).flatMap(_.sliding(3).map(_.max)).toVector
+          else if (kind == "across-channels") conv.map(_ max BigInt(0)) else conv
+        val model = new QuantizedModel("packed_parallel", base.source, base.parameterFormat, base.inputs,
           Seq(ModelPort("output", 1 +: shape, "int8", Some("output"))), base.nodes ++ tail, base.quantization, base.parameters)
         test(new ModelExecutor(model, p)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
           dut.clock.setTimeout(0)

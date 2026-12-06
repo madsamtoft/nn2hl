@@ -91,19 +91,19 @@ class ResidualSchedulingPlanSpec extends AnyFlatSpec {
     assert(error.getMessage.contains("Skip tensor 'skip' must have the same shape as the A/B tensor"))
   }
 
-  it should "retain separate address mappings for equal-shaped Skip operands" in {
+  it should "use packed addresses for both equal-shaped Skip operands" in {
     val conv = base.nodes.collectFirst { case n: ConvNode => n }.get
     val prefix = fixture(Seq(conv, ReLUNode("main", conv.outputTensor, "main")),
       input = base.inputs.head.shape.tail, bits = 32)
     val prefixPlan = SchedulingPlan.build(prefix, chainOperators = false)
     assert(prefixPlan.stages.head.output == prefixPlan.stages.last.output)
-    assert(prefixPlan.stages.head.outputStorage == StorageLayout.ChannelSpaced(9, 16))
+    assert(prefixPlan.stages.head.outputStorage == StorageLayout.Packed)
     assert(prefixPlan.stages.last.outputStorage == StorageLayout.Packed)
     val node = add("main", conv.outputTensor, bits = 32)
     val plan = SchedulingPlan.build(fixture(prefix.nodes :+ node, input = prefix.inputs.head.shape.tail, bits = 32),
       chainOperators = false)
     assert(plan.stages.last.inputStorage == StorageLayout.Packed)
-    assert(plan.stages.last.skipStorage.contains(StorageLayout.ChannelSpaced(9, 16)))
+    assert(plan.stages.last.skipStorage.contains(StorageLayout.Packed))
   }
 
   it should "reject a second Skip saved before the first Add consumes its tensor" in {

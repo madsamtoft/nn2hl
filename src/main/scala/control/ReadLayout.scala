@@ -18,11 +18,6 @@ object StorageLayout {
   case class ChannelSpaced(channelElements: Int, channelStride: Int) extends StorageLayout {
     require(channelElements > 0 && channelStride > channelElements)
   }
-  def convolution(p: Window): StorageLayout = {
-    val elements = p.outputHeight * p.outputWidth
-    val stride = math.max(p.height * p.width, elements)
-    if (stride == elements || p.outChannels == 1) Packed else ChannelSpaced(elements, stride)
-  }
 }
 
 /** Stored input channel layout supplied by the executor to address controllers. */

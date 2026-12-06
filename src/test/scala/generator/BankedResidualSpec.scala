@@ -3,6 +3,7 @@ package model
 import chisel3._
 import chiseltest._
 import config.NumericalPrecision
+import control.StorageLayout
 import generator.{BankedModelExecutor, SchedulingPlan}
 import java.nio.file.Paths
 import org.scalatest.flatspec.AnyFlatSpec
@@ -103,7 +104,7 @@ class BankedResidualSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   for (p <- Seq(2, 4); dual <- Seq(false, true)) {
-    it should s"read packed primary and spaced Skip addresses at P=$p dual=$dual" in {
+    it should s"read packed primary and Skip addresses at P=$p dual=$dual" in {
       val base = ModelLoader.loadFrom(Paths.get("src/test/resources/models/channel_address_int8/model.json"))
       val conv = base.nodes.collectFirst { case n: ConvNode => n }.get
       val shape = Seq(2, 3, 3)
@@ -113,7 +114,8 @@ class BankedResidualSpec extends AnyFlatSpec with ChiselScalatestTester {
           q.copy(tensor = "sum"), shape))
       val model = fixture(nodes, Seq(1, 4, 4), shape, base.parameters)
       val plan = SchedulingPlan.build(model, chainOperators = false)
-      assert(plan.stages.last.inputStorage != plan.stages.last.skipStorage.get)
+      assert(plan.stages.last.inputStorage == StorageLayout.Packed)
+      assert(plan.stages.last.skipStorage.contains(StorageLayout.Packed))
       val input = (1 to 16).map(BigInt(_))
       val expected = for (c <- 1 to 2; y <- 0 until 3; x <- 0 until 3) yield {
         val value = Seq(0, 1, 4, 5).map(o => input(y * 4 + x + o)).sum * c

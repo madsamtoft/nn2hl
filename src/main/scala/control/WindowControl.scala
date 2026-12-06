@@ -101,6 +101,7 @@ object WindowConfig {
   }
   /** Precompute one stage row; no geometry is derived while reads are issued. */
   def values(p: Window, readStride: Int = -1): Values = {
+    val outputElements = p.outputHeight * p.outputWidth
     val inputElements = p.height * p.width
     val actualReadStride = if (readStride < 0) inputElements else readStride
     require(actualReadStride >= inputElements, "Physical channel stride cannot overlap a plane")
@@ -116,8 +117,7 @@ object WindowConfig {
       -((p.outputHeight - 1) * p.stride * p.width + (p.outputWidth - 1) * p.stride +
         kernelSpan + channelReset), -p.padding, -(p.kernelSize - 1),
       p.stride - (p.kernelSize - 1), -((p.outputWidth - 1) * p.stride + p.kernelSize - 1),
-      p.stride - (p.kernelSize - 1), math.max(inputElements, p.outputHeight * p.outputWidth),
-      p.outputHeight * p.outputWidth - 1)
+      p.stride - (p.kernelSize - 1), outputElements, outputElements - 1)
   }
 
   /** Translate one precomputed stage row into configuration wires or ROM. */
@@ -158,8 +158,7 @@ object WindowConfig {
 class WindowOutputPort(limits: WindowLimits) extends Bundle {
   private def bits(maximum: Int): Int = math.max(1, log2Ceil(BigInt(maximum) + 1))
   val advance = Input(Bool())
-  val address = Output(UInt(bits(limits.outChannels * math.max(
-    limits.height * limits.width, limits.outputHeight * limits.outputWidth) - 1).W))
+  val address = Output(UInt(bits(limits.outChannels * limits.outputHeight * limits.outputWidth - 1).W))
   val valid = Output(Bool())
   val last = Output(Bool())
 }

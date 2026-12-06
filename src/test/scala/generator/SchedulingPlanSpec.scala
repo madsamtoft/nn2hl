@@ -113,7 +113,7 @@ class SchedulingPlanSpec extends AnyFlatSpec {
     assert(stages.head.accessPattern == control.Sequential(Seq(3, 4)))
   }
 
-  it should "retain original physical blocks across flattened aliases and decide window fallback statically" in {
+  it should "retain packed Conv storage across flattened aliases" in {
     val base = ModelLoader.loadFrom(Paths.get("src/test/resources/models/channel_address_int8/model.json"))
     val flat = FlattenNode("flat", "conv", "flat", Seq(18), FlattenAttributes(1))
     def entries(shape: Seq[Int]): Vector[PlannedNode] = {
@@ -128,14 +128,12 @@ class SchedulingPlanSpec extends AnyFlatSpec {
     val stages = SchedulingPlan.group(compatible)
     assert(stages.size == 2)
     assert(stages.head.output.shape == Seq(2, 1, 9))
-    assert(stages.last.inputStorage == StorageLayout.ChannelSpaced(9, 16))
-    assert(stages.last.inputStorage.channelStride(stages.last.head.input.shape).contains(16))
+    assert(stages.last.inputStorage == StorageLayout.Packed)
     assert(SchedulingPlan.group(compatible) == stages)
-    val fallback = SchedulingPlan.group(entries(Seq(1, 3, 6)))
-    assert(fallback.size == 4)
-    assert(fallback(1).head.node == flat)
-    assert(fallback(1).outputStorage == StorageLayout.Packed)
-    assert(fallback.last.inputStorage == StorageLayout.Packed)
+    val reshaped = SchedulingPlan.group(entries(Seq(1, 3, 6)))
+    assert(reshaped.size == 2)
+    assert(reshaped.head.output.shape == Seq(1, 3, 6))
+    assert(reshaped.last.inputStorage == StorageLayout.Packed)
   }
 
   it should "reject a stream tail that reads a different tensor or changes shape" in {

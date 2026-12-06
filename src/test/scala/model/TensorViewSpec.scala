@@ -117,12 +117,12 @@ class TensorViewSpec extends AnyFlatSpec with ChiselScalatestTester {
     check(fixture(nodes, Seq(12), Seq(6)), (0 until 12).toSeq, Seq(5, 6, 7, 9, 10, 11), 1)
   }
 
-  private def spacedBase: QuantizedModel =
+  private def convBase: QuantizedModel =
     ModelLoader.loadFrom(Paths.get("src/test/resources/models/channel_address_int8/model.json"))
 
   private def extend(base: QuantizedModel, tail: Seq[ModelNode], output: Seq[Int],
                      parameters: Map[String, ParameterData] = Map.empty): QuantizedModel =
-    new QuantizedModel("spaced_views", base.source, base.parameterFormat, base.inputs,
+    new QuantizedModel("packed_views", base.source, base.parameterFormat, base.inputs,
       Seq(ModelPort("output", 1 +: output, "int8", Some(tail.last.outputTensor))),
       base.nodes ++ tail, base.quantization, base.parameters ++ parameters)
 
@@ -133,8 +133,8 @@ class TensorViewSpec extends AnyFlatSpec with ChiselScalatestTester {
     first ++ first.map(_ * 2)
   }
 
-  it should "repeat spaced flattened features in weight order and retain the stored comparison path" in {
-    val base = spacedBase
+  it should "repeat packed flattened features in weight order and retain the stored comparison path" in {
+    val base = convBase
     val weights = Vector.tabulate[BigInt](3 * 18)(i => BigInt((i * 5 + i / 18) % 7 - 3))
     val biases = Vector[BigInt](-1, 2, -3)
     val weightFile = writeHex(weights, 8)
@@ -154,9 +154,9 @@ class TensorViewSpec extends AnyFlatSpec with ChiselScalatestTester {
         "w" -> ParameterData("w", weightFile, Seq(3, 18), 8, true, 1.0, 0, weights),
         "b" -> ParameterData("b", biasFile, Seq(3), 32, true, 1.0, 0, biases)))
       val plan = SchedulingPlan.build(model)
-      assert(plan.stages.last.inputStorage == StorageLayout.ChannelSpaced(9, 16))
+      assert(plan.stages.last.inputStorage == StorageLayout.Packed)
       assert(plan.stages.last.head.input.shape == Seq(18))
-      assert(plan.capacity == 32)
+      assert(plan.capacity == 18)
       val expected = (0 until 3).map { row =>
         (convolved.zip(weights.slice(row * 18, (row + 1) * 18)).map { case (v, w) => v * w }.sum +
           biases(row)).max(-128).min(127).toInt
@@ -171,7 +171,7 @@ class TensorViewSpec extends AnyFlatSpec with ChiselScalatestTester {
           for (_ <- 0 until 2) {
             testutil.TestUtils.sendTensor(dut.clock, dut.io.in, image.map(BigInt(_)))
             testutil.TestUtils.receiveTensor(dut.clock, dut.io.out, expected.map(BigInt(_)), 5000,
-              s"Spaced Linear P=$p views=$views")
+              s"Packed Linear P=$p views=$views")
             dut.clock.step(3)
           }
         }
@@ -179,35 +179,35 @@ class TensorViewSpec extends AnyFlatSpec with ChiselScalatestTester {
     } finally { Files.deleteIfExists(weightFile); Files.deleteIfExists(biasFile) }
   }
 
-  it should "drain a spaced final view with its original block geometry" in {
+  it should "drain a packed final view" in {
     val tail = Seq(FlattenNode("flat", "conv", "output", Seq(18), FlattenAttributes(1)))
-    val model = extend(spacedBase, tail, Seq(18))
-    assert(SchedulingPlan.build(model).outputStorage == StorageLayout.ChannelSpaced(9, 16))
+    val model = extend(convBase, tail, Seq(18))
+    assert(SchedulingPlan.build(model).outputStorage == StorageLayout.Packed)
     check(model, image, convolved, 1)
   }
 
-  it should "retain spaced channel blocks when a reshape changes rows without crossing a block" in {
+  it should "read packed Conv outputs after a reshape changes rows" in {
     val q = QuantizedTensorSpec("shape", "int8", 8, true, 1.0, 0)
     val tail = Seq(
       ReshapeNode("shape", "conv", "shape", Seq(1, 2, 1, 9), Seq(2, 1, 9), 0),
       MaxPoolNode("pool", q, q.copy(tensor = "output"), Seq(2, 1, 7),
         MaxPoolAttributes(Seq(1, 3), Seq(0, 0, 0, 0), Seq(1, 1))))
     val expected = convolved.grouped(9).flatMap(_.sliding(3).map(_.max)).toVector
-    check(extend(spacedBase, tail, Seq(2, 1, 7)), image, expected, 2)
+    check(extend(convBase, tail, Seq(2, 1, 7)), image, expected, 2)
   }
 
-  it should "compact before a reshape whose downstream window crosses physical gaps" in {
+  it should "eliminate a reshape before pooling across packed Conv channels" in {
     val q = QuantizedTensorSpec("positive", "int8", 8, true, 1.0, 0)
     val tail = Seq(
       ReshapeNode("shape", "conv", "shape", Seq(1, 1, 3, 6), Seq(1, 3, 6), 0),
       ReLUNode("positive", "shape", "positive"),
       MaxPoolNode("pool", q, q.copy(tensor = "output"), Seq(1, 3, 6),
         MaxPoolAttributes(Seq(1, 1), Seq(0, 0, 0, 0), Seq(1, 1))))
-    val model = extend(spacedBase, tail, Seq(1, 3, 6))
+    val model = extend(convBase, tail, Seq(1, 3, 6))
     val plan = SchedulingPlan.build(model)
-    assert(plan.stages(1).head.node.isInstanceOf[ReshapeNode])
-    assert(plan.stages(1).inputStorage == StorageLayout.ChannelSpaced(9, 16))
-    assert(plan.stages(1).outputStorage == StorageLayout.Packed)
-    check(model, image, convolved.map(_ max 0), 4)
+    assert(plan.stages.size == 2)
+    assert(plan.stages(1).head.node.isInstanceOf[MaxPoolNode])
+    assert(plan.stages(1).inputStorage == StorageLayout.Packed)
+    check(model, image, convolved.map(_ max 0), 2)
   }
 }

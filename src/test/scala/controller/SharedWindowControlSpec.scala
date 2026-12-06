@@ -60,9 +60,8 @@ class SharedWindowControlSpec extends AnyFlatSpec with ChiselScalatestTester {
         dut.io.traversal.request.last.expect(false.B)
         // Input traversal has ended, but output completion is independent.
         val elements = p.outputHeight * p.outputWidth
-        val spacing = math.max(p.height * p.width, elements)
         for (oc <- 0 until p.outChannels; position <- 0 until elements) {
-          val expectedAddress = oc * spacing + position
+          val expectedAddress = oc * elements + position
           dut.io.output.valid.expect(true.B)
           dut.io.output.address.expect(expectedAddress.U)
           dut.io.output.last.expect((oc == p.outChannels - 1 && position == elements - 1).B)

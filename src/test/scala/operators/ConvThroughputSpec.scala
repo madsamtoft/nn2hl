@@ -60,7 +60,7 @@ class ConvThroughputSpec extends AnyFlatSpec with ChiselScalatestTester {
 
         // Channel 1: all kernel weights are 2, bias is 0.
         val expected = first ++ first.map(_ * 2)
-        val addresses = (0 until 9) ++ (16 until 25)
+        val addresses = 0 until 18
 
         var cycle = 0
         var tapCycles = Vector.empty[Int]
