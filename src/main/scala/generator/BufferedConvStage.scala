@@ -12,13 +12,12 @@ import memory._
 import model._
 
 /** Output-channel groups share one buffered activation window. Each lane owns
-  * complete reductions over its channel partition. The activation broadcast
-  * and the parameter read ports track acceptance separately for each lane.
+  * complete reductions and its unique channel-partitioned parameter ROMs.
+  * The activation broadcast tracks acceptance separately for every lane.
   */
 class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
                         capacity: Int, width: Int, precision: NumericalPrecision,
-                        pipelining: Boolean = config.MemoryPipelining.enabled, sharedMac: Boolean = false,
-                        dualPort: Boolean = false) extends Module {
+                        pipelining: Boolean = config.MemoryPipelining.enabled, sharedMac: Boolean = false) extends Module {
   require(lanes >= 2 && isPow2(lanes))
   private def bits(n: Int): Int = math.max(1, log2Ceil(n max 1))
   val p = plan.accessPattern.asInstanceOf[Window]
@@ -123,31 +122,6 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
   val resultByLane = activeLaneIds.zip(results).toMap
   val weights = ConvParameterBanks.partition(model.parameter(node.weight.name).values, p.outChannels, p.taps, lanes)
   val biases = ConvParameterBanks.partition(model.parameter(node.bias.name).values, p.outChannels, 1, lanes)
-  private val pairedParameters = if (dualPort && activeLaneIds.size >= 2) {
-    val weightAddress = currentGroup * p.taps.U + currentTap
-    val first = currentTap === 0.U
-    // Instantiate shared ROMs only for complete pairs of active lanes.
-    activeLaneIds.grouped(2).take(activeLaneIds.size / 2).flatMap { pair =>
-      def pairedRom(partitions: Vector[Vector[BigInt]], dataWidth: Int,
-                    address: UInt, readEnabled: Bool): DualReadParameterMemory = {
-        // Preserve each lane's local address order and concatenate without padding.
-        val firstPartition = partitions(pair.head)
-        val values = firstPartition ++ partitions(pair(1))
-        val rom = Module(new DualReadParameterMemory(dataWidth, values.size,
-          LinearParameterBanks.file(values, dataWidth, ConvParameterBanks.directory)))
-        rom.io.clock := clock
-        rom.io.address(0) := address
-        rom.io.address(1) := address +& firstPartition.size.U
-        for ((lane, port) <- pair.zipWithIndex) rom.io.enable(port) := fires(lane) && readEnabled
-        rom
-      }
-      val weight = pairedRom(weights, weightBitWidth, weightAddress, true.B)
-      val bias = pairedRom(biases, biasBitWidth, currentGroup, first)
-      pair.zipWithIndex.map { case (lane, port) =>
-        lane -> (weight.io.data(port).asSInt, bias.io.data(port).asSInt)
-      }
-    }.toMap
-  } else Map.empty[Int, (SInt, SInt)]
   val cores = activeLaneIds.zipWithIndex.map { case (l, i) =>
     withReset(laneControls(l).reset) {
       val laneGroups = biases(l).size
@@ -166,24 +140,17 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
       fires(l) := core.io.in.fire
       core.convParameters.get := 0.U.asTypeOf(core.convParameters.get)
       if (laneGroups > 0) {
-        pairedParameters.get(l) match {
-          case Some((weight, bias)) =>
-            core.convParameters.get.weight := weight
-            core.convParameters.get.bias := bias
-          case None =>
-            val weight = Module(new ParameterMemory(weightBitWidth, weights(l).size,
-              LinearParameterBanks.file(weights(l), weightBitWidth, ConvParameterBanks.directory)))
-            val bias = Module(new ParameterMemory(biasBitWidth, biases(l).size,
-              LinearParameterBanks.file(biases(l), biasBitWidth, ConvParameterBanks.directory)))
-            weight.io.clock := clock
-            bias.io.clock := clock
-            weight.io.enable := fires(l)
-            weight.io.address := currentGroup * p.taps.U + currentTap
-            bias.io.enable := fires(l) && core.io.in.bits.first
-            bias.io.address := currentGroup
-            core.convParameters.get.weight := weight.io.data.asSInt
-            core.convParameters.get.bias := bias.io.data.asSInt
-        }
+        val weight = Module(new ParameterMemory(weightBitWidth, weights(l).size,
+          LinearParameterBanks.file(weights(l), weightBitWidth, ConvParameterBanks.directory)))
+        val bias = Module(new ParameterMemory(biasBitWidth, biases(l).size,
+          LinearParameterBanks.file(biases(l), biasBitWidth, ConvParameterBanks.directory)))
+        weight.io.clock := clock; bias.io.clock := clock
+        weight.io.enable := fires(l)
+        weight.io.address := currentGroup * p.taps.U + currentTap
+        bias.io.enable := fires(l) && core.io.in.bits.first
+        bias.io.address := currentGroup
+        core.convParameters.get.weight := weight.io.data.asSInt
+        core.convParameters.get.bias := bias.io.data.asSInt
         if (replayPlan.registered) {
           when(fires(l)) { assert(currentGroup < laneGroups.U) }
         } else {
@@ -229,7 +196,8 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
     t.weights := PopCount(fires)
     t.biases := Mux(currentTap === 0.U, PopCount(fires), 0.U)
     t.broadcasts := 0.U
-    // Each active lane has a dedicated read port. Parameter reads do not arbitrate.
+    // Dedicated channel banks never arbitrate parameters; output backpressure
+    // is accounted by result waits rather than parameter contention.
     t.waits := 0.U
   }
   val packetValid = RegInit(false.B)

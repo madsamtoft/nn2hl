@@ -247,8 +247,7 @@ class DirectBankedStageScheduler(model: QuantizedModel, plan: StagePlan, paralle
   */
 class BankedStageScheduler(model: QuantizedModel, plan: StagePlan, parallelism: Int,
                            capacity: Int, width: Int, precision: NumericalPrecision,
-                           readReservations: Int, pipelining: Boolean = config.MemoryPipelining.enabled,
-                           sharedMac: Boolean = false, dualPort: Boolean = false) extends Module {
+                           readReservations: Int, pipelining: Boolean = config.MemoryPipelining.enabled, sharedMac: Boolean = false) extends Module {
   val io = IO(new BankedStageSchedulerIO(parallelism, capacity, width))
   val shared = if (sharedMac) Some(IO(Vec(parallelism, new SharedMacPort))) else None
   val skipRead = if (plan.readSkip) Some(IO(new StreamPort(new BankedReadRequest(capacity, parallelism, width, 8)))) else None
@@ -256,7 +255,7 @@ class BankedStageScheduler(model: QuantizedModel, plan: StagePlan, parallelism: 
   val waitTraffic = if (Profiling.enabled) Some(IO(Output(new LaneWaitTraffic(parallelism)))) else None
   val parameterTraffic = if (Profiling.enabled) Some(IO(Output(new ConvParameterTraffic(parallelism)))) else None
   if (parallelism > 1 && plan.head.node.isInstanceOf[ConvNode]) {
-    val stage = Module(new BufferedConvStage(model, plan, parallelism, capacity, width, precision, pipelining, sharedMac, dualPort = dualPort))
+    val stage = Module(new BufferedConvStage(model, plan, parallelism, capacity, width, precision, pipelining, sharedMac))
     shared.foreach(_ <> stage.shared.get)
     io <> stage.io
     waitTraffic.foreach(_ := stage.waitTraffic.get)
