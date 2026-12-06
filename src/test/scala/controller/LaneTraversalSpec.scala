@@ -17,6 +17,36 @@ class PoolLaneHarness(p: PoolWindow, lanes: Int, capacity: Int, storage: Storage
 
 class LaneTraversalSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "independent output-window assignment"
+  it should "step across rectangular convolution rows and channels with a spaced input" in {
+    val p = Window(2, 3, 8, 6, 3, 2, 1, 2, 1, 0)
+    val channelStride = 53
+    val lanes = 4
+    val lane = 2
+    test(new ConvLaneTraversal(p, lane, lanes, p.inChannels * channelStride, 8,
+      StorageLayout.ChannelSpaced(p.height * p.width, channelStride))) { dut =>
+      dut.io.start.poke(true.B)
+      dut.io.advance.poke(false.B)
+      dut.clock.step()
+      dut.io.start.poke(false.B)
+      for (out <- lane until p.outputs by lanes; ic <- 0 until p.inChannels;
+           ky <- 0 until p.kernelHeight; kx <- 0 until p.kernelWidth) {
+        val x = out % p.outputWidth * p.strideX + kx - p.padX
+        val y = out / p.outputWidth % p.outputHeight * p.strideY + ky - p.padY
+        val inside = x >= 0 && x < p.width && y >= 0 && y < p.height
+        val end = ic == p.inChannels - 1 && ky == p.kernelHeight - 1 && kx == p.kernelWidth - 1
+        dut.io.request.laneValid(0).expect(true.B)
+        dut.io.request.enable(0).expect(inside.B)
+        dut.io.request.address(0).expect((if (inside) ic * channelStride + y * p.width + x else 0).U)
+        dut.io.request.first.expect((ic == 0 && ky == 0 && kx == 0).B)
+        dut.io.request.endGroup.expect(end.B)
+        dut.io.request.last.expect((end && out + lanes >= p.outputs).B)
+        dut.io.advance.poke(true.B)
+        dut.clock.step()
+      }
+      dut.io.request.laneValid(0).expect(false.B)
+    }
+  }
+
   private val cases = Seq(
     ("spaced rectangular overlap", PoolWindow(Seq(3, 4, 5), Seq(3, 2), Seq(1, 1), Seq(1, 2, 0, 1), 8), 32),
     ("large strides", PoolWindow(Seq(2, 5, 7), Seq(2, 3), Seq(3, 4), Seq(0, 0, 1, 2), 8), 35),

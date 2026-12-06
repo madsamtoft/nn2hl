@@ -18,23 +18,19 @@ case class Sequential(shape: Seq[Int], axis: Option[Int] = None, passes: Int = 1
   val groups: Int = elements / axisSize
 }
 
-/** Standard 2D convolution traversal: one lane per output window.
- * Each window reads all input channels using a square kernel, equal strides,
- * no dilation, and symmetric zero padding. This describes access, not arithmetic.
- */
-case class Window( inChannels: Int, outChannels: Int, height: Int, width: Int,  kernelSize: Int,  stride: Int,  padding: Int,
-                   parallelism: Int = 1 // Reserved for future use; WindowControl always emits one address.
-                  ) extends AccessPattern {
+/** Standard undilated 2D traversal with symmetric padding on each axis. */
+case class Window(inChannels: Int, outChannels: Int, height: Int, width: Int,
+                  kernelHeight: Int, kernelWidth: Int, strideY: Int, strideX: Int,
+                  padY: Int, padX: Int) extends AccessPattern {
   require(inChannels > 0 && outChannels > 0, "Channel counts must be positive")
   require(height > 0 && width > 0, "Input dimensions must be positive")
-  require(kernelSize > 0, "Kernel size must be positive")
-  require(stride > 0, "Stride must be positive")
-  require(padding >= 0, "Padding must be nonnegative")
-  require(parallelism > 0, "Parallelism must be positive")
+  require(kernelHeight > 0 && kernelWidth > 0, "Kernel size must be positive")
+  require(strideY > 0 && strideX > 0, "Stride must be positive")
+  require(padY >= 0 && padX >= 0, "Padding must be nonnegative")
 
-  private val paddedHeight = height.toLong + 2L * padding
-  private val paddedWidth = width.toLong + 2L * padding
-  require(paddedHeight >= kernelSize && paddedWidth >= kernelSize,
+  private val paddedHeight = height.toLong + 2L * padY
+  private val paddedWidth = width.toLong + 2L * padX
+  require(paddedHeight >= kernelHeight && paddedWidth >= kernelWidth,
     "Kernel must fit within the padded input")
 
   private def checkedInt(value: BigInt, name: String): Int = {
@@ -43,10 +39,16 @@ case class Window( inChannels: Int, outChannels: Int, height: Int, width: Int,  
   }
 
   val elements: Int = checkedInt(BigInt(inChannels) * height * width, "Input element count")
-  val outputHeight: Int = checkedInt(BigInt((paddedHeight - kernelSize) / stride + 1), "Output height")
-  val outputWidth: Int = checkedInt(BigInt((paddedWidth - kernelSize) / stride + 1), "Output width")
+  val outputHeight: Int = checkedInt(BigInt((paddedHeight - kernelHeight) / strideY + 1), "Output height")
+  val outputWidth: Int = checkedInt(BigInt((paddedWidth - kernelWidth) / strideX + 1), "Output width")
   val outputs: Int = checkedInt(BigInt(outChannels) * outputHeight * outputWidth, "Output element count")
-  val taps: Int = checkedInt(BigInt(inChannels) * kernelSize * kernelSize, "Taps per window")
+  val taps: Int = checkedInt(BigInt(inChannels) * kernelHeight * kernelWidth, "Taps per window")
+}
+
+object Window {
+  def apply(inChannels: Int, outChannels: Int, height: Int, width: Int,
+            kernelSize: Int, stride: Int, padding: Int): Window =
+    Window(inChannels, outChannels, height, width, kernelSize, kernelSize, stride, stride, padding, padding)
 }
 
 /** Per-channel 2D pooling; supports rectangular kernels and asymmetric padding. */

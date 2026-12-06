@@ -15,12 +15,12 @@ class ConvWindowStorage(p: Window, lanes: Int, width: Int,
   private val depth = p.inChannels * words
   val io = IO(new Bundle {
     val write = Input(Bool())
-    val writeSlot = Input(UInt(bits(p.kernelSize).W))
+    val writeSlot = Input(UInt(bits(p.kernelHeight).W))
     val writeWord = Input(UInt(bits(depth).W))
     val writeMask = Input(Vec(lanes, Bool()))
     val writeData = Input(Vec(lanes, SInt(width.W)))
     val read = Input(Bool())
-    val readSlot = Input(UInt(bits(p.kernelSize).W))
+    val readSlot = Input(UInt(bits(p.kernelHeight).W))
     val readWord = Input(UInt(bits(depth).W))
     val readBank = Input(UInt(bits(lanes).W))
     val readData = Output(SInt(width.W))
@@ -32,7 +32,7 @@ class ConvWindowStorage(p: Window, lanes: Int, width: Int,
     val tap = Input(UInt(bits(p.taps).W))
     val operand = Output(SInt(width.W))
   })
-  val returned = for (slot <- 0 until p.kernelSize; bank <- 0 until lanes) yield {
+  val returned = for (slot <- 0 until p.kernelHeight; bank <- 0 until lanes) yield {
     if (depth == 1) {
       // Contents and response data are uninitialized, as with SyncReadMem.
       // BufferedConvControl excludes refill/read collisions; their data is

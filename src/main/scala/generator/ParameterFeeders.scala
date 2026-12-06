@@ -12,14 +12,10 @@ import stream.TensorStream.counterWidth
   * Conv itself knows only reduction boundaries and scalar parameter responses.
   * Future lanes instantiate the scalar core, not a copy of this ROM owner.
   */
-class StoredConv(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSize: Int, stride: Int,
-                 padding: Int, weightFile: String, biasFile: String) extends Module {
-  require(inChannels > 0 && outChannels > 0 && height > 0 && width > 0)
-  require(kernelSize > 0 && stride > 0 && padding >= 0)
-  require(height + 2 * padding >= kernelSize && width + 2 * padding >= kernelSize)
-  private val planeSize = ((height + 2 * padding - kernelSize) / stride + 1) *
-    ((width + 2 * padding - kernelSize) / stride + 1)
-  private val taps = inChannels * kernelSize * kernelSize
+class StoredConv(window: control.Window, weightFile: String, biasFile: String) extends Module {
+  private val planeSize = window.outputHeight * window.outputWidth
+  private val taps = window.taps
+  private val outChannels = window.outChannels
   val io = IO(new TraversalOperatorIO(1, activationBitWidth, accumulatorBitWidth))
   val core = Module(new Conv(taps))
   core.io <> io

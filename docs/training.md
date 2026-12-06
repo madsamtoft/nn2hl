@@ -59,8 +59,7 @@ make test-model MODEL=sms_cnn PARALLELISM=2 DUALPORT=true PIPELINING=1
 ```
 
 The first two commands produce the exported model and integer reference vectors.
-Both simulation commands currently stop during scheduling. The default hardware
-sweep excludes this model. See [rectangular convolution support](architecture.md#rectangular-convolution).
+The model tests consume the saved integer references. See [rectangular convolution support](architecture.md#rectangular-convolution).
 
 ## Commands and defaults
 

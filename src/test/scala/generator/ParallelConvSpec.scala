@@ -74,7 +74,7 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
     Window(2,6,7,9,2,3,1), // skipped rows and a partial channel group
     Window(2,3,2,3,5,2,3)) // kernel larger than input; multiple padded cache rows
   private def fixture(p: Window, tail: Boolean): QuantizedModel = {
-    val dir = Paths.get(s"build/parallel-conv/fixtures/${p.inChannels}-${p.outChannels}-${p.height}-${p.width}-${p.kernelSize}-${p.stride}-${p.padding}")
+    val dir = Paths.get(s"build/parallel-conv/fixtures/${p.inChannels}-${p.outChannels}-${p.height}-${p.width}-${p.kernelHeight}x${p.kernelWidth}-${p.strideY}x${p.strideX}-${p.padY}x${p.padX}")
     Files.createDirectories(dir)
     // Some channels intentionally share weights, but retain distinct biases.
     val w = Vector.tabulate(p.outChannels*p.taps)(i => values(p.taps*2)(i % (p.taps*2)))
@@ -84,12 +84,12 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
       Files.write(file,v.map(x => (x & mask).toString(16)).mkString("","\n","\n").getBytes("UTF-8"))
       ParameterData(name,file,shape,bits,true,1.0,0,v)
     }
-    val weights=parameter("weight",w,Seq(p.outChannels,p.inChannels,p.kernelSize,p.kernelSize),8)
+    val weights=parameter("weight",w,Seq(p.outChannels,p.inChannels,p.kernelHeight,p.kernelWidth),8)
     val biases=parameter("bias",b,Seq(p.outChannels),32)
     def spec(d:ParameterData)=ParameterSpec(d.name,d.file.toString,d.shape,d.values.size,s"int${d.bits}",d.bits,true,1.0,0)
     val shape=Seq(p.outChannels,p.outputHeight,p.outputWidth)
     val conv=ConvNode("conv",q,spec(weights),spec(biases),AccumulatorSpec("int32",32,true,1.0),"sum",shape,
-      ConvAttributes(Seq(1,1),1,Seq(p.kernelSize,p.kernelSize),Seq.fill(4)(p.padding),Seq.fill(2)(p.stride)))
+      ConvAttributes(Seq(1,1),1,Seq(p.kernelHeight,p.kernelWidth),Seq(p.padY,p.padX,p.padY,p.padX),Seq(p.strideY,p.strideX)))
     val nodes=if(tail) Seq(conv,ReLUNode("relu","sum","positive"),
       RequantizeNode("round","positive",q.copy(tensor="output",zeroPoint = -3),RequantizationParams(1.0/65536))) else Seq(conv)
     new QuantizedModel("conv_fixture","test",ParameterFormat("twos_complement",1),
@@ -99,8 +99,8 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
   private def taps(p: Window, input: Seq[BigInt], o: Int): Vector[BigInt] = {
     val oy=o/p.outputWidth%p.outputHeight; val ox=o%p.outputWidth
-    (for(ic <- 0 until p.inChannels; ky <- 0 until p.kernelSize; kx <- 0 until p.kernelSize) yield {
-      val y=oy*p.stride+ky-p.padding; val x=ox*p.stride+kx-p.padding
+    (for(ic <- 0 until p.inChannels; ky <- 0 until p.kernelHeight; kx <- 0 until p.kernelWidth) yield {
+      val y=oy*p.strideY+ky-p.padY; val x=ox*p.strideX+kx-p.padX
       if(y>=0 && y<p.height && x>=0 && x<p.width) input((ic*p.height+y)*p.width+x) else BigInt(0)
     }).toVector
   }
@@ -539,6 +539,24 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
       assert(weights.map(_.size).sum==w.size && biases.map(_.size).sum==b.size)
       for(ch <- 0 until c; k <- 0 until taps) assert(weights(ch%p)((ch/p)*taps+k)==w(ch*taps+k))
       for(ch <- 0 until c) assert(biases(ch%p)(ch/p)==b(ch))
+    }
+  }
+
+  for ((p, lanes) <- Seq(
+    Window(2, 3, 8, 12, 2, 3, 2, 1, 0, 0) -> 1,
+    Window(2, 3, 12, 8, 3, 2, 1, 2, 0, 0) -> 4,
+    Window(2, 3, 6, 9, 2, 3, 2, 1, 1, 2) -> 4)) {
+    it should s"match raw rectangular convolution sums for $p at P=$lanes" in {
+      val model = fixture(p, tail = false)
+      test(new ModelExecutor(model, lanes)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        dut.clock.setTimeout(0)
+        dut.io.in.valid.poke(false.B)
+        dut.io.out.ready.poke(false.B)
+        dut.clock.step()
+        val input = values(p.elements)
+        sendTensor(dut.clock, dut.io.in, input)
+        receiveTensor(dut.clock, dut.io.out, golden(model, p, input, false), 100000, "Rectangular Conv")
+      }
     }
   }
 

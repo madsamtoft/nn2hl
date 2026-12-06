@@ -22,7 +22,7 @@ class ParameterReadProbe(weights: Int, biases: Int) extends Bundle {
 
 class ObservedConv(ic: Int, oc: Int, h: Int, w: Int, k: Int, stride: Int, padding: Int,
                    weights: String, biases: String)
-    extends generator.StoredConv(ic, oc, h, w, k, stride, padding, weights, biases) {
+    extends generator.StoredConv(control.Window(ic, oc, h, w, k, stride, padding), weights, biases) {
   val reads = IO(Output(new ParameterReadProbe(oc * ic * k * k, oc)))
   reads.weightAddress := weightMem.io.address
   reads.biasAddress := biasMem.io.address

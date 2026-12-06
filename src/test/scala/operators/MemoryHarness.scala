@@ -14,7 +14,7 @@ object MemoryHarness {
 
     val pattern = Window(inChannels, outChannels, height, width, kernelSize, stride, padding)
     val storage = Module(new OperatorStorage(pattern, pattern.outputs, activationBitWidth, accumulatorBitWidth))
-    val conv = Module(new generator.StoredConv(inChannels, outChannels, height, width, kernelSize, stride, padding, weightFile, biasFile))
+    val conv = Module(new generator.StoredConv(pattern, weightFile, biasFile))
 
     storage.io.in <> io.in
     val taps = Wire(new TraversalStreamPort(1, activationBitWidth))

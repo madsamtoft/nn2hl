@@ -4,9 +4,9 @@ import chisel3._
 import chisel3.util.log2Ceil
 
 /** Hardware bounds, not the active layer's geometry. */
-case class WindowLimits(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelSize: Int,
-                        stride: Int, padding: Int, outputHeight: Int, outputWidth: Int) {
-  require(Seq(inChannels, outChannels, height, width, kernelSize, stride, outputHeight, outputWidth).forall(_ > 0) && padding >= 0)
+case class WindowLimits(inChannels: Int, outChannels: Int, height: Int, width: Int, kernelHeight: Int, kernelWidth: Int,
+                        maxStride: Int, maxPadding: Int, outputHeight: Int, outputWidth: Int) {
+  require(Seq(inChannels, outChannels, height, width, kernelHeight, kernelWidth, maxStride, outputHeight, outputWidth).forall(_ > 0) && maxPadding >= 0)
 }
 object WindowLimits {
   def apply(windows: Seq[Window]): WindowLimits = {
@@ -14,8 +14,9 @@ object WindowLimits {
     WindowLimits(
       windows.map(_.inChannels).max, windows.map(_.outChannels).max,
       windows.map(_.height).max, windows.map(_.width).max,
-      windows.map(_.kernelSize).max, windows.map(_.stride).max,
-      windows.map(_.padding).max, windows.map(_.outputHeight).max,
+      windows.map(_.kernelHeight).max, windows.map(_.kernelWidth).max,
+      windows.map(p => p.strideY max p.strideX).max,
+      windows.map(p => p.padY max p.padX).max, windows.map(_.outputHeight).max,
       windows.map(_.outputWidth).max
     )
   }
@@ -29,9 +30,6 @@ class WindowGeometryConfig(limits: WindowLimits) extends Bundle {
   val outChannels = UInt(bits(limits.outChannels).W)
   val height = UInt(bits(limits.height).W)
   val inputWidth = UInt(bits(limits.width).W)
-  val kernelSize = UInt(bits(limits.kernelSize).W)
-  val stride = UInt(bits(limits.stride).W)
-  val padding = UInt(bits(limits.padding).W)
   val outputHeight = UInt(bits(limits.outputHeight).W)
   val outputWidth = UInt(bits(limits.outputWidth).W)
   val inputStorageElements = UInt(geometryBits.W)
@@ -41,7 +39,8 @@ class WindowGeometryConfig(limits: WindowLimits) extends Bundle {
 class WindowTraversalBounds(limits: WindowLimits) extends Bundle {
   private def bits(maximum: Int): Int = math.max(1, log2Ceil(BigInt(maximum) + 1))
   val lastInputChannel = UInt(bits(limits.inChannels).W)
-  val lastKernelIndex = UInt(bits(limits.kernelSize).W)
+  val lastKernelY = UInt(bits(limits.kernelHeight).W)
+  val lastKernelX = UInt(bits(limits.kernelWidth).W)
   val lastOutputChannel = UInt(bits(limits.outChannels).W)
   val lastOutputY = UInt(bits(limits.outputHeight).W)
   val lastOutputX = UInt(bits(limits.outputWidth).W)
@@ -56,8 +55,10 @@ class WindowAddressSteps(limits: WindowLimits) extends Bundle {
   val outputXAddressDelta = SInt(geometryBits.W)
   val outputYAddressDelta = SInt(geometryBits.W)
   val outputChannelAddressDelta = SInt(geometryBits.W)
-  val initialCoordinate = SInt(geometryBits.W)
-  val kernelResetCoordinateDelta = SInt(geometryBits.W)
+  val initialY = SInt(geometryBits.W)
+  val initialX = SInt(geometryBits.W)
+  val kernelResetY = SInt(geometryBits.W)
+  val kernelResetX = SInt(geometryBits.W)
   val outputXCoordinateDelta = SInt(geometryBits.W)
   val outputYCoordinateXDelta = SInt(geometryBits.W)
   val outputYCoordinateYDelta = SInt(geometryBits.W)
@@ -80,12 +81,12 @@ class WindowConfig(limits: WindowLimits) extends Bundle {
 object WindowConfig {
   final case class Values(
     inChannels: Int, outChannels: Int, height: Int, inputWidth: Int,
-    kernelSize: Int, stride: Int, padding: Int, outputHeight: Int, outputWidth: Int,
-    inputStorageElements: Int, lastInputChannel: Int, lastKernelIndex: Int,
+    outputHeight: Int, outputWidth: Int,
+    inputStorageElements: Int, lastInputChannel: Int, lastKernelY: Int, lastKernelX: Int,
     lastOutputChannel: Int, lastOutputY: Int, lastOutputX: Int,
     initialAddress: Int, inputChannelAddressDelta: Int, kernelRowAddressDelta: Int,
     outputXAddressDelta: Int, outputYAddressDelta: Int, outputChannelAddressDelta: Int,
-    initialCoordinate: Int, kernelResetCoordinateDelta: Int, outputXCoordinateDelta: Int,
+    initialY: Int, initialX: Int, kernelResetY: Int, kernelResetX: Int, outputXCoordinateDelta: Int,
     outputYCoordinateXDelta: Int, outputYCoordinateYDelta: Int,
     outputChannelStride: Int, lastOutputPosition: Int)
 
@@ -93,7 +94,7 @@ object WindowConfig {
     val plane = BigInt(limits.height) * limits.width
     val output = BigInt(limits.outputHeight) * limits.outputWidth
     BigInt(limits.inChannels) * (plane max output) +
-      BigInt(limits.padding + limits.kernelSize + limits.stride) *
+      (BigInt(limits.maxPadding) + (limits.kernelHeight max limits.kernelWidth) + limits.maxStride) *
         (limits.width + limits.outputWidth + 1) + 1
   }
   private[control] def geometryBits(limits: WindowLimits): Int = {
@@ -105,19 +106,23 @@ object WindowConfig {
     val inputElements = p.height * p.width
     val actualReadStride = if (readStride < 0) inputElements else readStride
     require(actualReadStride >= inputElements, "Physical channel stride cannot overlap a plane")
-    val kernelSpan = (p.kernelSize - 1) * (p.width + 1)
+    val lastY = p.kernelHeight - 1
+    val lastX = p.kernelWidth - 1
+    val kernelSpan = lastY * p.width + lastX
     val channelReset = (p.inChannels - 1) * actualReadStride
+    val lastColumn = (p.outputWidth - 1) * p.strideX
+    val lastRow = (p.outputHeight - 1) * p.strideY
     Values(
-      p.inChannels, p.outChannels, p.height, p.width, p.kernelSize, p.stride,
-      p.padding, p.outputHeight, p.outputWidth, p.inChannels * inputElements,
-      p.inChannels - 1, p.kernelSize - 1, p.outChannels - 1, p.outputHeight - 1,
-      p.outputWidth - 1, -p.padding * (p.width + 1), actualReadStride - kernelSpan,
-      p.width - (p.kernelSize - 1), p.stride - kernelSpan - channelReset,
-      p.stride * p.width - (p.outputWidth - 1) * p.stride - kernelSpan - channelReset,
-      -((p.outputHeight - 1) * p.stride * p.width + (p.outputWidth - 1) * p.stride +
-        kernelSpan + channelReset), -p.padding, -(p.kernelSize - 1),
-      p.stride - (p.kernelSize - 1), -((p.outputWidth - 1) * p.stride + p.kernelSize - 1),
-      p.stride - (p.kernelSize - 1), outputElements, outputElements - 1)
+      p.inChannels, p.outChannels, p.height, p.width, p.outputHeight, p.outputWidth,
+      p.inChannels * inputElements, p.inChannels - 1, lastY, lastX, p.outChannels - 1,
+      p.outputHeight - 1, p.outputWidth - 1, -p.padY * p.width - p.padX,
+      actualReadStride - kernelSpan, p.width - lastX, p.strideX - kernelSpan - channelReset,
+      p.strideY * p.width - lastColumn - kernelSpan - channelReset,
+      -(lastRow * p.width + lastColumn + kernelSpan + channelReset),
+      -p.padY, -p.padX, -lastY, -lastX, p.strideX - lastX,
+      -(lastColumn + lastX), p.strideY - lastY,
+      outputElements, outputElements - 1
+    )
   }
 
   /** Translate one precomputed stage row into configuration wires or ROM. */
@@ -127,14 +132,12 @@ object WindowConfig {
     config.geometry.outChannels := v.outChannels.U
     config.geometry.height := v.height.U
     config.geometry.inputWidth := v.inputWidth.U
-    config.geometry.kernelSize := v.kernelSize.U
-    config.geometry.stride := v.stride.U
-    config.geometry.padding := v.padding.U
     config.geometry.outputHeight := v.outputHeight.U
     config.geometry.outputWidth := v.outputWidth.U
     config.geometry.inputStorageElements := v.inputStorageElements.U
     config.traversal.lastInputChannel := v.lastInputChannel.U
-    config.traversal.lastKernelIndex := v.lastKernelIndex.U
+    config.traversal.lastKernelY := v.lastKernelY.U
+    config.traversal.lastKernelX := v.lastKernelX.U
     config.traversal.lastOutputChannel := v.lastOutputChannel.U
     config.traversal.lastOutputY := v.lastOutputY.U
     config.traversal.lastOutputX := v.lastOutputX.U
@@ -144,8 +147,10 @@ object WindowConfig {
     config.address.outputXAddressDelta := v.outputXAddressDelta.S
     config.address.outputYAddressDelta := v.outputYAddressDelta.S
     config.address.outputChannelAddressDelta := v.outputChannelAddressDelta.S
-    config.address.initialCoordinate := v.initialCoordinate.S
-    config.address.kernelResetCoordinateDelta := v.kernelResetCoordinateDelta.S
+    config.address.initialY := v.initialY.S
+    config.address.initialX := v.initialX.S
+    config.address.kernelResetY := v.kernelResetY.S
+    config.address.kernelResetX := v.kernelResetX.S
     config.address.outputXCoordinateDelta := v.outputXCoordinateDelta.S
     config.address.outputYCoordinateXDelta := v.outputYCoordinateXDelta.S
     config.address.outputYCoordinateYDelta := v.outputYCoordinateYDelta.S
@@ -187,8 +192,8 @@ class WindowControl(limits: WindowLimits, capacity: Int, dataWidth: Int) extends
   private val outputY = RegInit(0.U(bits(limits.outputHeight).W))
   private val outputX = RegInit(0.U(bits(limits.outputWidth).W))
   private val inputChannel = RegInit(0.U(bits(limits.inChannels).W))
-  private val kernelY = RegInit(0.U(bits(limits.kernelSize).W))
-  private val kernelX = RegInit(0.U(bits(limits.kernelSize).W))
+  private val kernelY = RegInit(0.U(bits(limits.kernelHeight).W))
+  private val kernelX = RegInit(0.U(bits(limits.kernelWidth).W))
 
   private val writeChannel = RegInit(0.U(bits(limits.outChannels).W))
   private val writePosition = RegInit(0.U(bits(limits.outputHeight * limits.outputWidth).W))
@@ -217,7 +222,7 @@ class WindowControl(limits: WindowLimits, capacity: Int, dataWidth: Int) extends
     inputY >= 0.S && inputY < config.geometry.height.zext
   private val firstTap = inputChannel === 0.U && kernelY === 0.U && kernelX === 0.U
   private val lastTap = inputChannel === config.traversal.lastInputChannel &&
-    kernelY === config.traversal.lastKernelIndex && kernelX === config.traversal.lastKernelIndex
+    kernelY === config.traversal.lastKernelY && kernelX === config.traversal.lastKernelX
   private val lastOutput = outputChannel === config.traversal.lastOutputChannel &&
     outputY === config.traversal.lastOutputY && outputX === config.traversal.lastOutputX
 
@@ -232,12 +237,13 @@ class WindowControl(limits: WindowLimits, capacity: Int, dataWidth: Int) extends
   when(io.traversal.start) {
     for ((value, maximum) <- Seq(io.config.geometry.inChannels -> limits.inChannels,
       io.config.geometry.outChannels -> limits.outChannels, io.config.geometry.height -> limits.height,
-      io.config.geometry.inputWidth -> limits.width, io.config.geometry.kernelSize -> limits.kernelSize,
-      io.config.geometry.stride -> limits.stride, io.config.geometry.outputHeight -> limits.outputHeight,
+      io.config.geometry.inputWidth -> limits.width,
+      io.config.geometry.outputHeight -> limits.outputHeight,
       io.config.geometry.outputWidth -> limits.outputWidth)) {
       assert(value > 0.U && value <= maximum.U, "Window configuration exceeds hardware bounds")
     }
-    assert(io.config.geometry.padding <= limits.padding.U, "Padding exceeds hardware bounds")
+    assert(io.config.traversal.lastKernelY < limits.kernelHeight.U &&
+      io.config.traversal.lastKernelX < limits.kernelWidth.U, "Kernel exceeds hardware bounds")
     assert(io.config.geometry.inputStorageElements <= capacity.U,
       "Window input exceeds activation memory capacity")
     config := io.config
@@ -249,20 +255,20 @@ class WindowControl(limits: WindowLimits, capacity: Int, dataWidth: Int) extends
     kernelY := 0.U
     kernelX := 0.U
     currentAddress := io.config.address.initialAddress
-    inputX := io.config.address.initialCoordinate
-    inputY := io.config.address.initialCoordinate
+    inputX := io.config.address.initialX
+    inputY := io.config.address.initialY
   }.elsewhen(busy && io.traversal.advance) {
-    when(kernelX =/= config.traversal.lastKernelIndex) {
+    when(kernelX =/= config.traversal.lastKernelX) {
       kernelX := kernelX + 1.U
       currentAddress := currentAddress + 1.S
       inputX := inputX + 1.S
     }
       .otherwise {
         kernelX := 0.U
-        when(kernelY =/= config.traversal.lastKernelIndex) {
+        when(kernelY =/= config.traversal.lastKernelY) {
           kernelY := kernelY + 1.U
           currentAddress := currentAddress + config.address.kernelRowAddressDelta
-          inputX := inputX + config.address.kernelResetCoordinateDelta
+          inputX := inputX + config.address.kernelResetX
           inputY := inputY + 1.S
         }
           .otherwise {
@@ -270,8 +276,8 @@ class WindowControl(limits: WindowLimits, capacity: Int, dataWidth: Int) extends
             when(inputChannel =/= config.traversal.lastInputChannel) {
               inputChannel := inputChannel + 1.U
               currentAddress := currentAddress + config.address.inputChannelAddressDelta
-              inputX := inputX + config.address.kernelResetCoordinateDelta
-              inputY := inputY + config.address.kernelResetCoordinateDelta
+              inputX := inputX + config.address.kernelResetX
+              inputY := inputY + config.address.kernelResetY
             }
               .otherwise {
                 inputChannel := 0.U
@@ -279,7 +285,7 @@ class WindowControl(limits: WindowLimits, capacity: Int, dataWidth: Int) extends
                   outputX := outputX + 1.U
                   currentAddress := currentAddress + config.address.outputXAddressDelta
                   inputX := inputX + config.address.outputXCoordinateDelta
-                  inputY := inputY + config.address.kernelResetCoordinateDelta
+                  inputY := inputY + config.address.kernelResetY
                 }
                   .otherwise {
                     outputX := 0.U
@@ -294,8 +300,8 @@ class WindowControl(limits: WindowLimits, capacity: Int, dataWidth: Int) extends
                         when(outputChannel =/= config.traversal.lastOutputChannel) {
                           outputChannel := outputChannel + 1.U
                           currentAddress := currentAddress + config.address.outputChannelAddressDelta
-                          inputX := config.address.initialCoordinate
-                          inputY := config.address.initialCoordinate
+                          inputX := config.address.initialX
+                          inputY := config.address.initialY
                         }.otherwise { outputChannel := 0.U; busy := false.B }
                       }
                   }

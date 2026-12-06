@@ -152,12 +152,16 @@ model-only simulation does not exercise that boundary.
 
 ### Rectangular convolution
 
-The extractor, integer reference and Scala shape inference handle separate
-height and width. Pool traversal already supports rectangular windows and
-per-axis strides. Conv execution requires square kernels, equal strides and the
-same padding on all four sides. Both scalar and banked model tests for
-`sms_cnn` stop at the square-kernel check in `NodeSemantics.accessPattern`
-before the first simulated clock.
+Conv and MaxPool use independent kernel heights, widths and strides, including
+singleton axes. Conv requires unit dilation, one group and symmetric padding
+within each axis (top equals bottom, left equals right). MaxPool supports
+independent padding on all four sides.
+
+The scalar controller loads separate terminal tap coordinates and precomputed
+address increments for each stage. The parallel row cache keeps one slot per
+kernel row and reads kernel columns in order within each row. Parameter ROM
+addressing and MAC termination use `IC × KH × KW` taps in ONNX weight order.
+The watchdog uses the same dimensions to estimate work.
 
 The SMS input occupies 20,480 signed bytes, the largest stored tensor in this
 chain. The model has 6,784 INT8 weights and 26 INT32 biases. The longest
@@ -165,18 +169,7 @@ reduction has 640 products, giving a conservative pre-bias magnitude bound of
 10,485,760 for signed INT8 operands. The largest absolute quantized bias in the
 one-epoch test export was 64,375, leaving ample INT32 headroom. Flatten preserves
 element count. The banked scheduler selects lanes with nonzero assigned work,
-which permits a final Linear with only two outputs. End-to-end lane masking and
-physical memory mapping for this model still require verification.
-
-A general hardware extension would carry kernel height/width, per-axis stride
-and padding through `Window`, the shared scalar `WindowControl` descriptors and
-`ConvLaneTraversal`. Buffered convolution needs row slots sized by kernel
-height and separate horizontal tap limits. Parameter addressing in
-`StoredConv` and `NodeBuilder` must use `IC × KH × KW`. These paths currently
-use a single kernel size in their address increments, wrap points or storage
-dimensions. Verify rectangular address sequences including padding, wraparound
-and stalls, then compare node and whole-model outputs at P=1/2/4 against the
-same integer cohort and rerun square-kernel regressions.
+which permits a final Linear with only two outputs.
 
 ## Stream and memory contracts
 

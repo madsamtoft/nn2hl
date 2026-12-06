@@ -9,6 +9,11 @@ class PoolAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "pooling address traversal"
 
   private val cases = Seq(
+    ("1x160 input with 1x5 kernel", PoolWindow(Seq(2, 1, 160), Seq(1, 5), Seq(1, 2), Seq(0, 2, 0, 2), 8), 160),
+    ("1x80 input with 1x3 kernel", PoolWindow(Seq(2, 1, 80), Seq(1, 3), Seq(1, 2), Seq(0, 1, 0, 1), 8), 80),
+    ("8x12 input with 2x3 kernel", PoolWindow(Seq(2, 8, 12), Seq(2, 3), Seq(1, 2), Seq(0, 0, 0, 0), 8), 96),
+    ("12x8 input with 3x2 kernel", PoolWindow(Seq(2, 12, 8), Seq(3, 2), Seq(2, 1), Seq(0, 0, 0, 0), 8), 96),
+    ("8x8 input with 3x3 kernel", PoolWindow(Seq(2, 8, 8), Seq(3, 3), Seq(1, 1), Seq(1, 1, 1, 1), 8), 64),
     ("overlapping rectangular windows and spaced channels", PoolWindow(Seq(3, 4, 5), Seq(3, 2), Seq(1, 1), Seq(1, 2, 0, 1), 8), 32),
     ("strides larger than the kernel", PoolWindow(Seq(2, 5, 7), Seq(2, 3), Seq(3, 4), Seq(0, 0, 1, 2), 8), 35),
     ("singleton dimensions and a stride equal to capacity", PoolWindow(Seq(1, 1, 1), Seq(1, 1), Seq(1, 1), Seq(0, 0, 0, 0), 8), 1),

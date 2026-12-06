@@ -107,13 +107,7 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
     //   [5, 6, 8, 9] -> 5 + 9 = 14
 
     test(new generator.StoredConv(
-      inChannels = 1,
-      outChannels = 1,
-      height = 3,
-      width = 3,
-      kernelSize = 2,
-      stride = 1,
-      padding = 0,
+      window = control.Window(1, 1, 3, 3, 2, 1, 0),
       weightFile = weightFile,
       biasFile = biasFile
     )).withAnnotations(testutil.SimulationBackend.select(Seq(
