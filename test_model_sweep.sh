@@ -7,7 +7,7 @@ usage() {
 Usage: ./test_model_sweep.sh [MAKE_VARIABLE=value ...]
 
 Environment (space-separated lists):
-  MODELS         Default: "mnist small_resnet gan simple_mnist mlp denoising_cnn"
+  MODELS         Default: "mnist small_resnet gan simple_mnist mlp denoising_cnn housing_mlp sms_cnn"
   PARALLELISMS   Default: "32 16 8 4 2 1"
   DUALPORTS      Default: "true false" (true/P=1 is skipped)
   PIPELININGS    Default: "1 0"
@@ -39,7 +39,7 @@ for argument in "$@"; do
 done
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-read -r -a models <<< "${MODELS-mnist small_resnet gan simple_mnist mlp denoising_cnn}"
+read -r -a models <<< "${MODELS-mnist small_resnet gan simple_mnist mlp denoising_cnn housing_mlp sms_cnn}"
 read -r -a parallelisms <<< "${PARALLELISMS-32 16 8 4 2 1}"
 read -r -a dualports <<< "${DUALPORTS-true false}"
 read -r -a pipelinings <<< "${PIPELININGS-1 0}"

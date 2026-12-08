@@ -7,7 +7,7 @@ usage() {
 Usage: ./model_sweep.sh [MAKE_VARIABLE=value ...]
 
 Environment (space-separated lists):
-  MODELS         Default: "mnist small_resnet gan simple_mnist mlp denoising_cnn"
+  MODELS         Default: "mnist small_resnet gan simple_mnist mlp denoising_cnn housing_mlp sms_cnn"
   PARALLELISMS   Default: "32 16 8 4 2 1"
   DUALPORTS      Default: "true false" (true/P=1 is skipped)
   PIPELININGS    Default: "1 0"
@@ -39,7 +39,7 @@ for argument in "$@"; do
 done
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-read -r -a models <<< "${MODELS-mnist small_resnet gan simple_mnist mlp denoising_cnn}"
+read -r -a models <<< "${MODELS-mnist small_resnet gan simple_mnist mlp denoising_cnn housing_mlp sms_cnn}"
 read -r -a parallelisms <<< "${PARALLELISMS-32 16 8 4 2 1}"
 read -r -a dualports <<< "${DUALPORTS-true false}"
 read -r -a pipelinings <<< "${PIPELININGS-1 0}"
@@ -120,7 +120,7 @@ for dualport in "${dualports[@]}"; do
                 log="$LOG_DIR/$name.log"
                 # Also avoid overwrites if an axis accidentally contains duplicates.
                 [[ ! -e $log ]] || die "Duplicate configuration: $name"
-                command=(make fpga-build "$@" "MODEL=$model" "QUANT_MODEL=$quantized" "FPGA_THREADS=8"
+                command=(make fpga-build "$@" "MODEL=$model" "QUANT_MODEL=$quantized" "FPGA_THREADS=6"
                     "PARALLELISM=$p" "DUALPORT=$dualport" "PIPELINING=$pipelining")
                 printf '=== Starting %s at %s ===\n' "$name" "$(date -Iseconds)"
                 printf 'Command:' > "$log"
