@@ -363,7 +363,7 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
     state === execute && stageFinished && stageIndex === (plan.stages.size - 1).U)
   io.status.stage := stageIndex
   io.status.sourceIsB := fabric.io.sourceIsB
-  io.status.stageStarted := state === launch && fabric.io.configure.fire
+  io.status.stageStarted := state === launch && launchAccepted
   io.status.stageFinished := state === execute && stageFinished
   metrics.foreach { m => StageMeasurements.report(io.status, parallelism, m.laneInput.toSeq,
     m.laneOutput.toSeq, m.physicalReads, m.readStall, m.writeStall, m.readConflict) }

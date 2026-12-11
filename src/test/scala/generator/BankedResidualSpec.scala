@@ -7,7 +7,7 @@ import control.StorageLayout
 import generator.{BankedModelExecutor, SchedulingPlan}
 import java.nio.file.Paths
 import org.scalatest.flatspec.AnyFlatSpec
-import testutil.TestUtils.{clampSigned, divideRoundEven, sendTensor}
+import testutil.TestUtils.{clampSigned, divideRoundEven, receiveTensor, sendTensor}
 
 class BankedResidualSpec extends AnyFlatSpec with ChiselScalatestTester {
   private val q = QuantizedTensorSpec("input", "int8", 8, true, 1.0, 0)
@@ -22,9 +22,14 @@ class BankedResidualSpec extends AnyFlatSpec with ChiselScalatestTester {
                     chain: Boolean = true, dual: Boolean = false,
                     pipelining: Boolean = config.MemoryPipelining.enabled): Unit = {
     val plan = SchedulingPlan.build(model, chainOperators = chain)
-    test(new BankedModelExecutor(model, p, NumericalPrecision.Default, chainOperators = chain,
-      dualPortActivation = dual, pipelining = pipelining))
-      .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+    class DrainProbe extends BankedModelExecutor(model, p, NumericalPrecision.Default, chainOperators = chain,
+      dualPortActivation = dual, pipelining = pipelining) {
+      val drained = IO(Output(Bool()))
+      val readBusy = IO(Output(Bool()))
+      drained := selectedDrained
+      readBusy := fabric.io.readBusy || skip.get.io.readBusy
+    }
+    test(new DrainProbe).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
       dut.clock.setTimeout(0)
       dut.io.in.valid.poke(false.B); dut.io.out.ready.poke(false.B)
       dut.clock.step()
@@ -38,10 +43,25 @@ class BankedResidualSpec extends AnyFlatSpec with ChiselScalatestTester {
         var received = 0
         var cycles = 0
         var finished = Vector.empty[Int]
+        var activeStage = Option.empty[Int]
+        var sourceIsB = false
         var previous: Option[(Vector[BigInt], Vector[Boolean], Boolean)] = None
         while (received < expected.size && cycles < 20000) {
-          if (dut.io.status.stageFinished.peek().litToBoolean)
-            finished :+= dut.io.status.stage.peek().litValue.toInt
+          val index = dut.io.status.stage.peek().litValue.toInt
+          if (dut.io.status.stageStarted.peek().litToBoolean) {
+            assert(activeStage.isEmpty && index == finished.size)
+            dut.io.status.sourceIsB.expect(sourceIsB.B)
+            activeStage = Some(index)
+          }
+          if (dut.io.status.stageFinished.peek().litToBoolean) {
+            assert(activeStage.contains(index), s"Stage $index finished at cycle $cycles without its start")
+            dut.drained.expect(true.B)
+            dut.readBusy.expect(false.B)
+            if (!plan.stages(index).skipOnly) sourceIsB = !sourceIsB
+            dut.io.status.sourceIsB.expect(sourceIsB.B)
+            finished :+= index
+            activeStage = None
+          }
           val ready = cycles % 5 == 0
           dut.io.out.ready.poke(ready.B)
           if (dut.io.out.valid.peek().litToBoolean) {
@@ -63,6 +83,104 @@ class BankedResidualSpec extends AnyFlatSpec with ChiselScalatestTester {
         assert(received == expected.size)
         dut.io.out.ready.poke(false.B)
         dut.clock.step(3)
+      }
+    }
+  }
+
+  // Stall the final mirrored handshake at one real memory ingress. Both
+  // endpoints see the same transfer. Memory commit and executor state are
+  // observed directly and receive no test overrides.
+  private class CompletionProbe(model: QuantizedModel, p: Int, piped: Boolean)
+      extends BankedModelExecutor(model, p, NumericalPrecision.Default,
+        dualPortActivation = piped, pipelining = piped) {
+    require(plan.stages.head.saveToSkip && !plan.stages.head.skipOnly)
+    val holdLast = IO(Input(Vec(2, Bool())))
+    val acceptedMask = IO(Output(Vec(2, UInt(p.W))))
+    val addresses = IO(Output(Vec(2, chiselTypeOf(fabric.io.write.bits.address))))
+    val completed = IO(Output(Vec(2, Bool())))
+    val retained = IO(Output(Vec(2, Bool())))
+    retained(0) := primaryComplete.get
+    retained(1) := skipComplete.get
+    val drained = IO(Output(Bool()))
+    drained := selectedDrained
+    for ((memory, d) <- Seq(fabric, skip.get).zipWithIndex) {
+      val port = memory.io.write
+      when(state === execute && stageIndex === 0.U && holdLast(d) && port.bits.last) {
+        port.valid := false.B
+        writeDelivery match {
+          case Some(delivery) =>
+            (if (d == 0) delivery.io.primary else delivery.io.skip).ready := false.B
+          case None => stages.head.io.write.ready := false.B
+        }
+      }
+      acceptedMask(d) := Mux(port.fire, port.bits.enable.asUInt, 0.U)
+      addresses(d) := port.bits.address
+      completed(d) := memory.io.completed
+    }
+  }
+
+  for ((p, piped) <- Seq(2 -> false, 16 -> true)) {
+    it should s"retain mirrored completion in either order and on a common edge at P=$p" in {
+      val n = p + 1
+      val nodes = Seq(
+        RequantizeNode("save", "input", q.copy(tensor = "skip"), RequantizationParams(1)),
+        ReLUNode("main", "skip", "main"),
+        AddNode("add", q.copy(tensor = "main"), q.copy(tensor = "skip"), q.copy(tensor = "sum"), Seq(n)))
+      val input = Vector.tabulate(n)(i => BigInt(i - 1))
+      test(new CompletionProbe(fixture(nodes, Seq(n), Seq(n)), p, piped))
+        .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        dut.io.in.valid.poke(false.B)
+        dut.io.out.ready.poke(false.B)
+        for (blocked <- Seq(None, Some(0), Some(1))) {
+          dut.holdLast.zipWithIndex.foreach { case (hold, d) => hold.poke(blocked.contains(d).B) }
+          sendTensor(dut.clock, dut.io.in, input)
+          var tick = 0
+          while (!dut.io.status.stageStarted.peek().litToBoolean && tick < 200) {
+            dut.clock.step()
+            tick += 1
+          }
+          dut.io.status.stageStarted.expect(true.B)
+          dut.io.status.sourceIsB.expect(false.B)
+          dut.clock.step()
+          val pulses = Array.fill(2)(-1)
+          val written = Seq.fill(2)(scala.collection.mutable.ArrayBuffer.empty[BigInt])
+          tick = 0
+          while (pulses.contains(-1) && tick < 500) {
+            blocked.foreach { d =>
+              if (pulses(1 - d) >= 0 && tick == pulses(1 - d) + 3) dut.holdLast(d).poke(false.B)
+            }
+            dut.io.status.stage.expect(0.U)
+            for (d <- pulses.indices) {
+              dut.retained(d).expect((pulses(d) >= 0).B)
+              val mask = dut.acceptedMask(d).peek().litValue
+              for (lane <- 0 until p if mask.testBit(lane))
+                written(d) += dut.addresses(d)(lane).peek().litValue
+              if (dut.completed(d).peek().litToBoolean) {
+                assert(pulses(d) == -1)
+                pulses(d) = tick
+              }
+            }
+            dut.io.status.sourceIsB.expect((pulses(0) >= 0).B)
+            dut.io.status.stageFinished.expect(pulses.forall(_ >= 0).B)
+            if (pulses.forall(_ >= 0)) dut.drained.expect(true.B)
+            dut.clock.step()
+            tick += 1
+          }
+          assert(pulses.forall(_ >= 0))
+          blocked match {
+            case Some(d) => assert(pulses(d) > pulses(1 - d) + 3)
+            case None => assert(pulses(0) == pulses(1))
+          }
+          for (writes <- written) assert(writes.sorted == input.indices.map(BigInt(_)))
+          info(s"P=$p blocked=$blocked primary=${pulses(0)} skip=${pulses(1)}")
+          dut.io.status.stage.expect(1.U)
+          dut.io.status.stageStarted.expect(true.B)
+          dut.clock.step()
+          dut.retained.foreach(_.expect(false.B))
+          receiveTensor(dut.clock, dut.io.out, input.map(x => x + x.max(0)), 2000L, "mirrored completion")
+          dut.io.out.ready.poke(false.B)
+          dut.clock.step(3)
+        }
       }
     }
   }
