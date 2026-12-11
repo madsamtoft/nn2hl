@@ -273,7 +273,7 @@ Coverage retained and deliberate differences:
 - Flatten retains 100 original tensors / 810 element comparisons; Reshape retains
   110 / 1710. Each adds a five-value signed tensor. The new scalar helper checks
   valid, backpressure, exact values, lane masks and last on three held cycles and
-  on acceptance of every beat, including the final beat. Existing always-ready
+  on acceptance of every packet, including the final packet. Existing always-ready
   ordering/mask/final-transfer checks remain unchanged.
 - The executor keeps all P={1,2,4,8}, pooling=false/true and stalled/unstalled
   schedules: 16 schedules, 32 full inferences, 5792 input elements and 5120 exact
@@ -297,7 +297,7 @@ captured. FIRRTL replacement events captured all 67 → 31 simulation constructi
 in the executor's unchanged structural cases are separate from native builds.
 
 Focused follow-up regressions passed under the same Verilator/verification flags:
-`generator.ExecutionPlanSpec` (10 cases), `model.TensorViewSpec` (6 cases, including
+`generator.SchedulingPlanSpec` (10 cases), `model.TensorViewSpec` (6 cases, including
 its internal P/view variants), `testutil.SimulationBackendSpec` (2 cases) and
 `testutil.TensorTransferSpec` (4 cases). Report validation confirmed all 27 affected
 and 22 related current cases passed without skips/failures. `sbt ciDiscover` and

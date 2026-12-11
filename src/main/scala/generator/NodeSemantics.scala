@@ -55,39 +55,27 @@ object NodeSemantics {
     }
   }
 
+  def convolutionWindow(node: ConvNode, shape: Seq[Int]): Window = {
+    val a = node.attributes
+    require(shape.length == 3, "Expected input shape (C, H, W)")
+    require(node.weight.shape.length == 4 && node.weight.shape(1) == shape.head,
+      s"${node.name}: incompatible convolution weight shape")
+    require(a.kernelShape == node.weight.shape.drop(2), s"${node.name}: kernel and weight dimensions differ")
+    require(a.strides.length == 2, "Expected vertical and horizontal strides")
+    require(a.pads.length == 4 && a.pads.take(2) == a.pads.drop(2), "Conv padding must be symmetric per axis")
+    require(a.dilations == Seq(1, 1), "Dilation is not supported")
+    require(a.group == 1, "Grouped convolution is not supported")
+    val p = Window(shape.head, node.weight.shape.head, shape(1), shape(2),
+      a.kernelShape(0), a.kernelShape(1), a.strides(0), a.strides(1), a.pads(0), a.pads(1))
+    require(node.outputShape == Seq(p.outChannels, p.outputHeight, p.outputWidth), "Conv output shape mismatch")
+    p
+  }
+
   /** Model semantics are translated once; the layer knows only access patterns. */
   def accessPattern(node: ModelNode, input: TensorLayout): AccessPattern =
     node match {
       case n: ConvNode =>
-        val a = n.attributes
-
-        require(input.shape.length == 3, "Expected input shape (C, H, W)")
-        require(
-          a.kernelShape.length == 2 &&
-            a.kernelShape(0) == a.kernelShape(1),
-          "Only square kernels are supported"
-        )
-        require(
-          a.strides.length == 2 && a.strides(0) == a.strides(1),
-          "Only equal horizontal and vertical strides are supported"
-        )
-        require(
-          a.pads.length == 4 && a.pads.forall(_ == a.pads.head),
-          "Only symmetric padding is supported"
-        )
-        require(a.dilations == Seq(1, 1), "Dilation is not supported")
-        require(a.group == 1, "Grouped convolution is not supported")
-
-        Window(
-          inChannels = input.shape(0),
-          outChannels = n.weight.shape.head,
-          height = input.shape(1),
-          width = input.shape(2),
-          kernelSize = a.kernelShape.head,
-          stride = a.strides.head,
-          padding = a.pads.head,
-          parallelism = 1 // Placeholder
-        )
+        convolutionWindow(n, input.shape)
 
       case n: LinearNode =>
         Sequential(

@@ -25,9 +25,9 @@ content-matched comparison for a newly trained model. Supplemental
 
 ## Assignment and instantiation
 
-Previously every parallel stage instantiated G scalar `ExecutionStage` chains,
+Previously every parallel stage instantiated G scalar `StageScheduler` chains,
 including zero-work assignments; only Softmax used a single chain. The new
-`BankedExecutionStage.activeLaneIds` derives original logical IDs from the
+`BankedStageScheduler.activeLaneIds` derives original logical IDs from the
 existing schedules. C is the selected ID count; S remains G for parallel heads.
 The pre-existing scalar fallback retains its scalar traversal and stride 1.
 
@@ -41,7 +41,7 @@ The pre-existing scalar fallback retains its scalar traversal and stride 1.
 | Softmax | ID 0 | Original scalar, multi-pass normalization traversal |
 | Fused tails | Inherit the head's selected IDs | Tail consumes precisely that head chain's outputs |
 
-`DirectBankedExecutionStage` uses its original flat assignment even for its
+`DirectBankedStageScheduler` uses its original flat assignment even for its
 retained direct-Conv component path. Production banked Conv selects the buffered
 path in the unchanged wrapper. Selection never substitutes C into a power-of-two
 banking or traversal parameter. For example, ten Linear outputs at G=64 retain
@@ -66,7 +66,7 @@ chain. Per-lane output count/final assertions remain on every constructed chain.
 
 ## Modified sources and structural checks
 
-- `src/main/scala/generator/BankedExecutionStage.scala`: static selection, direct
+- `src/main/scala/generator/BankedStageScheduler.scala`: static selection, direct
   chain/queue replication, inactive ties and original-ID result packing.
 - `src/main/scala/generator/BufferedConvStage.scala`: selected compute owners and
   compact acceptance state with unchanged global controller/parameter arguments.
@@ -78,7 +78,7 @@ chain. Per-lane output count/final assertions remain on every constructed chain.
 - `docs/architecture.md`: maximum-parallelism and zero-work-chain semantics.
 
 The structural tests inspect instance declarations in pre-optimization CHIRRTL,
-including `ExecutionStage`, scalar arithmetic, fused tails, result queues and
+including `StageScheduler`, scalar arithmetic, fused tails, result queues and
 direct lane traversal. Small-P full executors retain global activation-bank and
 parameter-capacity checks. Higher-P count sweeps elaborate stages directly;
 complete generated MNIST hierarchies provide the high-P global-fabric evidence.

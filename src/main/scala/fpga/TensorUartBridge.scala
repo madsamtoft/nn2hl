@@ -4,7 +4,7 @@ import chisel3._
 import chisel3.util._
 import interfaces._
 
-/** Packs row-major bytes into beats, including a partial final beat. */
+/** Packs row-major bytes into packets, including a partial final packet. */
 class BytesToTensor(inputElements: Int, parallelism: Int) extends Module {
   require(inputElements > 0 && parallelism > 0)
   val io = IO(new Bundle {
@@ -72,7 +72,7 @@ class TensorToBytes(parallelism: Int) extends Module {
   }
 }
 
-/** Fixed-length request/response transport with only byte/beat-sized buffering.
+/** Fixed-length request/response transport with only byte/packet-sized buffering.
   * ModelExecutor owns the full input and output tensors. The host sends one input
   * tensor and waits for the entire UART response before beginning another.
   */
@@ -161,7 +161,7 @@ class TensorUartBridge(inputElements: Int, outputElements: Int, parallelism: Int
     sent := sent + 1.U
     when(expectedLast) {
       // The entire tensor was computed before draining. Keep its measurement
-      // locally while the model releases its final output beat.
+      // locally while the model releases its final output packet.
       when(!io.inferenceCycles.valid) { fault := true.B }
       cycleBytes := io.inferenceCycles.bits
       cycleByte := 0.U

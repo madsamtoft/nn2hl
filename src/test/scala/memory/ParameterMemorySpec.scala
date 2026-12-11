@@ -21,6 +21,19 @@ private class ParameterMemoryHarness(bits: Int, depth: Int, file: String) extend
   io.data := memory.io.data
 }
 
+private class DualReadParameterMemoryHarness(bits: Int, depth: Int, file: String) extends Module {
+  val io = IO(new Bundle {
+    val enable = Input(Vec(2, Bool()))
+    val address = Input(Vec(2, UInt(math.max(1, log2Ceil(depth)).W)))
+    val data = Output(Vec(2, UInt(bits.W)))
+  })
+  val memory = Module(new DualReadParameterMemory(bits, depth, file))
+  memory.io.clock := clock
+  memory.io.enable := io.enable
+  memory.io.address := io.address
+  io.data := memory.io.data
+}
+
 class ParameterMemorySpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "enabled synchronous parameter ROM"
 
@@ -32,6 +45,43 @@ class ParameterMemorySpec extends AnyFlatSpec with ChiselScalatestTester {
     val mixed = ((offset.toLong * 73) ^ (offset >>> 6) ^ 0xa55a39c7L) +
       (address >>> 12).toLong * 91
     BigInt(mixed) & ((BigInt(1) << bits) - 1)
+  }
+
+  it should "read two addresses in one edge and hold each disabled port independently" in {
+    val bits = 8
+    val depth = 4097
+    val directory = Path.of("build", "test-memory")
+    Files.createDirectories(directory)
+    val file = Files.createTempFile(directory, "dual-read-parameter-rom-", ".hex")
+    try {
+      Files.write(file, (0 until depth).map(a => f"${value(a, bits).toInt}%02x").asJava)
+      test(new DualReadParameterMemoryHarness(bits, depth, file.toString))
+        .withAnnotations(testutil.SimulationBackend.select(Seq(VerilatorBackendAnnotation))) { dut =>
+          val held = Array.fill[Option[BigInt]](2)(None)
+          val reads = Seq(
+            (Some(2), Some(7)),
+            (Some(4096), Some(0)),
+            (None, Some(4096)),
+            (Some(63), None),
+            (Some(4096), Some(4096)),
+            (Some(1), Some(4095)),
+            (None, None)
+          )
+          for ((a, b) <- reads) {
+            val addresses = Seq(a, b)
+            for ((address, port) <- addresses.zipWithIndex) {
+              dut.io.enable(port).poke(address.nonEmpty.B)
+              dut.io.address(port).poke(address.getOrElse(8191).U)
+              held(port).foreach(expected => dut.io.data(port).expect(expected.U))
+            }
+            dut.clock.step()
+            for ((address, port) <- addresses.zipWithIndex) {
+              address.foreach(row => held(port) = Some(value(row, bits)))
+              held(port).foreach(expected => dut.io.data(port).expect(expected.U))
+            }
+          }
+        }
+    } finally Files.deleteIfExists(file)
   }
 
   for ((bits, depth) <- Seq((8, 1), (32, 912), (8, 4097), (8, 65537),

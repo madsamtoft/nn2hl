@@ -16,9 +16,9 @@ Paths are relative to `src/main/scala/` unless marked repository root.
 | --- | --- |
 | QAT/export/extraction | `training/{train,quantization,export}.py`, `extract/` (root); `training/extract.py` is a compatibility entry point |
 | Model parsing, shapes, parameters | `model/ModelLoader.scala`, `ModelInference.scala`, `ModelNode.scala`, `QuantizedModel.scala` |
-| Layouts, access patterns, stages, capacity | `generator/ExecutionPlan.scala`, `NodeSemantics.scala` |
+| Layouts, access patterns, stages, capacity | `generator/SchedulingPlan.scala`, `NodeSemantics.scala` |
 | Stage scheduling and tensor lifetimes | `generator/ModelExecutor.scala`, `BankedModelExecutor.scala` |
-| Stage connections and output addresses | `generator/ExecutionStage.scala`, `BankedExecutionStage.scala`, `BufferedConvStage.scala`, `BankedReadDispatcher.scala`, `HardwareTensor.scala` |
+| Stage connections and output addresses | `generator/StageScheduler.scala`, `BankedStageScheduler.scala`, `BufferedConvStage.scala`, `BankedReadDispatcher.scala`, `HardwareTensor.scala` |
 | Operator construction/attribute validation | `generator/NodeBuilder.scala` |
 | Arithmetic | `operators/`, `operators/common/`, `config/HardwareConfig.scala` |
 | Tensor/parameter RAM | `memory/`, `src/main/resources/` (root) |
@@ -33,7 +33,7 @@ parsing, `NodeSemantics`, `NodeBuilder` and references; change only required lay
 
 ## Current execution constraints
 
-- `ExecutionPlan` requires one input/output and batch size 1. Scalar and banked
+- `SchedulingPlan` requires one input/output and batch size 1. Scalar and banked
   execution support a live A/B chain plus one nonoverlapping residual Skip tensor. Projection
   branches must fit one stored stage (one head plus activation/requantization
   and views). Other branch graphs require a tensor-lifetime allocator.
@@ -59,8 +59,8 @@ parsing, `NodeSemantics`, `NodeBuilder` and references; change only required lay
 
 ## Ping-pong execution
 
-`ExecutionPlan` groups operators at elaboration. P=1 `ModelExecutor` instantiates
-an `ExecutionStage` per group and activates one at a time:
+`SchedulingPlan` groups operators at elaboration. P=1 `ModelExecutor` instantiates
+an `StageScheduler` per group and activates one at a time:
 
 ```text
 MemA -> Conv -> ReLU -> Requantize -> MemB
@@ -105,7 +105,7 @@ View-only models drain loaded input without launching stages or swapping buffers
 
 Set `-Dnn2hl.chainOperators=false` for one stored stage per operator, or
 `-Dnn2hl.eliminateViews=false` for shape copies with chaining enabled.
-`ExecutionPlan.build`/`ModelExecutor` also accept explicit test arguments.
+`SchedulingPlan.build`/`ModelExecutor` also accept explicit test arguments.
 Incompatible capabilities keep a stored boundary; no runtime chain/layout
 selection is generated. Final drain reads the current source buffer.
 
@@ -150,6 +150,27 @@ fit the single-Skip lifetime and projection-stage limits above. `ModelLoader`, `
 reset, UART and pins belong to [FPGA integration](fpga.md#build-identity-ordering-and-programming);
 model-only simulation does not exercise that boundary.
 
+### Rectangular convolution
+
+Conv and MaxPool use independent kernel heights, widths and strides, including
+singleton axes. Conv requires unit dilation, one group and symmetric padding
+within each axis (top equals bottom, left equals right). MaxPool supports
+independent padding on all four sides.
+
+The scalar controller loads separate terminal tap coordinates and precomputed
+address increments for each stage. The parallel row cache keeps one slot per
+kernel row and reads kernel columns in order within each row. Parameter ROM
+addressing and MAC termination use `IC × KH × KW` taps in ONNX weight order.
+The watchdog uses the same dimensions to estimate work.
+
+The SMS input occupies 20,480 signed bytes, the largest stored tensor in this
+chain. The model has 6,784 INT8 weights and 26 INT32 biases. The longest
+reduction has 640 products, giving a conservative pre-bias magnitude bound of
+10,485,760 for signed INT8 operands. The largest absolute quantized bias in the
+one-epoch test export was 64,375, leaving ample INT32 headroom. Flatten preserves
+element count. The banked scheduler selects lanes with nonzero assigned work,
+which permits a final Linear with only two outputs.
+
 ## Stream and memory contracts
 
 ### Stream acceptance and reset
@@ -164,8 +185,9 @@ outstanding work; restart must not accept stale outputs.
 
 P=1 retains synchronous `TensorMemory` responses. P>1 has two activation buffers,
 each with P scalar banks or P/2 true dual-port banks when
-`nn2hl.dualPortActivation=true` (power-of-two P>=2). Capacity is unchanged;
-tensors are not replicated. Bank uses the low bank-count address bits, row the
+`nn2hl.dualPortActivation=true` (power-of-two P>=2). At every P, the host input
+starts in A and each buffer is sized for its largest scheduled tensor. Skip-only
+stages leave A/B ownership intact. Bank uses the low bank-count address bits, row the
 remaining bits. Each lane half uses a separate port of each dual-port bank.
 
 `BankedActivationMemory` reserves ordered transaction slots, arbitrates conflicts,

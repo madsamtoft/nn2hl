@@ -492,7 +492,7 @@ high-P reset/conflict coverage.
 
 Production Scala compilation passed in an isolated source snapshot. Exact
 `top.ModelTopTest` passes the saved vector for P16/dual/on, P32/dual/on and
-P16/dual/off, including strict provenance, output values, masks and final beat.
+P16/dual/off, including strict provenance, output values, masks and final packet.
 The preserved scalar controls use the same source and cohort. Detailed stage,
 lane, parameter and delivery lines are retained in each run log.
 

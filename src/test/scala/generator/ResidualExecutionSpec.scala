@@ -3,7 +3,7 @@ package model
 import chisel3._
 import chiseltest._
 import config.NumericalPrecision
-import generator.{ExecutionPlan, ExecutionStage, ModelExecutor}
+import generator.{SchedulingPlan, StageScheduler, ModelExecutor}
 import java.nio.file.{Files, Paths}
 import org.scalatest.flatspec.AnyFlatSpec
 import testutil.TestUtils.{clampSigned, divideRoundEven, sendTensor}
@@ -20,7 +20,7 @@ class ResidualExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
       Map("input" -> QuantizationParams(1.0, 0, "int8")), parameters)
 
   private def check(model: QuantizedModel, input: Seq[BigInt], expected: Seq[BigInt], chain: Boolean): Unit = {
-    val plan = ExecutionPlan.build(model, chainOperators = chain)
+    val plan = SchedulingPlan.build(model, chainOperators = chain)
     test(new ModelExecutor(model, 1, chainOperators = chain))
       .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
       dut.clock.setTimeout(0)
@@ -84,7 +84,7 @@ class ResidualExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
       assert(imported.input1.tensor == "skip" && imported.input1.scale == .5)
       assert(imported.input2.tensor == "main" && imported.input2.zeroPoint == -2)
       assert(imported.activation.contains("relu"))
-      val routed = ExecutionPlan.build(model).stages.last.head.node.asInstanceOf[AddNode]
+      val routed = SchedulingPlan.build(model).stages.last.head.node.asInstanceOf[AddNode]
       assert(routed.input1 == imported.input2 && routed.input2 == imported.input1)
       val values = Seq(-128, -127, -3, -1, 0, 1, 126, 127).map(BigInt(_))
       val expected = values.map { x =>
@@ -119,7 +119,7 @@ class ResidualExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
         RequantizeNode(s"$name/requantize", s"${name}_positive", q.copy(tensor = name), RequantizationParams(1.0 / 16)))
       val node = AddNode("add", q.copy(tensor = "main"), q.copy(tensor = "projection"), q.copy(tensor = "sum"), shape)
       val model = fixture(branch("projection") ++ branch("main") :+ node, Seq(1, 4, 4), shape, base.parameters)
-      val plan = ExecutionPlan.build(model, chainOperators = chain)
+      val plan = SchedulingPlan.build(model, chainOperators = chain)
       assert(plan.stages.head.skipOnly && plan.stages.head.saveToSkip)
       assert(plan.stages.head.nodes.last.node.outputTensor == node.input2.tensor)
       assert(plan.stages.head.nodes.last.node.isInstanceOf[RequantizeNode])
@@ -137,8 +137,8 @@ class ResidualExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
     val node = AddNode("add", q.copy(tensor = "main"), q.copy(tensor = "skip"), q.copy(tensor = "sum"), Seq(2))
     val model = fixture(Seq(RequantizeNode("save", "input", q.copy(tensor = "skip"), RequantizationParams(1)),
       RequantizeNode("main", "skip", q.copy(tensor = "main"), RequantizationParams(1)), node), Seq(2), Seq(2))
-    val stage = ExecutionPlan.build(model).stages.last
-    test(new ExecutionStage(model, stage, 1, NumericalPrecision.Default))
+    val stage = SchedulingPlan.build(model).stages.last
+    test(new StageScheduler(model, stage, NumericalPrecision.Default))
       .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
       dut.io.in.valid.poke(false.B)
       dut.io.out.ready.poke(false.B)

@@ -7,13 +7,13 @@ usage() {
 Usage: ./fpga_test_sweep.sh [MAKE_VARIABLE=value ...]
 
 Environment (space-separated lists):
-  MODELS         Default: "simple_mnist mnist mlp denoising_cnn gan small_resnet"
+  MODELS         Default: "mnist small_resnet gan simple_mnist mlp denoising_cnn housing_mlp sms_cnn"
   PARALLELISMS   Default: "1 2 4 8 16 32"
   DUALPORTS      Default: "true" (true/P=1 is skipped)
   PIPELININGS    Default: "0"
-  LOG_DIR        New output directory; default: build/fpga_test_sweep_<timestamp>_<id>
+  LOG_DIR        New output directory; default: logs/fpga_test_sweep_<timestamp>_<id>
 
-Defaults match model_sweep.sh. Uses make fpga-verify-existing, which programs
+Uses make fpga-verify-existing, which programs
 SRAM through make fpga-program-only and tests every existing reference vector.
 Never trains, extracts, generates references, elaborates, synthesizes or routes.
 Missing/incompatible builds or references fail that configuration.
@@ -43,10 +43,10 @@ for argument in "$@"; do
 done
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-read -r -a models <<< "${MODELS-simple_mnist mnist mlp denoising_cnn gan small_resnet}"
-read -r -a parallelisms <<< "${PARALLELISMS-1 2 4 8 16 32}"
-read -r -a dualports <<< "${DUALPORTS-true}"
-read -r -a pipelinings <<< "${PIPELININGS-0}"
+read -r -a models <<< "${MODELS-mnist small_resnet gan simple_mnist mlp denoising_cnn housing_mlp sms_cnn}"
+read -r -a parallelisms <<< "${PARALLELISMS-32 16 8 4 2 1}"
+read -r -a dualports <<< "${DUALPORTS-true false}"
+read -r -a pipelinings <<< "${PIPELININGS-1 0}"
 
 (( ${#models[@]} )) || die "No models selected"
 (( ${#parallelisms[@]} && ${#dualports[@]} && ${#pipelinings[@]} )) || die "Sweep axes must not be empty"
@@ -72,8 +72,8 @@ if [[ ${LOG_DIR+x} ]]; then
     mkdir -p -- "$(dirname -- "$LOG_DIR")"
     mkdir -- "$LOG_DIR"
 else
-    mkdir -p build
-    LOG_DIR=$(mktemp -d "build/fpga_test_sweep_$(date +%Y%m%d_%H%M%S)_XXXXXX")
+    mkdir -p logs
+    LOG_DIR=$(mktemp -d "logs/fpga_test_sweep_$(date +%Y%m%d_%H%M%S)_XXXXXX")
 fi
 SUMMARY="$LOG_DIR/summary.log"
 TABLE="$LOG_DIR/summary.tsv"

@@ -176,7 +176,7 @@ separates `model_output`, `cycle_count`, `after_response`; raw captures remain.
 
 | Event | P=1 | Banked P=2/4 |
 | --- | --- | --- |
-| Start at zero | Final input beat accepted/stored | `fabric.completed` in `waitLoad`, after physical input-write commit/ownership availability |
+| Start at zero | Final input packet accepted/stored | `fabric.completed` in `waitLoad`, after physical input-write commit/ownership availability |
 | Stop/freeze | Final `handler.write.completed` accepted destination write | Final-stage `fabric.completed`, after queued writes, reads and lane pipelines drain |
 
 Every rising edge after start through completion increments once: elapsed clock

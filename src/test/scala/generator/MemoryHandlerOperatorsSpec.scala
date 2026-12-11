@@ -1,7 +1,7 @@
 package model
 import chisel3._
 import chiseltest._
-import generator.{ExecutionPlan, ModelExecutor}
+import generator.{SchedulingPlan, ModelExecutor}
 import model._
 
 import java.nio.file.Files
@@ -40,7 +40,7 @@ class MemoryHandlerOperatorsSpec extends AnyFlatSpec with ChiselScalatestTester 
       for (withSoftmax <- Seq(false, true); p <- Seq(1, 2, 4)) {
         val model = if (withSoftmax) fixture(Seq(linear, requant, softmax, positive, tail), "output", 8)
                     else fixture(Seq(linear), "sums", 32)
-        if (withSoftmax) assert(ExecutionPlan.build(model).stages.map(_.nodes.size) == Vector(2, 3))
+        if (withSoftmax) assert(SchedulingPlan.build(model).stages.map(_.nodes.size) == Vector(2, 3))
         test(new ModelExecutor(model, p)).withAnnotations(testutil.SimulationBackend.select(Seq(WriteVcdAnnotation, VerilatorBackendAnnotation))) { dut =>
           dut.clock.setTimeout(0)
           dut.io.in.valid.poke(false.B)

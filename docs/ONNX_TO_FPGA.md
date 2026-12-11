@@ -38,7 +38,7 @@ Use `PARALLELISM=8`, not `P=8`. Make assignments have no spaces around `=`:
 | `MODEL=denoising_cnn` | `QUANT_MODEL=denoising_cnn_int8` | Image denoising |
 | `MODEL=gan` | `QUANT_MODEL=gan_generator_int8` | Generator: 100 noise values to a 28×28 image |
 
-All five training workflows use MNIST data. `MODEL=gan` selects its generator
+The five workflows in this table use MNIST data. `MODEL=gan` selects its generator
 for hardware; there is no `gan_int8` artifact. The registered standalone
 `gan_generator` and `gan_discriminator` names are not independent training tasks.
 The discriminator has unsupported LeakyReLU/Sigmoid operators. `small_resnet`

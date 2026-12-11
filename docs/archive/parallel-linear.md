@@ -19,7 +19,7 @@ replaces the Conv fallback; measurements below retain their original identity.
 `LaneTraversal` repeats the input sweep for each assigned neuron, marks the first
 and final features, and marks only the lane's final reduction as `last`. Empty
 lanes never start and allocate no parameter ROM. Tails still use the existing
-scalar `ExecutionStage` chain, including explicit Requantize and shape aliases;
+scalar `StageScheduler` chain, including explicit Requantize and shape aliases;
 stored stages remain selectable through the existing chaining/view switches.
 
 The existing `BankedReadDispatcher` reserves eight operands per lane, snapshots

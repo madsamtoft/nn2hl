@@ -5,7 +5,7 @@ import config.{HardwareConfig, NumericalPrecision}
 import HardwareConfig._
 import fpga.TensorUartBridge
 import model.ModelLoader
-import generator.ExecutionPlan
+import generator.SchedulingPlan
 
 class FPGATop(modelName: String, parallelism: Int, clockFrequencyHz: Int = 100000000, baudRate: Int = 115200,
               precision: NumericalPrecision = NumericalPrecision.fromSystemProperties,
@@ -19,8 +19,8 @@ class FPGATop(modelName: String, parallelism: Int, clockFrequencyHz: Int = 10000
   val UART1_TX = IO(Output(Bool()))
 
   private val metadata = ModelLoader.load(modelName)
-  private val execution = ExecutionPlan.build(metadata)
-  require(execution.input.bitWidth == 8 && execution.output.bitWidth == 8, "UART transport requires signed 8-bit model inputs and outputs")
+  private val schedulingPlan = SchedulingPlan.build(metadata)
+  require(schedulingPlan.input.bitWidth == 8 && schedulingPlan.output.bitWidth == 8, "UART transport requires signed 8-bit model inputs and outputs")
   require(metadata.inputs.length == 1 && metadata.outputs.length == 1, "FPGATop requires one input and one output tensor")
 
   private def elements(shape: Seq[Int]): Int = {

@@ -239,7 +239,7 @@ bypasses saved response storage when unstalled and selects the saved primary and
 skip operands when held (lines 95–104, 148–151).
 [ModelExecutor.scala:87](/home/mads/Projects/nn2hl/src/main/scala/generator/ModelExecutor.scala:87)
 connects those operands directly to
-[ExecutionStage.scala:55](/home/mads/Projects/nn2hl/src/main/scala/generator/ExecutionStage.scala:55).
+[StageScheduler.scala:55](/home/mads/Projects/nn2hl/src/main/scala/generator/StageScheduler.scala:55).
 The held-response registers only protect stalls; they are not mandatory input
 pipeline stages. DOA_REG=DOB_REG=0 on the measured activation BRAM, giving the
 2.125 ns clock-to-output contribution. BRAM's synchronous read establishes the
@@ -272,7 +272,7 @@ Source dependencies are:
 - [ModelExecutor.scala:83](/home/mads/Projects/nn2hl/src/main/scala/generator/ModelExecutor.scala:83):
   stage/state selection; lines 139–145 select the shared request, ready and write
   stream using repeated conditional assignments.
-- [ExecutionStage.scala:50](/home/mads/Projects/nn2hl/src/main/scala/generator/ExecutionStage.scala:50)
+- [StageScheduler.scala:50](/home/mads/Projects/nn2hl/src/main/scala/generator/StageScheduler.scala:50)
   and lines 86–88: combinational active gating at the stream boundaries.
 - [Requantize.scala:45](/home/mads/Projects/nn2hl/src/main/scala/operators/Requantize.scala:45):
   `arithmeticReady = !validReg || io.out.ready` and
@@ -340,7 +340,7 @@ have an elastic input register and arithmetic-result register
 ([Requantize.scala:28](/home/mads/Projects/nn2hl/src/main/scala/operators/Requantize.scala:28),
 lines 40–63), but these do not precede residual Add's multipliers. The optional
 result-delivery plan only considers Requantize nodes
-([ExecutionStage.scala:10](/home/mads/Projects/nn2hl/src/main/scala/generator/ExecutionStage.scala:10));
+([StageScheduler.scala:10](/home/mads/Projects/nn2hl/src/main/scala/generator/StageScheduler.scala:10));
 enabling generic memory pipelining is not evidence that the Add cone is split.
 
 The build also ends with `Unexpected sequential clock ... stage_11/add/primaryProduct/CLK`.
@@ -357,7 +357,7 @@ an active register clock.
 
 ## D. Optimization recommendations
 
-The rankings below prioritize preserving accepted-beat behavior and cycle counts.
+The rankings below prioritize preserving accepted-packet behavior and cycle counts.
 Expected effects are hypotheses until a candidate is synthesized and routed.
 
 | Priority | Isolated change and source | Timing mechanism | Complexity and risk | Resource and cycle effects |
@@ -405,7 +405,7 @@ remove the measured Add arithmetic. Generic placement directives or floorplannin
 cannot be claimed to recover the 5.6 ns deficit, especially after the baseline's
 existing physical optimization and absence of congestion hotspots.
 
-P implications are explicit: `ExecutionStage.scala:56` permits residual Add only
+P implications are explicit: `StageScheduler.scala:56` permits residual Add only
 at P=1; this model currently cannot establish residual P=2/P=32 support. Local Add
 mapping changes do not change that restriction or the banked executor. P=1
 ModelExecutor changes can stay in its scalar branch. `TensorMemory` is scalar,
@@ -442,7 +442,7 @@ its own synthesis and implementation.
 | Experiment | Minimum verification before vendor implementation | Initial screen | Required validation and comparison |
 |---|---|---|---|
 | Add mapping preference only | `sbt compile`; `make test-operators`; focused `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly model.ResidualExecutionSpec"`; saved `make test-nodes MODEL=small_resnet PARALLELISM=1` and `make test-model MODEL=small_resnet PARALLELISM=1` | Candidate synthesis: verify Add DSP cascade removal, LUT/carry depth, exact widths and resources. Synthesis timing can reject a clearly poor mapping; it cannot accept closure | Place promising candidate, then route. Compare both primary and Skip Add paths, all other path families, WNS/TNS/failing endpoints, LUT/FF/DSP/BRAM and saved-vector execution/transaction cycles |
-| Exact INT8 product tables, only if needed | Same checks; exhaustive 256 values per product and all 65,536 operand pairs for each of the three model coefficient sets, plus existing INT16/32, zero-point, ties and stalled-beat coverage | Synthesis must confirm compact lookup inference with full product precision, no unintended synchronous ROM latency, and acceptable LUT/mux/carry cost | Placement then route required; same baseline metrics. Reject a gain confined to one Add or a resource/depth regression hidden by the global worst path |
+| Exact INT8 product tables, only if needed | Same checks; exhaustive 256 values per product and all 65,536 operand pairs for each of the three model coefficient sets, plus existing INT16/32, zero-point, ties and stalled-packet coverage | Synthesis must confirm compact lookup inference with full product precision, no unintended synchronous ROM latency, and acceptable LUT/mux/carry cost | Placement then route required; same baseline metrics. Reject a gain confined to one Add or a resource/depth regression hidden by the global worst path |
 | Shared scalar stage-ready/output selection | `sbt compile`; `testOnly model.ResidualExecutionSpec model.SequentialExecutionSpec model.MemoryHandlerOperatorsSpec generator.DirectMemoryReadSpec`; saved node/model checks; controller/planner suites for changed logic | Synthesis inspects decode, priority depth, fanout and inferred read-address gates. Estimated WNS is weak evidence because the baseline is 87% routing here | Placement/routing essential. Compare targeted `stageIndex`→A/B address and Skip data paths, ready/stall/reset behavior, commit fences, stage completion and identical cycle counts |
 | Enabled-read inference, isolated from mux changes | `sbt compile`; `testOnly memory.TensorMemoryTest generator.DirectMemoryReadSpec model.MemoryHandlerOperatorsSpec model.ResidualExecutionSpec`; saved node/model checks | Confirm port B EN/address inference, removal of late address-hold mux, BRAM count and unchanged one-cycle response. Never accept a latency change hidden by valid masking | Route, compare BRAM address endpoints and any moved data/enable endpoint, plus switching implications and exact outputs/cycles |
 | ROM response selection, only if Conv violation persists | `sbt compile`; `testOnly memory.ParameterMemorySpec generator.StoredConvSpec generator.SharedConvSpec`; operators and saved nodes/model; relevant P=2/4 shared Conv/Linear model regressions | Synthesis confirms bank tag/mux structure and enabled output hold, including the partial bank | Placement/routing required for ROM→DSP B-pin setup. Compare all ROM users and DSP input register configuration, not just total path delay |

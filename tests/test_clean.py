@@ -93,9 +93,6 @@ class CleanTest(unittest.TestCase):
                     f'project/nn_{model}.xpr', f'project/nn_{model}.runs/synth_1/runme.log',
                     f'project/nn_{model}.runs/impl_1/routed.dcp', f'nn_{model}.bit',
                     'build-receipt.txt', 'clock-ip/clock.xci', '.Xil/cache', 'reports/timing.rpt')]
-                names += [f'build/fpga-verification/old/{model}/p{p}/{name}' for name in (
-                    'rtl/ShengtengMiniTop.sv', 'rtl/identity.json', 'vivado/board/old.bit',
-                    'vivado/board/project/old.xpr', 'result.json', 'uart/tx.bin', 'stage.log')]
             # Earlier non-project/OOC flow and model-independent outputs.
             names += [f'vivado/build/{model}/ooc/post_synth.dcp']
         names += ['artifacts/gan_checkpoint.pt', 'artifacts/gan_exports.json',
@@ -228,12 +225,11 @@ class CleanTest(unittest.TestCase):
                    'generated/fpga/gan_generator_int8/p1/ShengtengMiniTop.sv',
                    'verification/vectors/mnist_int8/reference.json',
                    'vivado/build/gan_generator_int8/p4/board/project/nn_gan.xpr',
-                   'build/fpga-verification/new/summary.md', 'vivado/messages/errors.txt',
-                   'vivado/vivado_pid123.str', '.Xil/cache', '.ruff_cache/cache')
+                   'vivado/messages/errors.txt', 'vivado/vivado_pid123.str', '.Xil/cache', 
+                   '.ruff_cache/cache')
         visible = ('vivado/rtl/custom.sv', 'src/main/resources/ParameterMemory.v',
                    'vivado/clocking/async_io.tcl', 'tests/fixtures/weights.hex',
-                   'vivado/build/README.md', 'build/README.md',
-                   'generated/README.md', 'verification/vectors/README.md')
+                   'vivado/build/README.md', 'generated/README.md', 'verification/vectors/README.md')
         for expected, names in ((0, ignored), (1, visible)):
             for name in names:
                 result = subprocess.run(['git', '-C', str(self.root), 'check-ignore', '--no-index', '-q', name])

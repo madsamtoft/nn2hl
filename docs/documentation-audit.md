@@ -20,9 +20,9 @@ historical observations; they are not current operating instructions.
 | `docs/fpga-numerical-debug.md` | Archive | `docs/archive/fpga-numerical-debug.md`; measurements and original experiment scope retained |
 | `docs/fpga-toolchain-validation.md` | Archive | `docs/archive/fpga-toolchain-validation.md`; measurements and original experiment scope retained |
 | `docs/fpga-uart-echo-mini.md` | Remove | fpga.md (supported UART/clock/reset contract); the removed document is a retired procedure with simulation scope, not a physical inference result |
-| `docs/fpga-uart-heartbeat-mini-pll.md` | Archive | `docs/archive/fpga-uart-heartbeat-mini-pll.md`; measurements and original experiment scope retained |
-| `docs/fpga-uart-heartbeat-mini.md` | Archive | `docs/archive/fpga-uart-heartbeat-mini.md`; measurements and original experiment scope retained |
-| `docs/fpga-uart-heartbeat.md` | Archive | `docs/archive/fpga-uart-heartbeat.md`; measurements and original experiment scope retained |
+| `docs/fpga-uart-heartpacket-mini-pll.md` | Archive | `docs/archive/fpga-uart-heartpacket-mini-pll.md`; measurements and original experiment scope retained |
+| `docs/fpga-uart-heartpacket-mini.md` | Archive | `docs/archive/fpga-uart-heartpacket-mini.md`; measurements and original experiment scope retained |
+| `docs/fpga-uart-heartpacket.md` | Archive | `docs/archive/fpga-uart-heartpacket.md`; measurements and original experiment scope retained |
 | `docs/fpga-verification-history.md` | Merge | fpga.md (physical validation) and archive/README.md (capture index) |
 | `docs/fpga.md` | Update | `docs/fpga.md` |
 | `docs/functional-robustness.md` | Archive | `docs/archive/functional-robustness.md`; measurements and original experiment scope retained |

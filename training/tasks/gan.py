@@ -78,7 +78,7 @@ def train_gan(networks, loader, device, epochs, learning_rate, output_dir, max_b
 class GANTask:
     def networks(self, model, name, example_input):
         if not isinstance(model, GAN):
-            raise ValueError("GAN training requires both networks; use --model gan --dataset mnist")
+            raise ValueError("GAN training requires both networks; use --model gan")
         return {
             "generator": Network("gan_generator", model.generator, torch.zeros(1, 100)),
             "discriminator": Network("gan_discriminator", model.discriminator, example_input, export=False),

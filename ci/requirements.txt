@@ -8,3 +8,4 @@ pyserial==3.5
 Pillow==13.0.0
 torch==2.13.0
 torchvision==0.28.0
+scikit-learn==1.9.1

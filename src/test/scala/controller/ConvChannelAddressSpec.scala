@@ -14,8 +14,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import java.nio.file.{Files, Path}
 
 /** One input channel, two output channels, K=2, H=W=4, stride=1, padding=0.
-  * Each output channel has nine values. This explicit writer reserves sixteen
-  * addresses per channel: channel 0 uses 0..8, channel 1 uses 16..24.
+  * Each output channel has nine values, packed at addresses 0..8 and 9..17.
   * WindowControl supplies the physical write address; the harness has no output
   * channel or position counter. ModelExecutor uses the same controller output.
   */
@@ -59,7 +58,7 @@ class ConvChannelAddressHarness(weightFile: String, biasFile: String) extends Mo
   val read = handler.io.read.out
   window.io.traversal.advance := handler.io.read.advance
 
-  val conv = Module(new generator.StoredConv(1, 2, 4, 4, 2, 1, 0, weightFile, biasFile))
+  val conv = Module(new generator.StoredConv(pattern, weightFile, biasFile))
   conv.io.in <> read
   io.tapFire := read.fire
   io.inputAddress := RegEnable(window.io.traversal.request.address(0), handler.io.read.advance)
@@ -68,7 +67,7 @@ class ConvChannelAddressHarness(weightFile: String, biasFile: String) extends Mo
   io.endGroup := read.bits.endGroup
   io.lastTap := read.bits.last
 
-  // The handler owns actual A/B RAM; this observation mirror also checks unwritten gaps.
+  // The handler owns actual A/B RAM; this observation mirror also checks untouched addresses.
   val outputMemory = RegInit(VecInit(Seq.fill(32)((-1).S(32.W))))
   val done = RegInit(false.B)
   val writeAddress = window.io.output.address // The actual controller owns output ordering.
@@ -80,7 +79,7 @@ class ConvChannelAddressHarness(weightFile: String, biasFile: String) extends Mo
   conv.io.out.ready := io.acceptOutput && !done && handler.io.write.stream.ready
   io.outputValid := conv.io.out.valid
   io.writeEnable := conv.io.out.fire
-  io.outputChannel := writeAddress / 16.U
+  io.outputChannel := writeAddress / (pattern.outputHeight * pattern.outputWidth).U
   io.writeAddress := writeAddress
   io.writeData := conv.io.out.bits.data(0)
   io.done := done
@@ -109,7 +108,7 @@ class ConvChannelAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
     path
   }
 
-  it should "repeat input addresses for both filters and start the second output plane at 16" in {
+  it should "repeat input addresses for both filters and start the second output plane at 9" in {
     val weights = hex(Seq.fill(4)(1) ++ Seq.fill(4)(2), 8)
     val biases = hex(Seq(0, 0), 32)
     try {
@@ -135,7 +134,7 @@ class ConvChannelAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
             yield (oy + ky) * 4 + ox + kx
           val firstChannel = Seq(10, 14, 18, 26, 30, 34, 42, 46, 50)
           val expectedValues = firstChannel ++ firstChannel.map(_ * 2)
-          val expectedWrites = (0 until 9) ++ (16 until 25)
+          val expectedWrites = 0 until 18
           var taps = 0
           var writes = 0
           var cycles = 0
@@ -169,8 +168,7 @@ class ConvChannelAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
             dut.io.inspectAddress.poke(address.U)
             dut.io.inspectData.expect(stored.getOrElse(address, -1).S)
           }
-          // The gap 9..15 remains untouched; channel 1 starts after address 15.
-          info("Verified 72 input taps and 18 writes: channel 0 at 0..8, channel 1 at 16..24")
+          info("Verified 72 input taps and 18 writes: channel 0 at 0..8, channel 1 at 9..17")
         }
     } finally {
       Files.deleteIfExists(weights)

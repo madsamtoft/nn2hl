@@ -28,13 +28,13 @@ no reference computation or tolerance is added to Scala.
 | Scenario | Previous complete-model coverage | New coverage |
 | --- | --- | --- |
 | Input loading | Contiguous valid, unbounded readiness wait | Seeded 0–3-clock bubbles; bounded readiness waits |
-| Delayed readiness | Respected implicitly | Present next inference's first beat while previous final output is held; keep valid/data/metadata stable until acceptance |
+| Delayed readiness | Respected implicitly | Present next inference's first packet while previous final output is held; keep valid/data/metadata stable until acceptance |
 | Output stalls | No sustained injected stalls | Hold every response 17–25 clocks, final response 37–45 clocks |
 | Repeated inference | Depends on requested vector count | Two completed inferences without reset, followed immediately by a third inference aborted at its final response |
 | Reset | Startup only | Cancel partial loading, loaded active inference, and a stalled final response after earlier outputs have been accepted |
 | Reload after reset | Not deliberately exercised | Check no output during a 13-clock reset-recovery guard or input reload; verify the next complete result exactly |
 | Final packets | Saved shape only | MNIST has 10 outputs; saved pooling fixture has 63, giving partial final packets at P=2/4 |
-| Extra/stale outputs | Immediate idle check | Exact beat scoreboard plus 17-clock ready-high quiescence check after final completion |
+| Extra/stale outputs | Immediate idle check | Exact packet scoreboard plus 17-clock ready-high quiescence check after final completion |
 | Progress failure | Output wait watchdog | All input/drain clocks, computation polling, stalls and recovery guards bounded; four direct helper regressions exercise failure paths |
 
 The scoreboard checks accepted output order, data, packed lane masks and final
@@ -78,14 +78,14 @@ every step, including clocks accepting outputs. These checks add no clocks.
 The ordinary model test retains its fallback-aware execution bound.
 
 Stress loading has the same input bound. Each drain has the conservative scalar
-model bound times two, plus 4096 clocks and 64 clocks per output beat for the
+model bound times two, plus 4096 clocks and 64 clocks per output packet for the
 explicit stalls. Only initial computation is polled in batches of at most 1024
-clocks, with input invalid and output backpressured so no beat can be accepted
+clocks, with input invalid and output backpressured so no packet can be accepted
 unobserved. Subsequent responses and all holds are checked one clock at a time.
 Reset/recovery and completion guards have fixed finite bounds.
 
 Failure messages identify model, P, schedule seed (or `unstressed` and vector
-index), phase, elapsed/budget clocks, accepted beat counts, and interface
+index), phase, elapsed/budget clocks, accepted packet counts, and interface
 valid/ready, data, lane masks and final flags. Stress messages also report the
 number of accepted final markers. The ordinary drain clue carries the complete
 input count. These are transaction diagnostics, not private RTL probes.
@@ -164,7 +164,7 @@ are checked against the requested baseline by the saved matrix runner.
 No reproducible production hardware defect was discovered. No production Scala,
 RTL resources, arithmetic, quantization, scheduling, banking or FPGA constraints
 were modified. An initial test-driver budget failure was corrected by batching
-only initial computation rather than adding a 1024-clock wait per output beat;
+only initial computation rather than adding a 1024-clock wait per output packet;
 it was not a hardware defect or a relaxed numerical check.
 
 ## Remaining functional verification gaps

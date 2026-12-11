@@ -75,7 +75,8 @@ class ModelTopTest extends AnyFlatSpec with ChiselScalatestTester with Matchers 
 
     test(new ModelTop(modelName, parallelism))
       .withAnnotations(testutil.SimulationBackend.select(Seq(
-        VerilatorBackendAnnotation
+        VerilatorBackendAnnotation,
+        WriteVcdAnnotation
       ))) { dut =>
 
         dut.clock.setTimeout(0)

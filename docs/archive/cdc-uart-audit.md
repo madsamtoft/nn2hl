@@ -22,32 +22,32 @@ unverified; simulation and routing cannot establish it.
 | Component | Decision | Reason / maintained coverage |
 | --- | --- | --- |
 | `fpga/Uart.scala`: timing, RX, TX | Keep | Production 8N1 transport; two existing RX stages, midpoint sampling, framing/overrun pulses and final-stop completion. |
-| `fpga/TensorUartBridge.scala`: packer, serializer, bridge | Keep | Production byte/beat buffers, partial lanes, counted tensors, faults and transaction rearming. |
+| `fpga/TensorUartBridge.scala`: packer, serializer, bridge | Keep | Production byte/packet buffers, partial lanes, counted tensors, faults and transaction rearming. |
 | `top/FPGATop.scala`, `ModelTop.scala` | Keep | Model integration and asynchronous-assert/two-edge reset release. |
 | `top/ShengtengProTop.scala`, `fpga/ClockGenerator.scala`, `FpgaClockGenerator.v` | Keep | Current Pro pins, active-low reset conversion and vendor PLL boundary. |
-| `top/UartHeartbeatTop.scala`, `top/UartHeartbeatSpec.scala` | Retain temporarily | Minimal independent native-50 MHz TX diagnostic; exact waveform, cadence, RX independence and reset cancellation are distinct coverage. Physical TX is unresolved. |
+| `top/UartHeartpacketTop.scala`, `top/UartHeartpacketSpec.scala` | Retain temporarily | Minimal independent native-50 MHz TX diagnostic; exact waveform, cadence, RX independence and reset cancellation are distinct coverage. Physical TX is unresolved. |
 | `fpga/Uart50MHzSpec.scala` | Consolidate | One valid-frame test at divisor 434; fold this exact case into focused UART core coverage including the production divisor 868. |
 | `scripts/fpga_uart.py`, trace/diagnostic/short-input options | Keep | Normal inference host interface plus tested raw evidence collection, early/stale/trailing traffic rejection and bounded reads/writes. Short probes are explicitly labelled and require reset. |
 | `scripts/fpga_uart_capture.py` | Remove | Superseded full-request prefix/raw-capture implementation; `fpga_uart.py --diagnostic` records raw TX/RX, stale/early data, timestamps and hashes with tested no-overwrite behavior. Old script clears the RX buffer and reuses output directories. No source callers; historical commands remain evidence. |
-| `scripts/fpga_uart_listen.py`, `tests/test_fpga_uart_listen.py` | Retain temporarily | Minimal receive-only heartbeat capture; no writes or buffer clears. Distinct from active model transactions. |
+| `scripts/fpga_uart_listen.py`, `tests/test_fpga_uart_listen.py` | Retain temporarily | Minimal receive-only heartpacket capture; no writes or buffer clears. Distinct from active model transactions. |
 | `scripts/fpga_uart_sim.py`, `scripts/fpga_uart_tb.sv` | Keep | Saved-data P=1 RTL replay checks ROM initialization, accepted tensors/last markers, exact serial output and repeated complete requests. Optional accepted-stream probes localize numerical mismatches. |
 | `scripts/fpga_rom_audit.py` | Keep | Reconstructs physical BRAM INIT; different purpose from UART framing or behavioral ROM checking. |
 | `tests/test_fpga_diagnostics.py` | Keep | ROM reconstruction, signed byte loading, fragmented reads, bounded transactions and host CLI/raw evidence regressions. Low-level echo-read test demonstrates the intentionally unframed read primitive; guarded-transaction echo rejection covers a different layer. |
-| `tests/test_uart_heartbeat_makefile.py` | Keep | Ensures isolated diagnostics cannot pick up model data/PLL or invoke programming. |
+| `tests/test_uart_heartpacket_makefile.py` | Keep | Ensures isolated diagnostics cannot pick up model data/PLL or invoke programming. |
 | `vivado/sim/clock_board_tb.sv`, `scripts/clock_sim.tcl` | Keep | Real vendor PLL lock/relock, clock period, reset assertion/release and injected lock-loss checks; ordinary ModelTop tests cannot replace this. |
 | `vivado/clocking/async_io.tcl`, `scripts/clock_ip.tcl` | Keep | Exact synchronizer names/attributes, asynchronous interface exceptions, generated clocks and sequential-clock checks. Audit exception scope and physical connectivity separately. |
-| `vivado/targets.mk`: heartbeat/clock-sim and `FPGA_HEARTBEAT_*` | Retain | Native diagnostic is still necessary; paths isolate outputs and prevent accidental data/clock-IP inclusion. Overrides are exercised by tests. |
+| `vivado/targets.mk`: heartpacket/clock-sim and `FPGA_HEARTBEAT_*` | Retain | Native diagnostic is still necessary; paths isolate outputs and prevent accidental data/clock-IP inclusion. Overrides are exercised by tests. |
 | Legacy profile / Mini XDC | Keep | Explicit separate direct-clock workflow, still the public default. Removing supported compatibility paths exceeds UART-debug cleanup. Do not combine with Pro pins. |
 | Prior captures, build directories, checkpoints, diagnostic reports and source snapshots | Keep | Historical evidence, including incorrect-board experiments. Do not reinterpret as corrected-board operation. |
 | `docs/fpga-numerical-debug.md` | Keep, clarify status | Chronological diagnostic record; older pin/clock assumptions and host commands must be read as historical. |
-| `docs/fpga-uart-heartbeat.md`, `docs/fpga-clocking.md`, `docs/fpga.md` | Keep, update maintained instructions | Preserve board evidence and distinguish native heartbeat from the PLL model workflow. |
+| `docs/fpga-uart-heartpacket.md`, `docs/fpga-clocking.md`, `docs/fpga.md` | Keep, update maintained instructions | Preserve board evidence and distinguish native heartpacket from the PLL model workflow. |
 | Echo hardware tops, alternate reset/clock variants, debug counters/probes | None in live production source | Git history (`f79585c`, `cbad3d1`, `c38794d`) explains UART introduction and bring-up changes. Optional probes live in the replay bench, not model hardware. |
 
 No existing assertions need weakening. The baseline Scala inventory has only
-two UART cases (native RX and heartbeat); error/backpressure/bridge behavior
+two UART cases (native RX and heartpacket); error/backpressure/bridge behavior
 needs direct regressions before calling the UART adequately covered. Focused
 core and bridge tests should close those gaps rather than duplicate the full
-model replay or native heartbeat.
+model replay or native heartpacket.
 
 ## Hardware contract
 
@@ -64,14 +64,14 @@ The other BUFG is PLL feedback. `report_clocks` lists three clock objects:
 `clkfbout_nn2hl_clock_wizard`. The feedback clock is confined to the PLL;
 it is not another functional domain. There are no 50 MHz fabric registers in the
 model image and no functional 50-to-100 MHz data transfer. The independent
-heartbeat image has only native-50 MHz fabric logic and no PLL. Neither image
+heartpacket image has only native-50 MHz fabric logic and no PLL. Neither image
 uses fabric-gated clocks.
 
 `ModelTop` passes the same implicit clock/reset to its executor; local
 stage-active/restart resets are combinations of generated-domain state and
 the released reset, not asynchronous board inputs. ParameterMemory BlackBoxes
 also receive this clock. Source inspection finds asynchronous reset conversion
-only in the two top-level release chains (model and independent heartbeat),
+only in the two top-level release chains (model and independent heartpacket),
 and no fabric `asClock` construction. The checkpoint clock-pin audit checks
 every active sequential clock, excluding only clock-IP internals and unused
 BRAM ports tied off by synthesis.
@@ -94,7 +94,7 @@ classifying CDC-1; two source register declarations alone are insufficient.
 No extra stage or UART timing change is justified by a report identifier alone.
 
 At 100 MHz, the rounded UART divisor is 868, giving 115207.373 baud (+0.0064%).
-The native heartbeat/RX diagnostic uses 434 at 50 MHz, with the same relative
+The native heartpacket/RX diagnostic uses 434 at 50 MHz, with the same relative
 error. Frames are idle-high, one low start, eight LSB-first data bits, one high
 stop. RX checks the start midpoint and stop midpoint; TX `done` follows the
 entire stop bit. The bridge counts accepted bytes/lanes and rearms only after
@@ -263,10 +263,10 @@ voltage compatibility or physical UART operation is claimed.
 - Consolidated native RX patterns into `fpga.UartSpec`, adding production baud,
   exact TX-bit/stop timing, short-start rejection, two-stage sampling latency,
   reset cancellation, output holding, framing/overrun pulses and concurrent
-  consume/refill checks. Kept the heartbeat's distinct cadence/reset/RX-independence assertions.
+  consume/refill checks. Kept the heartpacket's distinct cadence/reset/RX-independence assertions.
 - Added `fpga.TensorUartBridgeSpec` for previously uncovered bridge contracts:
   repeated 784/10 requests at P=1/2/4, exact serial bits with no completion
-  byte, input stalls, partial beats, faults, malformed output metadata and reset
+  byte, input stalls, partial packets, faults, malformed output metadata and reset
   recovery. Its accelerated divisor does not replace real-baud tests/replay.
 - Strengthened the existing RTL replay to check transmit-state retention
   throughout the last frame and rearming immediately after final TX `done`.
@@ -288,7 +288,7 @@ voltage compatibility or physical UART operation is claimed.
 Run focused tests from the repository root:
 
 ```bash
-sbt -Dsimulator=verilator 'testOnly fpga.UartSpec fpga.TensorUartBridgeSpec top.UartHeartbeatSpec'
+sbt -Dsimulator=verilator 'testOnly fpga.UartSpec fpga.TensorUartBridgeSpec top.UartHeartpacketSpec'
 python3 -B -m ci.run_python
 make fpga-clock-sim FPGA_PROFILE=shengteng_pro MODEL=simple_mnist PARALLELISM=1
 ```
@@ -301,7 +301,7 @@ bash vivado/docker/vivado-docker -mode batch -nojournal \
   -tclargs PATH/post_route.dcp NEW_REPORT_DIR
 ```
 
-No historical capture/report was removed. Native heartbeat plus receive-only
+No historical capture/report was removed. Native heartpacket plus receive-only
 listen remain the minimum physical TX diagnostic. After identified corrected
 board TX, RX and full inference succeed, reconsider keeping them as lightweight
 bring-up tools; they are not evidence that those physical checks already passed.

@@ -21,7 +21,7 @@ object ModelTop extends App {
 class ModelTop(modelName: String, parallelism: Int,
                precision: NumericalPrecision = NumericalPrecision.fromSystemProperties) extends Module {
   private val model = ModelLoader.load(modelName)
-  private val plan = ExecutionPlan.build(model)
+  private val plan = SchedulingPlan.build(model)
   val io = IO(new TensorStreamIO(parallelism, plan.input.bitWidth, plan.output.bitWidth))
   val inferenceCycles = IO(Output(Valid(UInt(64.W))))
   private val executor = Module(new ModelExecutor(model, parallelism, precision))

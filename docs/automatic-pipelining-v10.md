@@ -278,7 +278,7 @@ incomplete because the unchanged Python cleanup test still exceeds its
 Counts are per command; overlapping cases are not summed as unique tests.
 The broad command runs `memory.BankedActivationMemorySpec`,
 `generator.BankedReadDispatcherSpec`, `model.ParallelExecutionSpec`,
-`model.ParallelLinearSpec`, `model.ParallelConvSpec`, `generator.ExecutionPlanSpec`,
+`model.ParallelLinearSpec`, `model.ParallelConvSpec`, `generator.SchedulingPlanSpec`,
 `generator.DirectMemoryReadSpec`, `operators.ParameterAddressSpec`,
 `memory.TensorMemoryTest`, `controller.PoolAddressSpec`, and
 `controller.ReadLayoutSpec`, with Verilator and verification enabled.

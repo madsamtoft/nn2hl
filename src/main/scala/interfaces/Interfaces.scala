@@ -22,11 +22,11 @@ class StreamPort[T <: Data](gen: T) extends Bundle {
   def stalled: Bool = valid && !ready
 }
 
-/** One row-major tensor beat. Active lanes form a nonempty prefix from lane 0.
-  * All non-final beats use every lane; only the last beat may be partial.
-  * last marks the tensor's final beat and is consumed only when the port fires.
+/** One row-major tensor packet. Active lanes form a nonempty prefix from lane 0.
+  * All non-final packets use every lane; only the last packet may be partial.
+  * last marks the tensor's final packet and is consumed only when the port fires.
   */
-class TensorBeat(parallelism: Int, dataWidth: Int) extends Bundle {
+class TensorPacket(parallelism: Int, dataWidth: Int) extends Bundle {
   require(parallelism > 0)
   require(dataWidth > 0)
 
@@ -35,7 +35,7 @@ class TensorBeat(parallelism: Int, dataWidth: Int) extends Bundle {
   val last = Bool()
 }
 
-class TensorStreamPort(parallelism: Int, dataWidth: Int) extends StreamPort[TensorBeat](new TensorBeat(parallelism, dataWidth))
+class TensorStreamPort(parallelism: Int, dataWidth: Int) extends StreamPort[TensorPacket](new TensorPacket(parallelism, dataWidth))
 
 /** Element-wise operators, reshape/flatten and model boundaries. */
 class TensorStreamIO(parallelism: Int, inputWidth: Int, outputWidth: Int) extends Bundle {
@@ -102,7 +102,7 @@ class ActivationWriteConfig(elements: Int) extends Bundle {
   val addressed = Input(Bool())
 }
 
-/** Per-beat output transaction into the destination activation tensor. */
+/** Per-packet output transaction into the destination activation tensor. */
 class ActivationWritePort(parallelism: Int, elements: Int, dataWidth: Int) extends Bundle {
   private val addressWidth = math.max(1, log2Ceil(elements))
   val stream = Flipped(new TensorStreamPort(parallelism, dataWidth))
@@ -129,13 +129,13 @@ class ActivationMemoryStatus extends Bundle {
 }
 
 /** Stage starts on a pulse while idle; done pulses on its final output transfer. */
-class ExecutionControl extends Bundle {
+class SchedulerControl extends Bundle {
   val start = Input(Bool())
   val busy = Output(Bool())
   val done = Output(Bool())
 }
 
-class ExecutionStatus(stages: Int) extends Bundle {
+class SchedulerStatus(stages: Int) extends Bundle {
   val busy = Bool()
   val done = Bool()
   // Pulses at whole-tensor memory ownership boundaries, before output drain.
@@ -147,23 +147,23 @@ class ExecutionStatus(stages: Int) extends Bundle {
   val stageFinished = Bool()
 }
 
-class ModelExecutionIO(parallelism: Int, inputWidth: Int, outputWidth: Int, stages: Int) extends Bundle {
+class ModelSchedulerIO(parallelism: Int, inputWidth: Int, outputWidth: Int, stages: Int) extends Bundle {
   val in = Flipped(new TensorStreamPort(parallelism, inputWidth))
   val out = new TensorStreamPort(parallelism, outputWidth)
-  val status = Output(new ExecutionStatus(stages))
+  val status = Output(new SchedulerStatus(stages))
 }
 
 /** Arithmetic input: laneValid identifies result lanes, including padding lanes.
   * first/endGroup delimit a reduction group (window or dot product); last marks
-  * the final beat of the complete traversal, including all repeated passes.
-  * Partial beats may occur at every group boundary, unlike a TensorStreamPort.
+  * the final packet of the complete traversal, including all repeated passes.
+  * Partial packets may occur at every group boundary, unlike a TensorStreamPort.
   */
-class TraversalBeat(parallelism: Int, dataWidth: Int) extends TensorBeat(parallelism, dataWidth) {
+class TraversalPacket(parallelism: Int, dataWidth: Int) extends TensorPacket(parallelism, dataWidth) {
   val first = Bool()
   val endGroup = Bool()
 }
 
-class TraversalStreamPort(parallelism: Int, dataWidth: Int) extends StreamPort[TraversalBeat](new TraversalBeat(parallelism, dataWidth))
+class TraversalStreamPort(parallelism: Int, dataWidth: Int) extends StreamPort[TraversalPacket](new TraversalPacket(parallelism, dataWidth))
 
 class TraversalOperatorIO(parallelism: Int, inputWidth: Int, outputWidth: Int) extends Bundle {
   val in = Flipped(new TraversalStreamPort(parallelism, inputWidth))

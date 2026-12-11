@@ -279,7 +279,7 @@ Other ownership and existing cuts:
 | Write command/completion | same file, lines 430–560; slot candidates → command → registered completion → retirement | No failing endpoint; worst matched command destination +0.590 ns; no new write stage justified |
 | Request admission | same file, lines 390–410; slot request capture and registered initialization | Four reduced 548-load capture enables remain; no candidate-mask reset distribution |
 | Conv replay/parameters | `control/BufferedConvControl.scala`, `generator/BufferedConvStage.scala`, `operators/Conv.scala` | Snapshot selection still shares a cycle with distributed operand delivery; parameter address wires independently tight |
-| Requantize/results | `generator/ExecutionStage.scala:39–59`, `operators/Requantize.scala:41–82`, lane result queues in `BufferedConvStage` | Existing output cut retains arithmetic; output capture worst +0.613 ns, overall output-register control +0.421 ns |
+| Requantize/results | `generator/StageScheduler.scala:39–59`, `operators/Requantize.scala:41–82`, lane result queues in `BufferedConvStage` | Existing output cut retains arithmetic; output capture worst +0.613 ns, overall output-register control +0.421 ns |
 | Reset/stage control | `top/FPGATop.scala:38–48`, `generator/BankedModelExecutor.scala:102–118` | High-fanout reset/control still has little margin; no new reset architecture or exceptions proposed |
 
 Hold's worst path is stage-1 lane-13 MaxPool `maximum[0]/C` → result-13
@@ -373,7 +373,7 @@ cycle/traffic results, generated RTL and preserved-source/evidence hashes;
 The 11 regression suites are `memory.BankedActivationMemorySpec`,
 `generator.BankedReadDispatcherSpec`, `model.ParallelExecutionSpec`,
 `model.ParallelConvSpec`, `model.SequentialExecutionSpec`,
-`generator.ExecutionPlanSpec`, `generator.DirectMemoryReadSpec`,
+`generator.SchedulingPlanSpec`, `generator.DirectMemoryReadSpec`,
 `operators.ParameterAddressSpec`, `memory.TensorMemoryTest`,
 `controller.PoolAddressSpec` and `controller.ReadLayoutSpec`. All suites ran
 nonzero tests, with no failures, cancellations, ignored or pending cases.

@@ -7,17 +7,18 @@ usage() {
 Usage: ./test_model_sweep.sh [MAKE_VARIABLE=value ...]
 
 Environment (space-separated lists):
-  MODELS         Artifact directory names; default: artifacts/*/model.json
-  PARALLELISMS   Default: "1 2 4 8 16 32"
-  DUALPORTS      Default: "false true" (true/P=1 is skipped)
-  PIPELININGS    Default: "0 1"
-  LOG_DIR        New output directory; default: build/test_model_sweep_<timestamp>_<id>
+  MODELS         Default: "mnist small_resnet gan simple_mnist mlp denoising_cnn housing_mlp sms_cnn"
+  PARALLELISMS   Default: "32 16 8 4 2 1"
+  DUALPORTS      Default: "true false" (true/P=1 is skipped)
+  PIPELININGS    Default: "1 0"
+  LOG_DIR        New output directory; default: logs/test_model_sweep_<timestamp>_<id>
 
 Runs make test-model for each valid combination using existing references.
-MODELS uses exact artifact names, e.g. mnist_int8 or gan_generator_int8.
+MODELS accepts base names or exact quantized artifact names.
 Extra Make assignments apply to every run (e.g. TEST_VECTORS=3).
 Set sweep axes through the environment, not Make assignments.
-Keeps stdout/stderr per configuration, summary.log and summary.tsv.
+Models change first, then parallelism, then the dualport/pipelining pair.
+Keeps stdout/stderr per configuration and a formatted summary.log.
 Continues after failures and exits nonzero if any configuration fails.
 Relative LOG_DIR paths are resolved from the repository root.
 EOF
@@ -38,25 +39,23 @@ for argument in "$@"; do
 done
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-shopt -s nullglob
-models=()
-if [[ ${MODELS+x} ]]; then
-    read -r -a models <<< "$MODELS"
-else
-    for metadata in artifacts/*/model.json; do
-        model=${metadata%/model.json}
-        models+=("${model##*/}")
-    done
-fi
-read -r -a parallelisms <<< "${PARALLELISMS-1 2 4 8 16 32}"
-read -r -a dualports <<< "${DUALPORTS-false true}"
-read -r -a pipelinings <<< "${PIPELININGS-0 1}"
+read -r -a models <<< "${MODELS-mnist small_resnet gan simple_mnist mlp denoising_cnn housing_mlp sms_cnn}"
+read -r -a parallelisms <<< "${PARALLELISMS-32 16 8 4 2 1}"
+read -r -a dualports <<< "${DUALPORTS-true false}"
+read -r -a pipelinings <<< "${PIPELININGS-1 0}"
 
 (( ${#models[@]} )) || die "No models selected; create extracted artifacts first"
 (( ${#parallelisms[@]} && ${#dualports[@]} && ${#pipelinings[@]} )) || die "Sweep axes must not be empty"
 for model in "${models[@]}"; do
     [[ $model =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] || die "Invalid artifact name: $model"
-    [[ -f artifacts/$model/model.json ]] || die "Missing artifacts/$model/model.json"
+    if [[ $model == *_int8 ]]; then
+        quantized=$model
+    elif [[ $model == gan ]]; then
+        quantized=gan_generator_int8
+    else
+        quantized=${model}_int8
+    fi
+    [[ -f artifacts/$quantized/model.json ]] || die "Missing artifacts/$quantized/model.json"
 done
 for p in "${parallelisms[@]}"; do
     [[ $p =~ ^[1-9][0-9]{0,8}$ ]] && (( (p & (p - 1)) == 0 )) || die "Parallelism must be a positive power of two: $p"
@@ -74,34 +73,55 @@ if [[ ${LOG_DIR+x} ]]; then
     mkdir -p -- "$(dirname -- "$LOG_DIR")"
     mkdir -- "$LOG_DIR"
 else
-    mkdir -p build
-    LOG_DIR=$(mktemp -d "build/test_model_sweep_$(date +%Y%m%d_%H%M%S)_XXXXXX")
+    mkdir -p logs
+    LOG_DIR=$(mktemp -d "logs/test_model_sweep_$(date +%Y%m%d_%H%M%S)_XXXXXX")
 fi
+
 SUMMARY="$LOG_DIR/summary.log"
-TABLE="$LOG_DIR/summary.tsv"
-printf 'model\tparallelism\tdualport\tpipelining\tstatus\texit_code\telapsed_seconds\tlog\n' > "$TABLE"
-printf '=== Test-model sweep at %s; build: %s ===\n' "$(date -Iseconds)" "$LOG_DIR" | tee -a "$SUMMARY"
+
+model_width=20
+for model in "${models[@]}"; do
+    if (( ${#model} > model_width )); then
+        model_width=${#model}
+    fi
+done
+
+TABLE_FORMAT="%-${model_width}s %-12s %-10s %-12s %-10s %-10s %-17s %s\n"
+
+write_row() {
+    printf "$TABLE_FORMAT" "$@" >> "$SUMMARY"
+}
+
+write_row model parallelism dualport pipelining status exit_code elapsed_seconds log
+printf '=== Test-model sweep at %s; logs: %s ===\n' "$(date -Iseconds)" "$LOG_DIR"
 passed=0
 failed=0
 skipped=0
 
-for model in "${models[@]}"; do
-    for p in "${parallelisms[@]}"; do
-        for dualport in "${dualports[@]}"; do
-            for pipelining in "${pipelinings[@]}"; do
+for dualport in "${dualports[@]}"; do
+    for pipelining in "${pipelinings[@]}"; do
+        for p in "${parallelisms[@]}"; do
+            for model in "${models[@]}"; do
+                if [[ $model == *_int8 ]]; then
+                    quantized=$model
+                elif [[ $model == gan ]]; then
+                    quantized=gan_generator_int8
+                else
+                    quantized=${model}_int8
+                fi
                 name="${model}_p${p}_dualport${dualport}_pipeline${pipelining}"
                 if [[ $dualport == true && $p == 1 ]]; then
-                    printf '=== %s: SKIPPED (dualport requires P>=2) ===\n' "$name" | tee -a "$SUMMARY"
-                    printf '%s\t%s\t%s\t%s\tSKIPPED\t-\t0\t-\n' "$model" "$p" "$dualport" "$pipelining" >> "$TABLE"
+                    printf '=== %s: SKIPPED (dualport requires P>=2) ===\n' "$name"
+                    write_row "$model" "$p" "$dualport" "$pipelining" SKIPPED - 0 -
                     skipped=$((skipped + 1))
                     continue
                 fi
                 log="$LOG_DIR/$name.log"
                 # Also avoid overwrites if an axis accidentally contains duplicates.
                 [[ ! -e $log ]] || die "Duplicate configuration: $name"
-                command=(make test-model "$@" "MODEL=$model" "QUANT_MODEL=$model"
+                command=(make test-model "$@" "MODEL=$model" "QUANT_MODEL=$quantized"
                     "PARALLELISM=$p" "DUALPORT=$dualport" "PIPELINING=$pipelining")
-                printf '=== Starting %s at %s ===\n' "$name" "$(date -Iseconds)" | tee -a "$SUMMARY"
+                printf '=== Starting %s at %s ===\n' "$name" "$(date -Iseconds)"
                 printf 'Command:' > "$log"
                 printf ' %q' "${command[@]}" >> "$log"
                 printf '\n' >> "$log"
@@ -116,12 +136,12 @@ for model in "${models[@]}"; do
                     failed=$((failed + 1))
                 fi
                 elapsed=$((SECONDS - start))
-                printf '=== %s: %s (exit %s, %ss) ===\n' "$name" "$status" "$code" "$elapsed" | tee -a "$SUMMARY"
-                printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$model" "$p" "$dualport" "$pipelining" "$status" "$code" "$elapsed" "${log##*/}" >> "$TABLE"
+                printf '=== %s: %s (exit %s, %ss) ===\n' "$name" "$status" "$code" "$elapsed"
+                write_row "$model" "$p" "$dualport" "$pipelining" "$status" "$code" "$elapsed" "${log##*/}"
             done
         done
     done
 done
 
-printf '=== Finished at %s: %s passed, %s failed, %s skipped ===\n' "$(date -Iseconds)" "$passed" "$failed" "$skipped" | tee -a "$SUMMARY"
+printf '=== Finished at %s: %s passed, %s failed, %s skipped ===\n' "$(date -Iseconds)" "$passed" "$failed" "$skipped"
 (( failed == 0 && passed > 0 ))

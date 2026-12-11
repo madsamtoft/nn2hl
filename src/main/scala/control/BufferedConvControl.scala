@@ -35,15 +35,15 @@ class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
   val state = RegInit(idle)
   val ox = RegInit(0.U(bits(p.outputWidth).W))
   val oy = RegInit(0.U(bits(p.outputHeight).W))
-  val scan = RegInit(0.U(bits(p.kernelSize).W))
-  val tags = Reg(Vec(p.kernelSize, UInt(bits(p.height).W)))
-  val populated = RegInit(VecInit(Seq.fill(p.kernelSize)(false.B)))
-  val slot = RegInit(0.U(bits(p.kernelSize).W))
+  val scan = RegInit(0.U(bits(p.kernelHeight).W))
+  val tags = Reg(Vec(p.kernelHeight, UInt(bits(p.height).W)))
+  val populated = RegInit(VecInit(Seq.fill(p.kernelHeight)(false.B)))
+  val slot = RegInit(0.U(bits(p.kernelHeight).W))
   val loadChannel = RegInit(0.U(bits(p.inChannels).W))
   val loadWord = RegInit(0.U(bits(words).W))
   val ic = RegInit(0.U(bits(p.inChannels).W))
-  val ky = RegInit(0.U(bits(p.kernelSize).W))
-  val kx = RegInit(0.U(bits(p.kernelSize).W))
+  val ky = RegInit(0.U(bits(p.kernelHeight).W))
+  val kx = RegInit(0.U(bits(p.kernelWidth).W))
   val index = RegInit(0.U(bits(p.taps).W))
   val tap = RegInit(0.U(bits(p.taps).W))
   val group = RegInit(0.U(bits(groups).W))
@@ -54,13 +54,13 @@ class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
   val prepareEntry = RegInit(false.B)
   val replayEntry = RegInit(false.B)
   val cache = Module(new ConvWindowStorage(p, lanes, inputWidth, pipelineSnapshot))
-  val top = (oy * p.stride.U).zext - p.padding.S
+  val top = (oy * p.strideY.U).zext - p.padY.S
   val row = top + scan.zext
   val rowInside = row >= 0.S && row < p.height.S
-  val present = VecInit((0 until p.kernelSize).map(s => populated(s) && tags(s).zext === row))
-  val evict = VecInit((0 until p.kernelSize).map(s => !populated(s) || tags(s).zext < top || tags(s).zext >= top + p.kernelSize.S))
+  val present = VecInit((0 until p.kernelHeight).map(s => populated(s) && tags(s).zext === row))
+  val evict = VecInit((0 until p.kernelHeight).map(s => !populated(s) || tags(s).zext < top || tags(s).zext >= top + p.kernelHeight.S))
   def nextRow(): Unit = {
-    when(scan === (p.kernelSize - 1).U) { scan := 0.U; state := snapshotRequest }
+    when(scan === (p.kernelHeight - 1).U) { scan := 0.U; state := snapshotRequest }
       .otherwise { scan := scan + 1.U; state := checkRows }
   }
   when(state === checkRows) {
@@ -112,9 +112,9 @@ class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
     }
   }
   val sy = top + ky.zext
-  val sx = (ox * p.stride.U).zext - p.padding.S + kx.zext
+  val sx = (ox * p.strideX.U).zext - p.padX.S + kx.zext
   val inside = sy >= 0.S && sy < p.height.S && sx >= 0.S && sx < p.width.S
-  val matches = VecInit((0 until p.kernelSize).map(s => populated(s) && tags(s).zext === sy))
+  val matches = VecInit((0 until p.kernelHeight).map(s => populated(s) && tags(s).zext === sy))
   // The local SyncReadMem accepts every enabled read and returns it one
   // clock later. Padding follows the same metadata pipeline without a RAM read.
   // This protocol is independent of the variable-latency row-refill interface.
@@ -145,9 +145,9 @@ class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
       state := snapshotDrain
     }.otherwise {
       index := index + 1.U
-      when(kx === (p.kernelSize - 1).U) {
+      when(kx === (p.kernelWidth - 1).U) {
         kx := 0.U
-        when(ky === (p.kernelSize - 1).U) { ky := 0.U; ic := ic + 1.U }
+        when(ky === (p.kernelHeight - 1).U) { ky := 0.U; ic := ic + 1.U }
           .otherwise { ky := ky + 1.U }
       }.otherwise { kx := kx + 1.U }
     }

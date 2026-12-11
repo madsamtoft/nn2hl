@@ -7,7 +7,11 @@ import interfaces._
 import memory.TensorMemory
 
 /** One shared owner of both activation memories and the read-response register. */
-class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int, skipCapacity: Option[Int] = None, saveInputToSkip: Boolean = false) extends Module {
+class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int, skipCapacity: Option[Int] = None, saveInputToSkip: Boolean = false,
+                    activationDepths: Option[(Int, Int)] = None) extends Module {
+  private val (depthA, depthB) = activationDepths.getOrElse((capacity, capacity))
+  require(depthA >= inputLength && depthA <= capacity && depthB > 0 && depthB <= capacity)
+  println(s"Activation memory: A=$depthA words B=$depthB words")
   require(skipCapacity.forall(depth => depth > 0 && depth <= capacity))
   require(!saveInputToSkip || skipCapacity.exists(_ >= inputLength))
   private val countWidth = math.max(1, log2Ceil(capacity + 1))
@@ -25,8 +29,8 @@ class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int, skipCapacit
     val skipReadAddress = Flipped(Valid(UInt(math.max(1, log2Ceil(capacity)).W)))
     val skipData = Output(SInt(dataWidth.W))
   })
-  private val memoryA = Module(new TensorMemory(capacity, 1, dataWidth, addressedWrites = true))
-  private val memoryB = Module(new TensorMemory(capacity, 1, dataWidth, addressedWrites = true))
+  private val memoryA = Module(new TensorMemory(depthA, 1, dataWidth, addressedWrites = true))
+  private val memoryB = Module(new TensorMemory(depthB, 1, dataWidth, addressedWrites = true))
   private val memorySkip = skipCapacity.map { depth => Module(new TensorMemory(depth, 1, dataWidth, addressedWrites = true)) }
 
   if (skipCapacity.isEmpty) {
@@ -52,7 +56,7 @@ class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int, skipCapacit
 
   private val mirrorWrite = Mux(io.load.active, saveInputToSkip.B, saveSkip)
   private val sourceIsB = RegInit(false.B)
-  private val lengths = Seq(RegInit(inputLength.U(countWidth.W)), RegInit(capacity.U(countWidth.W)))
+  private val lengths = Seq(RegInit(inputLength.U(countWidth.W)), RegInit(depthB.U(countWidth.W)))
   private val addressed = Seq.fill(2)(RegInit(false.B))
   io.status.sourceIsB := sourceIsB
   io.status.sourceFull := Mux(sourceIsB, memoryB.io.full, memoryA.io.full)
@@ -70,7 +74,7 @@ class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int, skipCapacit
 
   private val fetching = RegInit(false.B)
   private val held = RegInit(false.B)
-  private val saved = Reg(new TraversalBeat(1, dataWidth))
+  private val saved = Reg(new TraversalPacket(1, dataWidth))
   private val request = fetching && !held && (!io.read.out.valid || io.read.out.ready)
   private val normalReadReady = Mux(sourceIsB, memoryB.io.read.ready, memoryA.io.read.ready)
   private val skipReadReady = memorySkip.map(_.io.read.ready).getOrElse(false.B)
@@ -78,7 +82,7 @@ class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int, skipCapacit
   private val accepted = issueRead && normalReadReady
   private val pending = RegNext(accepted, false.B)
   private val metadata = RegEnable(io.read.request, accepted)
-  private val response = Wire(new TraversalBeat(1, dataWidth))
+  private val response = Wire(new TraversalPacket(1, dataWidth))
   private val data = Mux(sourceIsB, memoryB.io.read.data(0), memoryA.io.read.data(0))
   private val dataValid = Mux(sourceIsB, memoryB.io.read.dataValid, memoryA.io.read.dataValid)
   response.first := metadata.first
@@ -109,7 +113,7 @@ class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int, skipCapacit
     fetching := true.B
   }.elsewhen(accepted && io.read.request.last) { fetching := false.B }
 
-  for ((memory, index) <- Seq(memoryA, memoryB).zipWithIndex) {
+  for (((memory, depth), index) <- Seq(memoryA -> depthA, memoryB -> depthB).zipWithIndex) {
     val source = sourceIsB === (index == 1).B
     memory.io.length.foreach(_ := lengths(index))
     memory.io.clear := io.resetTensor || (io.writeConfig.start && !source && !io.skipOnly)
@@ -121,7 +125,16 @@ class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int, skipCapacit
     memory.io.read.address := io.read.request.address
     memory.io.read.enable := io.read.request.enable
     memory.io.read.release := false.B
+    if (depth < capacity) {
+      when(memory.io.read.fire && io.read.request.enable(0)) {
+        assert(io.read.request.address(0) < depth.U, "Read address exceeds buffer depth")
+      }
+      when(memory.io.write.fire && addressed(index) && !io.load.active) {
+        assert(io.write.address < depth.U, "Write address exceeds buffer depth")
+      }
+    }
     when(io.writeConfig.start && !source && !io.skipOnly) {
+      assert(io.writeConfig.length <= depth.U, "Tensor length exceeds buffer depth")
       lengths(index) := io.writeConfig.length
       addressed(index) := io.writeConfig.addressed
     }
@@ -183,7 +196,7 @@ class MemoryHandler(capacity: Int, dataWidth: Int, inputLength: Int, skipCapacit
   when(io.resetTensor) {
     sourceIsB := false.B
     lengths(0) := inputLength.U
-    lengths(1) := capacity.U
+    lengths(1) := depthB.U
     addressed.foreach(_ := false.B)
     fetching := false.B
     held := false.B

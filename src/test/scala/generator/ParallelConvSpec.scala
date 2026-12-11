@@ -67,14 +67,14 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
   private def values(n: Int): Vector[BigInt] = Vector.tabulate(n)(i => BigInt((i * 29 + 7) % 256 - 128))
   private val shapes = Seq(
     Window(2,3,5,7,3,1,1), // overlapping odd planes; row/channel crossings and partial P=4
-    Window(3,3,5,7,2,2,0), // stride and channel-spaced destinations
+    Window(3,3,5,7,2,2,0), // stride and packed destinations
     Window(2,5,3,3,3,1,0), // output strides cross several channels
     Window(1,2,1,1,1,1,0), // empty assignments, singleton ROMs/reductions
     Window(2,3,1,2,1,2,3), // entirely padded windows; no physical activation reads
     Window(2,6,7,9,2,3,1), // skipped rows and a partial channel group
     Window(2,3,2,3,5,2,3)) // kernel larger than input; multiple padded cache rows
   private def fixture(p: Window, tail: Boolean): QuantizedModel = {
-    val dir = Paths.get(s"build/parallel-conv/fixtures/${p.inChannels}-${p.outChannels}-${p.height}-${p.width}-${p.kernelSize}-${p.stride}-${p.padding}")
+    val dir = Paths.get(s"build/parallel-conv/fixtures/${p.inChannels}-${p.outChannels}-${p.height}-${p.width}-${p.kernelHeight}x${p.kernelWidth}-${p.strideY}x${p.strideX}-${p.padY}x${p.padX}")
     Files.createDirectories(dir)
     // Some channels intentionally share weights, but retain distinct biases.
     val w = Vector.tabulate(p.outChannels*p.taps)(i => values(p.taps*2)(i % (p.taps*2)))
@@ -84,12 +84,12 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
       Files.write(file,v.map(x => (x & mask).toString(16)).mkString("","\n","\n").getBytes("UTF-8"))
       ParameterData(name,file,shape,bits,true,1.0,0,v)
     }
-    val weights=parameter("weight",w,Seq(p.outChannels,p.inChannels,p.kernelSize,p.kernelSize),8)
+    val weights=parameter("weight",w,Seq(p.outChannels,p.inChannels,p.kernelHeight,p.kernelWidth),8)
     val biases=parameter("bias",b,Seq(p.outChannels),32)
     def spec(d:ParameterData)=ParameterSpec(d.name,d.file.toString,d.shape,d.values.size,s"int${d.bits}",d.bits,true,1.0,0)
     val shape=Seq(p.outChannels,p.outputHeight,p.outputWidth)
     val conv=ConvNode("conv",q,spec(weights),spec(biases),AccumulatorSpec("int32",32,true,1.0),"sum",shape,
-      ConvAttributes(Seq(1,1),1,Seq(p.kernelSize,p.kernelSize),Seq.fill(4)(p.padding),Seq.fill(2)(p.stride)))
+      ConvAttributes(Seq(1,1),1,Seq(p.kernelHeight,p.kernelWidth),Seq(p.padY,p.padX,p.padY,p.padX),Seq(p.strideY,p.strideX)))
     val nodes=if(tail) Seq(conv,ReLUNode("relu","sum","positive"),
       RequantizeNode("round","positive",q.copy(tensor="output",zeroPoint = -3),RequantizationParams(1.0/65536))) else Seq(conv)
     new QuantizedModel("conv_fixture","test",ParameterFormat("twos_complement",1),
@@ -99,8 +99,8 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
   }
   private def taps(p: Window, input: Seq[BigInt], o: Int): Vector[BigInt] = {
     val oy=o/p.outputWidth%p.outputHeight; val ox=o%p.outputWidth
-    (for(ic <- 0 until p.inChannels; ky <- 0 until p.kernelSize; kx <- 0 until p.kernelSize) yield {
-      val y=oy*p.stride+ky-p.padding; val x=ox*p.stride+kx-p.padding
+    (for(ic <- 0 until p.inChannels; ky <- 0 until p.kernelHeight; kx <- 0 until p.kernelWidth) yield {
+      val y=oy*p.strideY+ky-p.padY; val x=ox*p.strideX+kx-p.padX
       if(y>=0 && y<p.height && x>=0 && x<p.width) input((ic*p.height+y)*p.width+x) else BigInt(0)
     }).toVector
   }
@@ -444,8 +444,8 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
     // P32 exercises a selected snapshot-selection/broadcast boundary, including
     // a partial final channel group. P4 retains the direct delivery path.
     val p = Window(if (lanes >= 16) 5 else 1, lanes + 1, 3, 5, 2, 1, 0)
-    val m = fixture(p, tail); val execution = ExecutionPlan.build(m); val plan = execution.stages.head
-    test(Verification.withEnabled(true) { new ConvLanePauseHarness(m, plan, lanes, 256 max execution.capacity) })
+    val m = fixture(p, tail); val schedulingPlan = SchedulingPlan.build(m); val plan = schedulingPlan.stages.head
+    test(Verification.withEnabled(true) { new ConvLanePauseHarness(m, plan, lanes, 256 max schedulingPlan.capacity) })
       .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
       dut.clock.setTimeout(0)
       dut.io.start.poke(false.B); dut.pause.poke(true.B)
@@ -539,6 +539,24 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
       assert(weights.map(_.size).sum==w.size && biases.map(_.size).sum==b.size)
       for(ch <- 0 until c; k <- 0 until taps) assert(weights(ch%p)((ch/p)*taps+k)==w(ch*taps+k))
       for(ch <- 0 until c) assert(biases(ch%p)(ch/p)==b(ch))
+    }
+  }
+
+  for ((p, lanes) <- Seq(
+    Window(2, 3, 8, 12, 2, 3, 2, 1, 0, 0) -> 1,
+    Window(2, 3, 12, 8, 3, 2, 1, 2, 0, 0) -> 4,
+    Window(2, 3, 6, 9, 2, 3, 2, 1, 1, 2) -> 4)) {
+    it should s"match raw rectangular convolution sums for $p at P=$lanes" in {
+      val model = fixture(p, tail = false)
+      test(new ModelExecutor(model, lanes)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+        dut.clock.setTimeout(0)
+        dut.io.in.valid.poke(false.B)
+        dut.io.out.ready.poke(false.B)
+        dut.clock.step()
+        val input = values(p.elements)
+        sendTensor(dut.clock, dut.io.in, input)
+        receiveTensor(dut.clock, dut.io.out, golden(model, p, input, false), 100000, "Rectangular Conv")
+      }
     }
   }
 
@@ -649,10 +667,10 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
       Seq((16,1,1),(16,10,1),(64,32,1))) {
     it should s"align delayed spaced activation responses, held writes and reset cancellation P=$lanes C=$channels pad=$pad" in {
       val p=Window(3,channels,3,5,2,1,pad); val m=fixture(p,false)
-      val plan=ExecutionPlan.build(m).stages.head.copy(inputStorage=StorageLayout.ChannelSpaced(15,21))
+      val plan=SchedulingPlan.build(m).stages.head.copy(inputStorage=StorageLayout.ChannelSpaced(15,21))
       val input=values(p.elements); val expected=golden(m,p,input,false)
       val capacity=plan.output.elements max 80
-      test(new BankedExecutionStage(m,plan,lanes,capacity,32,NumericalPrecision.fromSystemProperties, readReservations = 8))
+      test(new BankedStageScheduler(m,plan,lanes,capacity,32,NumericalPrecision.fromSystemProperties, readReservations = 8))
         .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         case class Reply(data:Vector[BigInt],mask:Vector[Boolean],due:Int)
         dut.clock.setTimeout(0)
@@ -767,20 +785,20 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
     for(p <- Seq(2,4,8,16,32,64); channels <- Seq(1,3,p,p+1,32,64).distinct;
         dual <- (if(p<=8) Seq(false,true) else Seq(false))) {
       val w=Window(2,channels,3,5,2,1,0); val m=fixture(w,true)
-      val plan=ExecutionPlan.build(m)
+      val plan=SchedulingPlan.build(m)
       // Count large-P compute chains without repeatedly constructing the global
       // crossbar. Existing small-P checks retain both complete fabric variants.
       val rtl=(new ChiselStage).emitChirrtl(Verification.withEnabled(false){
         if(p<=8) new BankedModelExecutor(m,p,NumericalPrecision.fromSystemProperties,dualPortActivation=dual)
-        else new BankedExecutionStage(m,plan.stages.head,p,plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties, readReservations = 8)
+        else new BankedStageScheduler(m,plan.stages.head,p,plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties, readReservations = 8)
       },
         Array("--target-dir",s"build/parallel-conv/structure/p${p}c${channels}dual$dual"))
       def count(name:String)=rtl.linesIterator.map(_.trim.split("\\s+")).count(f =>
         f.length>=4 && f(0)=="inst" && f(2)=="of" && f(3).matches(name+"(?:_[0-9]+)?"))
       val active = p min channels
-      assert(count("Conv")==active && count("ExecutionStage")==active && count("StoredConv")==0)
+      assert(count("Conv")==active && count("StageScheduler")==active && count("StoredConv")==0)
       assert(count("ReLU")==active && count("Requantize")==active)
-      val laneIds = "inst lane_([0-9]+) of ExecutionStage".r.findAllMatchIn(rtl).map(_.group(1).toInt).toVector
+      val laneIds = "inst lane_([0-9]+) of StageScheduler".r.findAllMatchIn(rtl).map(_.group(1).toInt).toVector
       assert(laneIds == (0 until active))
       assert("inst results_[0-9]+ of Queue".r.findAllIn(rtl).size == active)
       assert(count("ActivationBank")== (if(p<=8 && !dual) 2*p else 0))
@@ -825,8 +843,8 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
               Seq(ModelPort("output",Seq(1,outputs),"int8",Some("output"))),
               linear +: base.nodes.tail,base.quantization,base.parameters)
           }
-          val plan=ExecutionPlan.build(model)
-          val circuit=(new ChiselStage).emitChirrtl(new BankedExecutionStage(model,plan.stages.head,p,
+          val plan=SchedulingPlan.build(model)
+          val circuit=(new ChiselStage).emitChirrtl(new BankedStageScheduler(model,plan.stages.head,p,
             plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties, readReservations = 8),
             Array("--target-dir",s"build/adaptive-parallelism-phase-b/structure/mnist-counts-p$p-stage$index"))
           val count=circuit.linesIterator.map(_.trim.split("\\s+")).count(f =>
@@ -841,11 +859,11 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
 
   it should "emit P=64 Conv RTL with only channels 0 through 31 and no empty-lane assertion" in {
     val p=Window(1,32,3,28,3,1,0); val m=fixture(p,true)
-    val plan=ExecutionPlan.build(m)
+    val plan=SchedulingPlan.build(m)
     val rtl=(new ChiselStage).emitSystemVerilog(Verification.withEnabled(true) {
       new BufferedConvStage(m,plan.stages.head,64,plan.capacity,plan.storageWidth,NumericalPrecision.fromSystemProperties)
     },Array("--target-dir","build/adaptive-parallelism-phase-b/rtl/conv32-p64"))
-    val ids="(?m)^  ExecutionStage(?:_[0-9]+)? lane_([0-9]+) \\(".r.findAllMatchIn(rtl).map(_.group(1).toInt).toVector
+    val ids="(?m)^  StageScheduler(?:_[0-9]+)? lane_([0-9]+) \\(".r.findAllMatchIn(rtl).map(_.group(1).toInt).toVector
     assert(ids==(0 until 32))
     assert(!rtl.contains("assert(1'h0)"), "No zero-work output assertion may reach RTL")
     assert(rtl.contains("assert("), "Active verification assertions must remain")

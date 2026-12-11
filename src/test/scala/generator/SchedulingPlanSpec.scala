@@ -5,7 +5,7 @@ import control.{PoolWindow, Window, StorageLayout}
 import model._
 import org.scalatest.flatspec.AnyFlatSpec
 
-class ExecutionPlanSpec extends AnyFlatSpec {
+class SchedulingPlanSpec extends AnyFlatSpec {
   it should "describe complete lane assignments and distinguish enqueue from commit" in {
     for (lanes <- Seq(1, 2, 4); elements <- Seq(1, 3, 5, 9)) {
       val work = (0 until lanes).map { lane =>
@@ -31,14 +31,14 @@ class ExecutionPlanSpec extends AnyFlatSpec {
     intercept[IllegalArgumentException] { LaneWork(Int.MaxValue - 1, 2, 2) }
   }
 
-  behavior of "ExecutionPlan"
+  behavior of "SchedulingPlan"
 
   it should "group the supplied MNIST operator layouts without constructing hardware" in {
     val model = ModelLoader.loadFrom(Paths.get("src/test/resources/models/simple_mnist_int8/model.json"))
-    val plan = ExecutionPlan.build(model, chainOperators = true)
+    val plan = SchedulingPlan.build(model, chainOperators = true)
     assert(plan.stages.map(_.nodes.map(_.node.nodeType)) == Vector(
       Vector("Conv", "ReLU", "Requantize", "Flatten"), Vector("Linear", "Requantize")))
-    val stored = ExecutionPlan.build(model, chainOperators = false)
+    val stored = SchedulingPlan.build(model, chainOperators = false)
     assert(stored.stages.size == model.nodes.size)
     assert(stored.stages.forall(_.nodes.size == 1))
     assert(stored.input == plan.input && stored.output == plan.output)
@@ -68,12 +68,12 @@ class ExecutionPlanSpec extends AnyFlatSpec {
       RequantizeNode("narrow", "wide", q.copy(tensor = "narrow"), RequantizationParams(2.0), -7),
       TanhNode("t", q.copy(tensor = "narrow"), q.copy(tensor = "t"), Seq(2, 2, 3)),
       ReLUNode("last", "t", "last")))
-    val stages = ExecutionPlan.group(nodes)
+    val stages = SchedulingPlan.group(nodes)
     assert(stages.size == 1 && !stages.head.hasMemoryOperator)
     assert(stages.head.nodes == nodes)
     assert(stages.head.nodes.map(_.output.bitWidth) == Vector(8, 16, 8, 8, 8))
-    assert(ExecutionPlan.group(nodes) == stages)
-    assert(ExecutionPlan.group(nodes, chainOperators = false).size == nodes.size)
+    assert(SchedulingPlan.group(nodes) == stages)
+    assert(SchedulingPlan.group(nodes, chainOperators = false).size == nodes.size)
   }
 
   it should "start a stage at every memory-backed input including Softmax's repeated passes" in {
@@ -83,7 +83,7 @@ class ExecutionPlanSpec extends AnyFlatSpec {
       SoftmaxNode("s1", q.copy(tensor = "r"), q.copy(tensor = "s1"), shape, SoftmaxAttributes(0)),
       SoftmaxNode("s2", q.copy(tensor = "s1"), q.copy(tensor = "s2"), shape, SoftmaxAttributes(1)),
       TanhNode("t", q.copy(tensor = "s2"), q.copy(tensor = "t"), shape)))
-    val stages = ExecutionPlan.group(nodes)
+    val stages = SchedulingPlan.group(nodes)
     assert(stages.map(_.nodes.size) == Vector(1, 1, 2))
     assert(stages.map(_.index) == Vector(0, 1, 2))
     assert(stages.tail.forall(_.hasMemoryOperator))
@@ -97,23 +97,23 @@ class ExecutionPlanSpec extends AnyFlatSpec {
       ReLUNode("r2", "flat", "r2"),
       ReshapeNode("shape", "r2", "shape", Seq(1, 3, 4), Seq(3, 4), 0),
       ReLUNode("r3", "shape", "r3")))
-    assert(ExecutionPlan.group(nodes).map(_.nodes.size) == Vector(5))
-    assert(ExecutionPlan.group(nodes, eliminateViews = false).map(_.nodes.size) == Vector.fill(5)(1))
-    assert(ExecutionPlan.group(Vector.empty).isEmpty)
+    assert(SchedulingPlan.group(nodes).map(_.nodes.size) == Vector(5))
+    assert(SchedulingPlan.group(nodes, eliminateViews = false).map(_.nodes.size) == Vector.fill(5)(1))
+    assert(SchedulingPlan.group(Vector.empty).isEmpty)
   }
 
   it should "eliminate consecutive packed input and output views without a stored stage" in {
     val nodes = planned(Seq(
       FlattenNode("flat", "input", "flat", Seq(12), FlattenAttributes(1)),
       ReshapeNode("reshape", "flat", "output", Seq(1, 3, 4), Seq(3, 4), 0)))
-    assert(ExecutionPlan.group(nodes).isEmpty)
+    assert(SchedulingPlan.group(nodes).isEmpty)
     val operation = ReLUNode("relu", "output", "relu")
-    val stages = ExecutionPlan.group(nodes :+ PlannedNode(operation, nodes.last.output, nodes.last.output))
+    val stages = SchedulingPlan.group(nodes :+ PlannedNode(operation, nodes.last.output, nodes.last.output))
     assert(stages.size == 1 && stages.head.head.node == operation)
     assert(stages.head.accessPattern == control.Sequential(Seq(3, 4)))
   }
 
-  it should "retain original physical blocks across flattened aliases and decide window fallback statically" in {
+  it should "retain packed Conv storage across flattened aliases" in {
     val base = ModelLoader.loadFrom(Paths.get("src/test/resources/models/channel_address_int8/model.json"))
     val flat = FlattenNode("flat", "conv", "flat", Seq(18), FlattenAttributes(1))
     def entries(shape: Seq[Int]): Vector[PlannedNode] = {
@@ -125,17 +125,15 @@ class ExecutionPlanSpec extends AnyFlatSpec {
       planned(base.nodes ++ Seq(flat, view, positive, pool), Seq(1, 4, 4))
     }
     val compatible = entries(Seq(2, 1, 9))
-    val stages = ExecutionPlan.group(compatible)
+    val stages = SchedulingPlan.group(compatible)
     assert(stages.size == 2)
     assert(stages.head.output.shape == Seq(2, 1, 9))
-    assert(stages.last.inputStorage == StorageLayout.ChannelSpaced(9, 16))
-    assert(stages.last.inputStorage.channelStride(stages.last.head.input.shape).contains(16))
-    assert(ExecutionPlan.group(compatible) == stages)
-    val fallback = ExecutionPlan.group(entries(Seq(1, 3, 6)))
-    assert(fallback.size == 4)
-    assert(fallback(1).head.node == flat)
-    assert(fallback(1).outputStorage == StorageLayout.Packed)
-    assert(fallback.last.inputStorage == StorageLayout.Packed)
+    assert(stages.last.inputStorage == StorageLayout.Packed)
+    assert(SchedulingPlan.group(compatible) == stages)
+    val reshaped = SchedulingPlan.group(entries(Seq(1, 3, 6)))
+    assert(reshaped.size == 2)
+    assert(reshaped.head.output.shape == Seq(1, 3, 6))
+    assert(reshaped.last.inputStorage == StorageLayout.Packed)
   }
 
   it should "reject a stream tail that reads a different tensor or changes shape" in {
@@ -150,7 +148,7 @@ class ExecutionPlanSpec extends AnyFlatSpec {
 
   it should "plan the supplied tiny convolution without constructing hardware" in {
     val model = ModelLoader.loadFrom(Paths.get("src/test/resources/models/tiny_conv_int8/model.json"))
-    val plan = ExecutionPlan.build(model)
+    val plan = SchedulingPlan.build(model)
     assert(plan.input.shape == Seq(1, 4, 4))
     assert(plan.output.shape == Seq(1, 3, 3))
     assert(plan.stages.head.accessPattern.asInstanceOf[Window].taps == 4)

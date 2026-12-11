@@ -6,9 +6,11 @@ import config.{NumericalPrecision, Profiling}
 import control._
 import interfaces._
 import memory._
-import model.QuantizedModel
+import model.{QuantizedModel, ConvNode, LinearNode}
+import operators.common.MAC
+import config.HardwareConfig._
 
-class ParallelExecutionMetrics(capacity: Int, parallelism: Int) extends Bundle {
+class ParallelSchedulerMetrics(capacity: Int, parallelism: Int) extends Bundle {
   val enqueued = UInt(math.max(1, log2Ceil(capacity + 1)).W)
   val committed = UInt(math.max(1, log2Ceil(capacity + 1)).W)
   val physicalReads = UInt(log2Ceil(parallelism + 1).W)
@@ -31,28 +33,32 @@ class ParallelExecutionMetrics(capacity: Int, parallelism: Int) extends Bundle {
   * the activation fabric; no secondary activation tensors or parameter copies.
   */
 class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
-                          precision: NumericalPrecision, chainOperators: Boolean = ExecutionPlan.chainingEnabled,
-                          eliminateViews: Boolean = ExecutionPlan.viewsEnabled,
+                          precision: NumericalPrecision, chainOperators: Boolean = SchedulingPlan.chainingEnabled,
+                          eliminateViews: Boolean = SchedulingPlan.viewsEnabled,
                           dualPortActivation: Boolean = sys.props.get("nn2hl.dualPortActivation").exists(_.toBoolean),
                           pipelining: Boolean = config.MemoryPipelining.enabled) extends Module {
   require(parallelism > 0 && isPow2(parallelism))
-  val plan = ExecutionPlan.build(model, chainOperators, eliminateViews)
-  val needsSkip = plan.stages.exists(_.readSkip)
+  val plan = SchedulingPlan.build(model, chainOperators, eliminateViews)
+  val needsSkip = plan.skipCapacity.isDefined
   val stageControlPlan = config.MemoryPipelining.stageControlPlan(pipelining,
-    plan.stages.map(BankedExecutionStage.lanes(_, parallelism)))
+    plan.stages.map(BankedStageScheduler.lanes(_, parallelism)))
   val architecturalPlan = config.MemoryPipelining.architecturalPlan(pipelining, parallelism,
-    plan.stages.map(BankedExecutionStage.lanes(_, parallelism)))
-  val io = IO(new ModelExecutionIO(parallelism, plan.input.bitWidth, plan.output.bitWidth, plan.stages.size))
-  val metrics = if (Profiling.enabled) Some(IO(Output(new ParallelExecutionMetrics(plan.capacity, parallelism)))) else None
+    plan.stages.map(BankedStageScheduler.lanes(_, parallelism)))
+  val io = IO(new ModelSchedulerIO(parallelism, plan.input.bitWidth, plan.output.bitWidth, plan.stages.size))
+  val metrics = if (Profiling.enabled) Some(IO(Output(new ParallelSchedulerMetrics(plan.capacity, parallelism)))) else None
   val configureLoad :: load :: waitLoad :: launch :: execute :: launchDrain :: drain :: restart :: Nil = Enum(8)
   val state = RegInit(configureLoad)
   val stageIndex = RegInit(0.U(math.max(1, log2Ceil(plan.stages.size max 1)).W))
   // Four reserved transactions cover the physical read/assembly pipeline while
   // keeping the oldest-first arbitration bounded independently of lane count.
   val fabric = Module(new BankedActivationMemory(plan.capacity, parallelism, plan.storageWidth,
-    queueDepth = 4, dualPortActivation = dualPortActivation, pipelining = pipelining))
-  val skip = if (needsSkip) Some(Module(new BankedActivationMemory(plan.capacity, parallelism, plan.storageWidth,
-    queueDepth = 4, dualPortActivation = dualPortActivation, pipelining = pipelining, singleBuffer = true))) else None
+    queueDepth = 4, dualPortActivation = dualPortActivation, pipelining = pipelining,
+    activationDepths = Some(plan.activationDepths)))
+  val skip = plan.skipCapacity.map { depth =>
+    Module(new BankedActivationMemory(plan.capacity, parallelism, plan.storageWidth,
+      queueDepth = 4, dualPortActivation = dualPortActivation, pipelining = pipelining,
+      singleBuffer = true, singleBufferDepth = Some(depth)))
+  }
   val writeDelivery = if (architecturalPlan.fabricWriteDepth > 0)
     Some(Module(new StageWriteDelivery(plan.capacity, parallelism, plan.storageWidth))) else None
   skip.foreach { memory =>
@@ -156,6 +162,9 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
       memory.io.write.bits := delivery.io.skip.bits
     }
   }
+  val macStages = plan.stages.filter(e => e.head.node.isInstanceOf[ConvNode] || e.head.node.isInstanceOf[LinearNode])
+  val sharedMacs = if (macStages.nonEmpty) Seq.fill(parallelism)(Module(new MAC(activationBitWidth, accumulatorBitWidth))) else Seq.empty
+  val macRequests = scala.collection.mutable.ArrayBuffer.empty[(StagePlan, Vec[SharedMacPort])]
   val stages = plan.stages.map { entry =>
     val selected = stageIndex === entry.index.U
     val active = if (stageControlPlan.registered) {
@@ -168,15 +177,17 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
       delayed.suggestName(s"stageRunning_${entry.index}")
       delayed
     } else selected && state === execute
-    val n = BankedExecutionStage.lanes(entry, parallelism)
+    val n = BankedStageScheduler.lanes(entry, parallelism)
     Profiling {
       println(s"Stage ${entry.index} ${entry.head.node.name}: requested P=$parallelism, scalar instances=$n" +
-        (if (!BankedExecutionStage.parallel(entry)) s" (scalar fallback: ${entry.head.node.nodeType})" else ""))
+        (if (!BankedStageScheduler.parallel(entry)) s" (scalar fallback: ${entry.head.node.nodeType})" else ""))
     }
     val stage = withReset(reset.asBool || !active) {
-      Module(new BankedExecutionStage(model, entry, parallelism, plan.capacity, plan.storageWidth, precision,
-        readReservations = fabric.slots, pipelining = pipelining))
+      Module(new BankedStageScheduler(model, entry, parallelism, plan.capacity, plan.storageWidth, precision,
+        readReservations = fabric.slots, pipelining = pipelining,
+        sharedMac = entry.head.node.isInstanceOf[ConvNode] || entry.head.node.isInstanceOf[LinearNode]))
     }
+    stage.shared.foreach(ports => macRequests += ((entry, ports)))
     stage.suggestName(s"stage_${entry.index}")
     val destinationsReady = (if (entry.skipOnly) true.B else fabric.io.configure.ready) &&
       (if (entry.saveToSkip) skip.get.io.configure.ready else true.B)
@@ -308,7 +319,7 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
   val outputTraversal = Module(new SequentialTraversal(Sequential(plan.output.shape), parallelism,
     plan.capacity, plan.storageWidth, staticLayout = plan.outputStorage))
   val outputMetadata = withReset(reset.asBool || state === restart) {
-    Module(new Queue(new TensorBeat(parallelism, 1), math.max(4, 2 * parallelism)))
+    Module(new Queue(new TensorPacket(parallelism, 1), math.max(4, 2 * parallelism)))
   }
   val outputEnded = RegInit(false.B)
   outputTraversal.io.start := state === launchDrain
@@ -317,6 +328,16 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
   outputMetadata.io.enq.bits := 0.U.asTypeOf(outputMetadata.io.enq.bits)
   outputMetadata.io.enq.bits.laneValid := outputTraversal.io.request.laneValid
   outputMetadata.io.enq.bits.last := outputTraversal.io.request.last
+  for ((mac, lane) <- sharedMacs.zipWithIndex) {
+    val owners = macRequests.toVector.map { case (entry, ports) =>
+      (stageIndex === entry.index.U && state === execute, ports(lane))
+    }
+    mac.io.xInput := Mux1H(owners.map { case (select, port) => select -> port.x })
+    mac.io.yInput := Mux1H(owners.map { case (select, port) => select -> port.y })
+    mac.io.first := Mux1H(owners.map { case (select, port) => select -> port.first })
+    mac.io.enable := owners.map { case (select, port) => select && port.enable }.reduce(_ || _)
+    owners.foreach { case (_, port) => port.result := mac.io.result }
+  }
   outputMetadata.io.deq.ready := io.out.fire
   when(state === launchDrain) { state := drain; outputEnded := false.B }
   when(state === drain) {
@@ -342,7 +363,7 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
     state === execute && stageFinished && stageIndex === (plan.stages.size - 1).U)
   io.status.stage := stageIndex
   io.status.sourceIsB := fabric.io.sourceIsB
-  io.status.stageStarted := state === launch && fabric.io.configure.fire
+  io.status.stageStarted := state === launch && launchAccepted
   io.status.stageFinished := state === execute && stageFinished
   metrics.foreach { m => StageMeasurements.report(io.status, parallelism, m.laneInput.toSeq,
     m.laneOutput.toSeq, m.physicalReads, m.readStall, m.writeStall, m.readConflict) }

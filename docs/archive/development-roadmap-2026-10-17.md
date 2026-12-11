@@ -58,7 +58,7 @@ L = substantial artifact preparation or FPGA evaluation.
 - [x] **Extend complete-model protocol stress, crediting existing coverage.**
   `ModelTopTest` now runs two deterministic schedules at P=1/2/4 using the
   selected saved vectors. MNIST and the two-vector, 63-output pooling fixture
-  pass input bubbles, early next-input readiness waits, sustained/final-beat
+  pass input bubbles, early next-input readiness waits, sustained/final-packet
   output stalls, consecutive inference, partial-input reset, active reset and
   held-final-response reset. The existing CI mixed-chain fixture also passes
   at P=4 with three outputs, covering fewer outputs than lanes. Exact values,
@@ -98,7 +98,7 @@ L = substantial artifact preparation or FPGA evaluation.
 - [ ] **Cover supported Softmax grouping and boundaries.**
   `SoftmaxTest` numerically exercises one-dimensional vectors;
   `MemoryHandlerOperatorsSpec` covers a two-output scalar fallback, while
-  `ExecutionPlanSpec` plans multiple axes without numerical execution.
+  `SchedulingPlanSpec` plans multiple axes without numerical execution.
   Add singleton axes and non-last axes with both outer and inner groups,
   equal/extreme logits, consecutive vectors and stalls/reset in each of the
   three passes. Test through P=1/2/4 execution, preserving scalar normalization

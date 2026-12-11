@@ -74,6 +74,8 @@ class TanhTest extends AnyFlatSpec with ChiselScalatestTester {
       val values = (minValue to maxValue).map(BigInt(_))
       val expected = values.map(reference(_, inputScale, outputScale, 0, 0))
       transferTensor(dut.clock, dut.io.in, dut.io.out, values, expected, "Complete Tanh input range")
+      testutil.ScalarStreamChecks.heldRegisteredTransfers(dut.clock, dut.io.in, dut.io.out,
+        values, expected, "Tanh registered output")
     }
   }
 }

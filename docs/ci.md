@@ -38,12 +38,12 @@ abstract behavior class; this change adds no suite splits or test-body edits.
 | Group (CLI argument) | Exact suites | Historical test time (minutes) |
 | --- | --- | ---: |
 | `operators` | `operators.ConvSerialSpec`, `operators.ConvTest`, `operators.ConvThroughputSpec`, `operators.FlattenTest`, `operators.LinearTest`, `operators.MaxPoolTest`, `operators.ParameterAddressSpec`, `operators.ReLUTest`, `operators.RequantizeTest`, `operators.ReshapeTest`, `operators.SoftmaxTest`, `operators.TanhTest`, `operators.common.DivideRoundEvenSpec`, `operators.common.MACTest`, `operators.QuantizedAddSpec` | 20.2 |
-| `control-memory` | `controller.ConvChannelAddressSpec`, `controller.LayerMemorySpec`, `controller.PoolAddressSpec`, `controller.ReadLayoutSpec`, `controller.SharedWindowControlSpec`, `controller.WindowControlSpec`, `controller.LaneTraversalSpec`, `generator.DirectMemoryReadSpec`, `generator.ExecutionPlanSpec`, `generator.MemoryHandlerSpec`, `memory.TensorMemoryTest`, `memory.ParameterMemorySpec`, `memory.MemoryPipeliningSpec` | 8.9 |
+| `control-memory` | `controller.ConvChannelAddressSpec`, `controller.LayerMemorySpec`, `controller.PoolAddressSpec`, `controller.ReadLayoutSpec`, `controller.SharedWindowControlSpec`, `controller.WindowControlSpec`, `controller.LaneTraversalSpec`, `generator.DirectMemoryReadSpec`, `generator.SchedulingPlanSpec`, `generator.MemoryHandlerSpec`, `memory.TensorMemoryTest`, `memory.ParameterMemorySpec`, `memory.MemoryPipeliningSpec` | 8.9 |
 | `stream-uart` | `fpga.UartSpec`, `fpga.InputQuantizerSpec`, `fpga.TensorUartBridgeSpec`, `top.InferenceCyclesSpec`, `testutil.ReferenceSourceSpec`, `testutil.SimulationBackendSpec`, `testutil.TensorTransferSpec` | Unknown; 1.6 for 1/7 suites |
 | `execution` | `model.TensorViewSpec`, `generator.SharedConvSpec`, `generator.StoredConvSpec`, `model.MemoryHandlerOperatorsSpec`, `model.QuantizationTransitionSpec`, `model.SequentialExecutionSpec` | Unknown; 3.6 for 4/6 suites |
 | `parallel-execution` | `model.ParallelExecutionSpec`, `model.ParallelLinearSpec` | 17.3 |
 | `parallel-conv` | `model.ParallelConvSpec` | 5.6 |
-| `residual-dispatch` | `generator.BankedReadDispatcherSpec`, `generator.BankedSkipDispatcherSpec`, `generator.BankedMetadataCapacitySpec`, `generator.SkipMemorySpec`, `model.ResidualExecutionPlanSpec`, `model.ResidualExecutionSpec`, `model.BankedResidualSpec` | Unknown; 3.0 for 4/7 suites |
+| `residual-dispatch` | `generator.BankedReadDispatcherSpec`, `generator.BankedSkipDispatcherSpec`, `generator.BankedMetadataCapacitySpec`, `generator.SkipMemorySpec`, `model.ResidualSchedulingPlanSpec`, `model.ResidualExecutionSpec`, `model.BankedResidualSpec` | Unknown; 3.0 for 4/7 suites |
 | `banked-low-p` | `memory.BankedActivationMemorySpec`, `memory.BankedActivationMemoryP1P2Spec`, `memory.BankedActivationMemoryP4Spec`, `memory.BankedActivationMemoryP8Spec` | 3.6 (64 cases) |
 | `banked-p16` | `memory.BankedActivationMemoryP16Spec` | 5.4 (18 cases) |
 | `banked-p32-single` | `memory.BankedActivationMemoryP32SinglePortSpec` | 8.3 (8 cases) |
@@ -191,7 +191,7 @@ and P=2/4/8/16/32 in both modes (11 pairs).
 | Single-port structure | P=1/2/4/8/16, capacity=17, slots=2 within one case; invalid P=0/3/6 and fabric P=3 | 1 | 1 |
 | Physical latency | ActivationBank capacity=3, width=16 | 1 | 1 |
 | Scalar adapter | P=1, capacity=3; requests=(2,true), (0,true), (3,false) | 1 | 1 |
-| Invalid transactions | P=1/2/4/8 single-port; read/write/duplicate/length plus duplicate-beat for P>1; capacity=17, slots=2 | 19 | 19 |
+| Invalid transactions | P=1/2/4/8 single-port; read/write/duplicate/length plus duplicate-packet for P>1; capacity=17, slots=2 | 19 | 19 |
 | **Total registered cases** | | **99** | **99** |
 
 | Metric | Before | After |

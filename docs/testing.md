@@ -18,10 +18,10 @@ suites exist and execute nonzero cases.
 | Parameter ROM | `sbt -Dsimulator=verilator "testOnly memory.ParameterMemorySpec"` | Exact bank contents, partial/large depths, bank crossings, enabled one-cycle reads, output hold |
 | Operators | `make test-operators` | `operators.*`, no saved model data |
 | Addressing/controllers | `sbt "testOnly controller.PoolAddressSpec controller.ReadLayoutSpec operators.ParameterAddressSpec"` | Traversal/layouts/parameter addressing |
-| Planner/memory | `sbt "testOnly generator.ExecutionPlanSpec generator.DirectMemoryReadSpec memory.TensorMemoryTest"` | Plans and storage contracts |
+| Planner/memory | `sbt "testOnly generator.SchedulingPlanSpec generator.DirectMemoryReadSpec memory.TensorMemoryTest"` | Plans and storage contracts |
 | Shared execution/chaining | `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly model.SequentialExecutionSpec model.MemoryHandlerOperatorsSpec generator.SharedConvSpec generator.StoredConvSpec"` | Stalls, reset, layouts, stored fallback |
 | Banked execution | `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly memory.BankedActivationMemory*Spec generator.BankedReadDispatcherSpec controller.LaneTraversalSpec model.ParallelExecutionSpec model.ParallelLinearSpec model.ParallelConvSpec"` | Banking, lane assignment, arbitration, completion |
-| Banked residuals | `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly generator.BankedSkipDispatcherSpec model.BankedResidualSpec model.ResidualExecutionSpec model.ResidualExecutionPlanSpec generator.SkipMemorySpec"` | Independent paired-request acceptance, operand alignment, different Skip layouts, projections, masks, stalls and restart; higher-P simulation is separate from routed support |
+| Banked residuals | `sbt -Dsimulator=verilator -Dnn2hl.verify=true "testOnly generator.BankedSkipDispatcherSpec model.BankedResidualSpec model.ResidualExecutionSpec model.ResidualSchedulingPlanSpec generator.SkipMemorySpec"` | Independent paired-request acceptance, operand alignment, different Skip layouts, projections, masks, stalls and restart; higher-P simulation is separate from routed support |
 | Views/format transitions | `sbt "testOnly model.TensorViewSpec model.QuantizationTransitionSpec operators.RequantizeTest"` | Compaction/numerical boundaries |
 | UART/cycles | `sbt -Dsimulator=verilator "testOnly fpga.InputQuantizerSpec fpga.UartSpec fpga.TensorUartBridgeSpec top.InferenceCyclesSpec"` | Framing, conversion, tensor + 8-byte metadata, stalls/faults/reset, repeated P=1/2/4 requests |
 | Saved model | `make test-model MODEL=mnist PARALLELISM=1` | `top.ModelTopTest`, tensor interface only |
@@ -197,7 +197,7 @@ Distinguish missing data, native compilation, timeout and numerical failures.
 
 Find the first failing expanded node with `test-nodes`. If nodes pass but the
 model fails, inspect layout/scheduling/ownership. Check widths, overflow,
-scale/zero point, rounding/saturation and accepted beats; never weaken unexplained
+scale/zero point, rounding/saturation and accepted packets; never weaken unexplained
 assertions. The [mismatch skill](../.agents/skills/debug-reference-mismatch/SKILL.md)
 provides the debugging sequence, and [arithmetic limits](architecture.md#quantization-and-numerical-limits)
 explain known approximations.

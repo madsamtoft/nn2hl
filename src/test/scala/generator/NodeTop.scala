@@ -11,7 +11,7 @@ class NodeTop(model: QuantizedModel, node: ModelNode, inputShape: Seq[Int], inpu
               outputShape: Seq[Int], outputWidth: Int, parallelism: Int,
               precision: NumericalPrecision = NumericalPrecision.fromSystemProperties) extends Module {
   val io = IO(new TensorStreamIO(parallelism, inputWidth, outputWidth))
-  // An isolated Add has two saved operands. They form one accepted input beat;
+  // An isolated Add has two saved operands. They form one accepted input packet;
   // full-model tests separately exercise their A/B and Skip memory ownership.
   val skip = node match {
     case add: AddNode => Some(IO(Input(Vec(parallelism, SInt(add.input2.bits.W)))))

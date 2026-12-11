@@ -60,20 +60,20 @@ class InferenceCyclesSpec extends AnyFlatSpec with ChiselScalatestTester {
             dut.clock.step(7)
             dut.inferenceCycles.valid.expect(false.B); dut.inferenceCycles.bits.expect(0.U)
           }
-          def load(stalls: Boolean, beats: Int = (elements + p - 1) / p): Unit = {
+          def load(stalls: Boolean, packets: Int = (elements + p - 1) / p): Unit = {
             val old = dut.inferenceCycles.bits.peek().litValue
-            for (beat <- 0 until beats) {
+            for (packet <- 0 until packets) {
               dut.io.in.valid.poke(false.B)
               if (stalls) {
-                dut.clock.step(3 + beat)
+                dut.clock.step(3 + packet)
                 // Partial tensor and host bubbles do not start a measurement.
                 dut.inferenceCycles.bits.expect(old.U)
               }
               for (lane <- 0 until p) {
-                dut.io.in.bits.data(lane).poke(values.lift(beat * p + lane).getOrElse(0).S)
-                dut.io.in.bits.laneValid(lane).poke((beat * p + lane < elements).B)
+                dut.io.in.bits.data(lane).poke(values.lift(packet * p + lane).getOrElse(0).S)
+                dut.io.in.bits.laneValid(lane).poke((packet * p + lane < elements).B)
               }
-              dut.io.in.bits.last.poke(((beat + 1) * p >= elements).B)
+              dut.io.in.bits.last.poke(((packet + 1) * p >= elements).B)
               dut.io.in.valid.poke(true.B)
               while (!dut.io.in.ready.peek().litToBoolean) dut.clock.step()
               dut.clock.step()
@@ -104,17 +104,17 @@ class InferenceCyclesSpec extends AnyFlatSpec with ChiselScalatestTester {
             dut.inferenceCycles.valid.expect(true.B)
             val captured = dut.inferenceCycles.bits.peek().litValue
             assert(captured > 0, "Executed stage must have an active measurement")
-            // No output beat has been accepted, yet the whole tensor is computed.
-            for (beat <- 0 until (elements + p - 1) / p) {
+            // No output packet has been accepted, yet the whole tensor is computed.
+            for (packet <- 0 until (elements + p - 1) / p) {
               while (!dut.io.out.valid.peek().litToBoolean) dut.clock.step()
               for (_ <- 0 until (if (stalls) 23 else 1)) {
                 dut.inferenceCycles.valid.expect(true.B)
                 dut.inferenceCycles.bits.expect(captured.U)
                 dut.clock.step()
               }
-              for (lane <- 0 until p if beat * p + lane < elements)
-                dut.io.out.bits.data(lane).expect(values(beat * p + lane).S)
-              dut.io.out.bits.last.expect(((beat + 1) * p >= elements).B)
+              for (lane <- 0 until p if packet * p + lane < elements)
+                dut.io.out.bits.data(lane).expect(values(packet * p + lane).S)
+              dut.io.out.bits.last.expect(((packet + 1) * p >= elements).B)
               dut.io.out.ready.poke(true.B); dut.clock.step(); dut.io.out.ready.poke(false.B)
             }
             dut.clock.step(19)
@@ -124,7 +124,7 @@ class InferenceCyclesSpec extends AnyFlatSpec with ChiselScalatestTester {
           reset()
           load(stalls = false); val baseline = complete(stalls = false)
           load(stalls = true); assert(complete(stalls = true) == baseline, "Transport stalls changed execution measurement")
-          reset(); load(stalls = true, beats = 1); reset() // Incomplete input cancelled.
+          reset(); load(stalls = true, packets = 1); reset() // Incomplete input cancelled.
           load(stalls = false)
           var startWait = 0
           while (dut.inferenceCycles.bits.peek().litValue == 0 && startWait < 100) {

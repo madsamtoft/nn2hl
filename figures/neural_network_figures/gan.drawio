@@ -1,0 +1,75 @@
+<mxfile host="Electron" compressed="false" agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) draw.io/24.7.5 Chrome/126.0.6478.183 Electron/31.3.0 Safari/537.36" version="24.7.5">
+  <diagram id="gan" name="GAN">
+    <mxGraphModel dx="579" dy="369" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="940" pageHeight="470" background="#FFFFFF" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="2" value="" style="fontFamily=Helvetica;fontSize=15;fontColor=#263746;rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#15241C;strokeWidth=1.4;align=center;verticalAlign=middle;dashed=1;dashPattern=6 4;strokeWidth=1.5;opacity=50;" parent="1" vertex="1">
+          <mxGeometry x="40" y="40" width="640" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="3" value="&lt;font color=&quot;#000000&quot;&gt;Generator path (training and inference)&lt;/font&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontFamily=Helvetica;fontSize=15;fontColor=#47785F;fontStyle=1;spacing=0;" parent="1" vertex="1">
+          <mxGeometry x="50" y="40" width="281" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="4" value="Noise vector" style="fontFamily=Helvetica;fontSize=15;fontColor=#030405;rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#F2F4F6;strokeColor=#15241C;strokeWidth=1.4;align=center;verticalAlign=middle;" parent="1" vertex="1">
+          <mxGeometry x="79.5" y="79.25" width="160" height="41.5" as="geometry" />
+        </mxCell>
+        <mxCell id="5" value="Generator" style="fontFamily=Helvetica;fontSize=15;fontColor=#030405;rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#A9C4EB;strokeColor=#15241C;strokeWidth=1.4;align=center;verticalAlign=middle;" parent="1" vertex="1">
+          <mxGeometry x="280" y="78.5" width="160" height="41.5" as="geometry" />
+        </mxCell>
+        <mxCell id="6" value="&lt;font color=&quot;#080c0f&quot;&gt;Generated sample&lt;/font&gt;" style="fontFamily=Helvetica;fontSize=15;fontColor=#263746;rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#97D077;strokeColor=#15241C;strokeWidth=1.4;align=center;verticalAlign=middle;" parent="1" vertex="1">
+          <mxGeometry x="480" y="78.5" width="160" height="41.5" as="geometry" />
+        </mxCell>
+        <mxCell id="7" value="" style="fontFamily=Helvetica;fontSize=15;fontColor=#263746;html=1;rounded=0;strokeColor=#15241C;strokeWidth=1.6;endArrow=block;endFill=1;endSize=7;dashed=0;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" parent="1" source="4" target="5" edge="1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="8" value="" style="fontFamily=Helvetica;fontSize=15;fontColor=#263746;html=1;rounded=0;strokeColor=#15241C;strokeWidth=1.6;endArrow=block;endFill=1;endSize=7;dashed=0;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" parent="1" source="5" target="6" edge="1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="9" value="" style="fontFamily=Helvetica;fontSize=15;fontColor=#263746;rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#15241C;strokeWidth=2;align=center;verticalAlign=middle;dashed=1;dashPattern=6 4;strokeWidth=1.5;opacity=50;" parent="1" vertex="1">
+          <mxGeometry x="40" y="200" width="640" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="9G2OXh-GTrMOTKsjfy8Q-18" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;" edge="1" parent="1" source="10" target="4">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="10" value="&lt;font color=&quot;#06080a&quot;&gt;Adversarial training components&lt;/font&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontFamily=Helvetica;fontSize=15;fontColor=#263746;fontStyle=1;spacing=0;" parent="1" vertex="1">
+          <mxGeometry x="50" y="200" width="241" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="11" value="Real data" style="fontFamily=Helvetica;fontSize=15;fontColor=#030405;rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#F2F4F6;strokeColor=#15241C;strokeWidth=1.4;align=center;verticalAlign=middle;" parent="1" vertex="1">
+          <mxGeometry x="79.5" y="240" width="160" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="12" value="Discriminator" style="fontFamily=Helvetica;fontSize=15;fontColor=#030405;rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#F2F4F6;strokeColor=#15241C;strokeWidth=1.4;align=center;verticalAlign=middle;" parent="1" vertex="1">
+          <mxGeometry x="279" y="240" width="161" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="13" value="Real / fake score" style="fontFamily=Helvetica;fontSize=15;fontColor=#030405;rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=#F2F4F6;strokeColor=#15241C;strokeWidth=1.4;align=center;verticalAlign=middle;" parent="1" vertex="1">
+          <mxGeometry x="480" y="240" width="160" height="40" as="geometry" />
+        </mxCell>
+        <mxCell id="14" value="" style="fontFamily=Helvetica;fontSize=15;fontColor=#263746;html=1;rounded=0;strokeColor=#15241C;strokeWidth=1.6;endArrow=block;endFill=1;endSize=7;dashed=0;exitX=1;exitY=0.5;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" parent="1" source="11" target="12" edge="1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="15" value="" style="fontFamily=Helvetica;fontSize=15;fontColor=#263746;html=1;rounded=0;strokeColor=#15241C;strokeWidth=1.6;endArrow=block;endFill=1;endSize=7;dashed=0;exitX=1;exitY=0.5;entryX=0;entryY=0.5;" parent="1" source="12" target="13" edge="1">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="16" value="" style="fontFamily=Helvetica;fontSize=15;fontColor=#263746;html=1;rounded=0;strokeColor=#15241C;strokeWidth=2;endArrow=block;endFill=1;endSize=7;dashed=1;exitX=0;exitY=0.5;entryX=0.5;entryY=0;exitDx=0;exitDy=0;" parent="1" source="17" target="12" edge="1">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="359" y="180" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="18" value="Training-only component" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontFamily=Helvetica;fontSize=13;fontColor=#030405;fontStyle=0;spacing=0;" parent="1" vertex="1">
+          <mxGeometry x="283" y="280" width="154" height="25" as="geometry" />
+        </mxCell>
+        <mxCell id="ZtloLeQSLAdR_tX0iURU-19" value="" style="fontFamily=Helvetica;fontSize=15;fontColor=#263746;html=1;rounded=0;strokeColor=#15241C;strokeWidth=2;endArrow=none;endFill=0;endSize=7;dashed=1;exitX=0.5;exitY=1;entryX=1;entryY=0.5;entryDx=0;entryDy=0;" parent="1" source="6" target="17" edge="1">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points" />
+            <mxPoint x="600" y="120" as="sourcePoint" />
+            <mxPoint x="600" y="190" as="targetPoint" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="17" value="Generated sample during training" style="text;html=1;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;whiteSpace=wrap;fontFamily=Helvetica;fontSize=13;fontColor=#030405;fontStyle=0;spacing=0;" parent="1" vertex="1">
+          <mxGeometry x="360" y="170" width="200" height="20" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

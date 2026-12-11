@@ -10,7 +10,6 @@ include $(PROJECT_ROOT)/config.mk
 train:
 	cd "$(PROJECT_ROOT)" && $(PYTHON) -m training.train \
 		--model $(MODEL) \
-		--dataset $(DATASET) \
 		--batch-size $(BATCH_SIZE) \
 		--epochs $(EPOCHS) \
 		--device $(DEVICE) \
@@ -25,7 +24,7 @@ help:
 	@echo "Training and export (make -C training [target] [VARIABLE=value ...])"
 	@echo "  train (default)       CPU QAT and ONNX/weights/export-manifest generation"
 	@echo "  ensure-dependencies   Install the shared training/requirements.txt"
-	@echo "  Configuration: MODEL DATASET BATCH_SIZE EPOCHS LEARNING_RATE PYTHON"
+	@echo "  Configuration: MODEL BATCH_SIZE EPOCHS LEARNING_RATE PYTHON"
 	@echo "  Defaults: ../config.mk; QAT is always enabled (no QAT or LR switch)."
 	@echo "  Paths, including relative PYTHON, are repository-root relative."
 	@echo "  Outputs: artifacts/; datasets: data/. Extraction is a separate step."

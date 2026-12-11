@@ -111,7 +111,7 @@ Source inspection supports these candidate investigations:
 
 | Reported family | Existing source dependency | Missing separation to evaluate |
 | --- | --- | --- |
-| Linear lane Requantize to result queue: -0.153 ns; 2.623 ns logic, 6.560 ns route; maximum listed fanout 8 | `operators/Requantize.scala`: registered integer/round decision → rounding → output zero point → saturation; `generator/BankedExecutionStage.scala`: core output → two-entry addressed result queue | A narrow elastic output boundary could separate the arithmetic result from the queue's physical destination. It would leave the rounding/saturation logic together; it cannot be assumed to shorten that logic chain. |
+| Linear lane Requantize to result queue: -0.153 ns; 2.623 ns logic, 6.560 ns route; maximum listed fanout 8 | `operators/Requantize.scala`: registered integer/round decision → rounding → output zero point → saturation; `generator/BankedStageScheduler.scala`: core output → two-entry addressed result queue | A narrow elastic output boundary could separate the arithmetic result from the queue's physical destination. It would leave the rounding/saturation logic together; it cannot be assumed to shorten that logic chain. |
 | Activation BRAM return to slot/lane result: -0.145 ns; 2.545 ns logic, 7.526 ns route; reported fanout 64 | `memory/BankedActivationMemory.scala`: physical RAM output → buffer select → per-slot/lane returned mask and `Mux1H` → `results`/`arrived` | A per-physical-port response register could separate RAM return from logical reconstruction. The existing response-delivery register is after assembly and does not cut this path. |
 | Conv snapshot/cache to MAC: -0.135 and -0.118 ns; first path reported as 94.4% routing | Buffered Conv activation delivery into scalar lane arithmetic | Neither of the above boundaries directly cuts this family. Full path inspection is needed before proposing another boundary within the permitted scope. |
 
@@ -122,7 +122,7 @@ Increasing request-classification depth would not directly interrupt
 the reported Requantize or RAM-return dependencies.
 
 The fused-stream source review identifies a suitable Requantize-output insertion
-point inside `ExecutionStage`'s existing `withReset(reset || !active)` scope,
+point inside `StageScheduler`'s existing `withReset(reset || !active)` scope,
 immediately after a selected node's `StreamTensor`. Stage completion already
 counts accepted `io.out` with `last`; both banked parents advance result addresses
 on that same accepted core output. A narrow elastic data/`laneValid`/`last`

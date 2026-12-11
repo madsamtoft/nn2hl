@@ -22,7 +22,7 @@ class MACTest extends AnyFlatSpec with ChiselScalatestTester {
           if (bits.testBit(sumBits - 1)) bits - modulus else bits
         }
         var expected = BigInt(0)
-        def beat(x: BigInt, y: BigInt, first: Boolean, enable: Boolean): Unit = {
+        def packet(x: BigInt, y: BigInt, first: Boolean, enable: Boolean): Unit = {
           dut.io.xInput.poke(x.S)
           dut.io.yInput.poke(y.S)
           dut.io.first.poke(first.B)
@@ -31,13 +31,13 @@ class MACTest extends AnyFlatSpec with ChiselScalatestTester {
           if (enable) expected = signed((if (first) BigInt(0) else expected) + x * y)
           dut.io.result.expect(expected.S)
         }
-        beat(minimum, minimum, first = true, enable = true)
-        for (_ <- 0 until 4) beat(minimum, minimum, first = false, enable = true)
-        beat(maximum, minimum, first = true, enable = false)
-        beat(minimum, maximum, first = false, enable = true)
-        beat(maximum, maximum, first = false, enable = true)
-        beat(maximum, minimum, first = true, enable = true)
-        beat(minimum, minimum, first = false, enable = false)
+        packet(minimum, minimum, first = true, enable = true)
+        for (_ <- 0 until 4) packet(minimum, minimum, first = false, enable = true)
+        packet(maximum, minimum, first = true, enable = false)
+        packet(minimum, maximum, first = false, enable = true)
+        packet(maximum, maximum, first = false, enable = true)
+        packet(maximum, minimum, first = true, enable = true)
+        packet(minimum, minimum, first = false, enable = false)
         // Synchronous reset must override an enabled product and clear history.
         dut.reset.poke(true.B)
         dut.io.xInput.poke(maximum.S)
@@ -47,8 +47,8 @@ class MACTest extends AnyFlatSpec with ChiselScalatestTester {
         expected = 0
         dut.io.result.expect(0.S)
         dut.reset.poke(false.B)
-        beat(minimum, maximum, first = false, enable = true)
-        beat(0, minimum, first = true, enable = true)
+        packet(minimum, maximum, first = false, enable = true)
+        packet(0, minimum, first = true, enable = true)
       }
     }
   }

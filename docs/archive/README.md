@@ -57,9 +57,9 @@ retrieved. Preserve/export those datasets separately before deleting a checkout.
 | Record | Retained information |
 | --- | --- |
 | [UART numerical investigation](fpga-numerical-debug.md) | Historical failures, raw captures, ROM/RTL comparisons and board-identification chronology |
-| [Early heartbeat investigation](fpga-uart-heartbeat.md) | Incorrect-board operational context and unsuccessful serial experiments |
-| [Native Mini heartbeat](fpga-uart-heartbeat-mini.md) | Correct Mini identification/pins and native TX measurement |
-| [PLL Mini heartbeat](fpga-uart-heartbeat-mini-pll.md) | Native bitstream SHA256 and isolated 50→100 MHz experiment scope |
+| [Early heartpacket investigation](fpga-uart-heartpacket.md) | Incorrect-board operational context and unsuccessful serial experiments |
+| [Native Mini heartpacket](fpga-uart-heartpacket-mini.md) | Correct Mini identification/pins and native TX measurement |
+| [PLL Mini heartpacket](fpga-uart-heartpacket-mini-pll.md) | Native bitstream SHA256 and isolated 50→100 MHz experiment scope |
 | [Earlier Pro clocking validation](fpga-clocking-history.md) | Historical part/profile, timing/resource numbers and bitstream hash |
 | [CDC/UART audit](cdc-uart-audit.md) | Exact reset/RX exceptions, matched route evidence and scoped CDC-1 finding |
 | [Toolchain cleanup validation](fpga-toolchain-validation.md) | Software/mock checks of consolidated automation; physical end-to-end still pending |
@@ -86,6 +86,6 @@ configuration. No new cause is inferred for the earlier mismatch.
 
 The retained Mini P=4 routed report separately identifies `ShengtengMiniTop`,
 Vivado 2026.1 and `xc7a200tfbv484-2`, with setup WNS +0.866 ns and hold WHS
-+0.048 ns. Native heartbeat recorded six exact patterns in 6.0013 seconds and
++0.048 ns. Native heartpacket recorded six exact patterns in 6.0013 seconds and
 mean host-observed interval 0.999990 s. These are historical observations, not
 new timing/electrical measurements or tests of the consolidated automation.

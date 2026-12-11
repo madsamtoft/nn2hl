@@ -8,7 +8,7 @@ import org.scalatest.Assertions.fail
 import java.nio.file.{Files, Path, Paths}
 
 import model._
-import generator.ExecutionPlan
+import generator.SchedulingPlan
 import interfaces.TensorStreamPort
 
 object TestUtils {
@@ -55,37 +55,37 @@ object TestUtils {
     (elements + lanes - 1) / lanes
   }
 
-  def pokeTensorTransfer(port: TensorStreamPort, values: Seq[BigInt], beat: Int): Unit = {
+  def pokeTensorTransfer(port: TensorStreamPort, values: Seq[BigInt], packet: Int): Unit = {
     val lanes = port.bits.data.length
-    val beats = tensorTransferCount(values.length, lanes)
-    require(beat >= 0 && beat < beats, s"TensorTransfer index $beat outside 0 until $beats")
+    val packets = tensorTransferCount(values.length, lanes)
+    require(packet >= 0 && packet < packets, s"TensorTransfer index $packet outside 0 until $packets")
 
     for (lane <- 0 until lanes) {
-      val index = beat * lanes + lane
+      val index = packet * lanes + lane
       val valid = index < values.length
       port.bits.laneValid(lane).poke(valid.B)
       port.bits.data(lane).poke(if (valid) values(index).S else 0.S)
     }
 
-    port.bits.last.poke((beat == beats - 1).B)
+    port.bits.last.poke((packet == packets - 1).B)
   }
 
-  def expectTensorTransfer(port: TensorStreamPort, expected: Seq[BigInt], beat: Int,
+  def expectTensorTransfer(port: TensorStreamPort, expected: Seq[BigInt], packet: Int,
                            clue: String = ""): Unit = {
     val lanes = port.bits.data.length
-    val beats = tensorTransferCount(expected.length, lanes)
-    require(beat >= 0 && beat < beats, s"TensorTransfer index $beat outside 0 until $beats")
+    val packets = tensorTransferCount(expected.length, lanes)
+    require(packet >= 0 && packet < packets, s"TensorTransfer index $packet outside 0 until $packets")
 
     for (lane <- 0 until lanes) {
-      val index = beat * lanes + lane
+      val index = packet * lanes + lane
       val valid = index < expected.length
-      port.bits.laneValid(lane).expect(valid.B, s"$clue laneValid($lane), beat $beat")
+      port.bits.laneValid(lane).expect(valid.B, s"$clue laneValid($lane), packet $packet")
 
       if (valid) {
-        port.bits.data(lane).expect(expected(index).S, s"$clue output[$index], beat $beat")
+        port.bits.data(lane).expect(expected(index).S, s"$clue output[$index], packet $packet")
       }
     }
-    port.bits.last.expect((beat == beats - 1).B, s"$clue last, beat $beat")
+    port.bits.last.expect((packet == packets - 1).B, s"$clue last, packet $packet")
   }
 
   /** Port state is evaluated only on failure, keeping ordinary transfer timing unchanged. */
@@ -99,26 +99,26 @@ object TestUtils {
   def sendTensor(clock: Clock, port: TensorStreamPort, values: Seq[BigInt],
                  maxCycles: Long = 1000000L, clue: String = ""): Long = {
     require(maxCycles > 0, s"Maximum cycle count must be positive, got $maxCycles")
-    val beats = tensorTransferCount(values.length, port.bits.data.length)
+    val packets = tensorTransferCount(values.length, port.bits.data.length)
     var cycles = 0L
     port.valid.poke(false.B)
 
     def step(accepted: Int): Unit = {
       if (cycles >= maxCycles) {
         fail(s"$clue phase=load cycles=$cycles limit=$maxCycles " +
-          s"accepted_input_beats=$accepted/$beats accepted_output_beats=0 ${tensorPortState(port)}")
+          s"accepted_input_packets=$accepted/$packets accepted_output_packets=0 ${tensorPortState(port)}")
       }
       clock.step()
       cycles += 1
     }
 
-    for (beat <- 0 until beats) {
-      pokeTensorTransfer(port, values, beat)
+    for (packet <- 0 until packets) {
+      pokeTensorTransfer(port, values, packet)
       port.valid.poke(true.B)
       while (!port.ready.peek().litToBoolean) {
-        step(beat)
+        step(packet)
       }
-      step(beat)
+      step(packet)
       port.valid.poke(false.B)
     }
     cycles
@@ -128,27 +128,27 @@ object TestUtils {
                     clue: String = ""): Long = {
     require(maxCycles > 0, s"Maximum cycle count must be positive, got $maxCycles")
 
-    val beats = tensorTransferCount(expected.length, port.bits.data.length)
+    val packets = tensorTransferCount(expected.length, port.bits.data.length)
     var cycles = 0L
     port.ready.poke(false.B)
 
     def step(accepted: Int): Unit = {
       if (cycles >= maxCycles) {
         fail(s"$clue phase=drain cycles=$cycles limit=$maxCycles " +
-          s"accepted_output_beats=$accepted/$beats ${tensorPortState(port)}")
+          s"accepted_output_packets=$accepted/$packets ${tensorPortState(port)}")
       }
       clock.step()
       cycles += 1
     }
 
-    for (beat <- 0 until beats) {
+    for (packet <- 0 until packets) {
       while (!port.valid.peek().litToBoolean) {
-        step(beat)
+        step(packet)
       }
 
-      expectTensorTransfer(port, expected, beat, clue)
+      expectTensorTransfer(port, expected, packet, clue)
       port.ready.poke(true.B)
-      step(beat)
+      step(packet)
       port.ready.poke(false.B)
     }
     cycles
@@ -160,19 +160,19 @@ object TestUtils {
     require(values.length == expected.length, s"Streaming transfer changes element count: ${values.length} != ${expected.length}")
     require(input.bits.data.length == output.bits.data.length, "Input and output TensorTransfer lane counts differ")
 
-    val beats = tensorTransferCount(values.length, input.bits.data.length)
-    val maxCycles = beats * 4L + 100L
+    val packets = tensorTransferCount(values.length, input.bits.data.length)
+    val maxCycles = packets * 4L + 100L
 
-    var inputBeat = 0
-    var outputBeat = 0
+    var inputPacket = 0
+    var outputPacket = 0
     var cycles = 0L
 
     input.valid.poke(false.B)
     output.ready.poke(true.B)
 
-    while (outputBeat < beats && cycles < maxCycles) {
-      if (inputBeat < beats) {
-        pokeTensorTransfer(input, values, inputBeat)
+    while (outputPacket < packets && cycles < maxCycles) {
+      if (inputPacket < packets) {
+        pokeTensorTransfer(input, values, inputPacket)
         input.valid.poke(true.B)
       } else {
         input.valid.poke(false.B)
@@ -182,18 +182,18 @@ object TestUtils {
       val outputFire = output.valid.peek().litToBoolean && output.ready.peek().litToBoolean
 
       if (outputFire) {
-        expectTensorTransfer(output, expected, outputBeat, clue)
+        expectTensorTransfer(output, expected, outputPacket, clue)
       }
 
       clock.step()
       cycles += 1
 
-      if (inputFire) inputBeat += 1
-      if (outputFire) outputBeat += 1
+      if (inputFire) inputPacket += 1
+      if (outputFire) outputPacket += 1
     }
 
-    if (outputBeat != beats) {
-      fail(s"$clue output produced $outputBeat of $beats beats within $maxCycles cycles")
+    if (outputPacket != packets) {
+      fail(s"$clue output produced $outputPacket of $packets packets within $maxCycles cycles")
     }
 
     input.valid.poke(false.B)
@@ -313,14 +313,14 @@ object TestUtils {
 
   // Conservative scheduling bound, including bank conflicts, register drain and model I/O.
   def modelWatchdogCycleEstimate(model: QuantizedModel, parallelism: Int): Long = {
-    val plan = ExecutionPlan.build(model)
-    def beats(elements: Int): Long = (elements.toLong + parallelism - 1) / parallelism
+    val plan = SchedulingPlan.build(model)
+    def packets(elements: Int): Long = (elements.toLong + parallelism - 1) / parallelism
     val work = model.nodes.map(node => watchdogCycleEstimate(model, node, parallelism)).sum
     val boundaries = plan.stages.map { stage =>
-      val prefixRead = if (stage.hasMemoryOperator) 0L else 5L * beats(stage.input.elements)
-      prefixRead + 2L * (stage.nodes.size + 1) + 3L * beats(stage.output.elements) + 2L
+      val prefixRead = if (stage.hasMemoryOperator) 0L else 5L * packets(stage.input.elements)
+      prefixRead + 2L * (stage.nodes.size + 1) + 3L * packets(stage.output.elements) + 2L
     }.sum
-    work + boundaries + beats(plan.input.elements) + 5L * beats(plan.output.elements)
+    work + boundaries + packets(plan.input.elements) + 5L * packets(plan.output.elements)
   }
 
   def timeoutModelCycles(model: QuantizedModel, parallelism: Int): Long = {

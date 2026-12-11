@@ -111,7 +111,7 @@ until synthesis succeeds.
 ## Numerical verification and execution
 
 Tests use the preserved integer one-vector cohort, including exact output,
-lane-mask and final-beat checks and strict manifest validation. Manifest SHA256:
+lane-mask and final-packet checks and strict manifest validation. Manifest SHA256:
 `80a07ba85da0fcf0ed5e93636df1b2d7cc2346363ee140dbb30318ef34fe2593`.
 This is a saved random quantized input, not an MNIST accuracy evaluation.
 

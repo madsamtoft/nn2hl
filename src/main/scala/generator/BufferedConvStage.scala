@@ -17,15 +17,19 @@ import model._
   */
 class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
                         capacity: Int, width: Int, precision: NumericalPrecision,
-                        pipelining: Boolean = config.MemoryPipelining.enabled) extends Module {
+                        pipelining: Boolean = config.MemoryPipelining.enabled, sharedMac: Boolean = false) extends Module {
   require(lanes >= 2 && isPow2(lanes))
   private def bits(n: Int): Int = math.max(1, log2Ceil(n max 1))
   val p = plan.accessPattern.asInstanceOf[Window]
   val node = plan.head.node.asInstanceOf[ConvNode]
-  val activeLaneIds = BankedExecutionStage.activeLaneIds(plan, lanes)
+  val activeLaneIds = BankedStageScheduler.activeLaneIds(plan, lanes)
   private val plane = p.outputHeight * p.outputWidth
   private val groups = (p.outChannels + lanes - 1) / lanes
-  val io = IO(new BankedExecutionStageIO(lanes, capacity, width))
+  val io = IO(new BankedStageSchedulerIO(lanes, capacity, width))
+  val shared = if (sharedMac) Some(IO(Vec(lanes, new SharedMacPort))) else None
+  shared.foreach { ports => for (l <- 0 until lanes if !activeLaneIds.contains(l)) {
+    ports(l).x := 0.S; ports(l).y := 0.S; ports(l).enable := false.B; ports(l).first := false.B
+  }}
   val waitTraffic = if (Profiling.enabled) Some(IO(Output(new LaneWaitTraffic(lanes)))) else None
   val parameterTraffic = if (Profiling.enabled) Some(IO(Output(new ConvParameterTraffic(lanes)))) else None
   val replayPlan = config.MemoryPipelining.replayPlan(pipelining, activeLaneIds.size, p.taps, plan.input.bitWidth)
@@ -121,8 +125,9 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
   val cores = activeLaneIds.zipWithIndex.map { case (l, i) =>
     withReset(laneControls(l).reset) {
       val laneGroups = biases(l).size
-      val core = Module(new ExecutionStage(model, plan, 1, precision, externalConv = true,
-        resultInstances = activeLaneIds.size, pipelining = pipelining))
+      val core = Module(new StageScheduler(model, plan, precision, externalConv = true,
+        resultInstances = activeLaneIds.size, pipelining = pipelining, sharedMac = sharedMac))
+      shared.foreach(_(l) <> core.shared.get)
       core.suggestName(s"lane_$l")
       core.io.control.start := laneControls(l).start && (laneGroups > 0).B
       core.io.in.valid := currentValid && enabled(i) && !accepted(i)

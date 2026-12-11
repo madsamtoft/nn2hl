@@ -2,10 +2,10 @@ package model
 
 import java.nio.file.Paths
 import control.{Sequential, StorageLayout}
-import generator.{ExecutionPlan, NodeSemantics, OperatorCapability, TensorLayout}
+import generator.{SchedulingPlan, NodeSemantics, OperatorCapability, TensorLayout}
 import org.scalatest.flatspec.AnyFlatSpec
 
-class ResidualExecutionPlanSpec extends AnyFlatSpec {
+class ResidualSchedulingPlanSpec extends AnyFlatSpec {
   behavior of "residual execution planning"
 
   private val q = QuantizedTensorSpec("input", "int8", 8, true, 1.0, 0)
@@ -42,7 +42,7 @@ class ResidualExecutionPlanSpec extends AnyFlatSpec {
   it should "save the committed identity tensor and read it with the current A/B tensor at Add" in {
     val model = fixture(identityBlock)
     val node = model.nodes.last.asInstanceOf[AddNode]
-    val plan = ExecutionPlan.build(model, chainOperators = false)
+    val plan = SchedulingPlan.build(model, chainOperators = false)
     val saved = plan.stages.filter(_.saveToSkip)
     val readers = plan.stages.filter(_.readSkip)
     assert(saved.size == 1 && readers.size == 1)
@@ -69,13 +69,13 @@ class ResidualExecutionPlanSpec extends AnyFlatSpec {
     assert(NodeSemantics.capability(node) == OperatorCapability.MemoryBacked)
     assert(NodeSemantics.accessPattern(node, input) == Sequential(shape))
     assert(NodeSemantics.outputLayout(node, input) == TensorLayout(shape, 16))
-    val plan = ExecutionPlan.build(fixture(identityBlock.init :+ node, bits = 16), chainOperators = false)
+    val plan = SchedulingPlan.build(fixture(identityBlock.init :+ node, bits = 16), chainOperators = false)
     assert(plan.output == TensorLayout(shape, 16))
   }
 
   it should "reject an unknown Skip tensor" in {
     val error = intercept[IllegalArgumentException] {
-      ExecutionPlan.build(fixture(identityBlock.init :+ add("main", "missing")), chainOperators = false)
+      SchedulingPlan.build(fixture(identityBlock.init :+ add("main", "missing")), chainOperators = false)
     }
     assert(error.getMessage.contains("Skip tensor 'missing' has not been produced"))
   }
@@ -86,24 +86,24 @@ class ResidualExecutionPlanSpec extends AnyFlatSpec {
       FlattenNode("flatten", "skip", "main", flat, FlattenAttributes(1)),
       add("main", "skip", outputShape = flat))
     val error = intercept[IllegalArgumentException] {
-      ExecutionPlan.build(fixture(nodes, output = flat), chainOperators = false)
+      SchedulingPlan.build(fixture(nodes, output = flat), chainOperators = false)
     }
     assert(error.getMessage.contains("Skip tensor 'skip' must have the same shape as the A/B tensor"))
   }
 
-  it should "retain separate address mappings for equal-shaped Skip operands" in {
+  it should "use packed addresses for both equal-shaped Skip operands" in {
     val conv = base.nodes.collectFirst { case n: ConvNode => n }.get
     val prefix = fixture(Seq(conv, ReLUNode("main", conv.outputTensor, "main")),
       input = base.inputs.head.shape.tail, bits = 32)
-    val prefixPlan = ExecutionPlan.build(prefix, chainOperators = false)
+    val prefixPlan = SchedulingPlan.build(prefix, chainOperators = false)
     assert(prefixPlan.stages.head.output == prefixPlan.stages.last.output)
-    assert(prefixPlan.stages.head.outputStorage == StorageLayout.ChannelSpaced(9, 16))
+    assert(prefixPlan.stages.head.outputStorage == StorageLayout.Packed)
     assert(prefixPlan.stages.last.outputStorage == StorageLayout.Packed)
     val node = add("main", conv.outputTensor, bits = 32)
-    val plan = ExecutionPlan.build(fixture(prefix.nodes :+ node, input = prefix.inputs.head.shape.tail, bits = 32),
+    val plan = SchedulingPlan.build(fixture(prefix.nodes :+ node, input = prefix.inputs.head.shape.tail, bits = 32),
       chainOperators = false)
     assert(plan.stages.last.inputStorage == StorageLayout.Packed)
-    assert(plan.stages.last.skipStorage.contains(StorageLayout.ChannelSpaced(9, 16)))
+    assert(plan.stages.last.skipStorage.contains(StorageLayout.Packed))
   }
 
   it should "reject a second Skip saved before the first Add consumes its tensor" in {
@@ -111,10 +111,10 @@ class ResidualExecutionPlanSpec extends AnyFlatSpec {
       ReLUNode("save2", "skip1", "skip2"), ReLUNode("main", "skip2", "main"),
       add("main", "skip1", "sum1"), add("sum1", "skip2", "sum2").copy(name = "/Add_1"))
     // The first residual is valid; appending the second Add introduces only the lifetime overlap.
-    val first = ExecutionPlan.build(fixture(nodes.init), chainOperators = false)
+    val first = SchedulingPlan.build(fixture(nodes.init), chainOperators = false)
     assert(first.stages.count(_.saveToSkip) == 1 && first.stages.count(_.readSkip) == 1)
     val error = intercept[IllegalArgumentException] {
-      ExecutionPlan.build(fixture(nodes), chainOperators = false)
+      SchedulingPlan.build(fixture(nodes), chainOperators = false)
     }
     assert(error.getMessage.contains("Skip lifetime for 'skip2' overlaps the preceding Skip lifetime"))
   }
@@ -124,7 +124,7 @@ class ResidualExecutionPlanSpec extends AnyFlatSpec {
     val nodes = Seq(ReLUNode("seed", "input", "seed"),
       FlattenNode("saved_view", "seed", "skip", flat, FlattenAttributes(1)),
       ReLUNode("main", "skip", "main"), add("main", "skip", outputShape = flat))
-    val plan = ExecutionPlan.build(fixture(nodes, output = flat), chainOperators = true, eliminateViews = true)
+    val plan = SchedulingPlan.build(fixture(nodes, output = flat), chainOperators = true, eliminateViews = true)
     val saved = plan.stages.filter(_.saveToSkip)
     assert(saved.size == 1 && saved.head.nodes.last.node.outputTensor == "skip")
     assert(plan.stages.last.readSkip)
@@ -135,7 +135,7 @@ class ResidualExecutionPlanSpec extends AnyFlatSpec {
       ReLUNode("projection", "skip1", "skip2"), ReLUNode("main", "skip1", "main"),
       add("main", "skip1", "sum1"), add("sum1", "skip2", "sum2").copy(name = "/Add_1"))
     val error = intercept[IllegalArgumentException] {
-      ExecutionPlan.build(fixture(nodes), chainOperators = false)
+      SchedulingPlan.build(fixture(nodes), chainOperators = false)
     }
     assert(error.getMessage.contains("Skip lifetime for 'skip2' overlaps the preceding Skip lifetime"))
   }

@@ -8,7 +8,7 @@ import interfaces._
 import memory._
 import model._
 
-object BankedExecutionStage {
+object BankedStageScheduler {
   def parallel(stage: StagePlan): Boolean = stage.head.node match {
     case _: SoftmaxNode => false
     case _: AddNode | _: ConvNode | _: LinearNode | _: MaxPoolNode | _: ReLUNode | _: RequantizeNode | _: TanhNode | _: FlattenNode | _: ReshapeNode => true
@@ -40,7 +40,7 @@ class LaneWaitTraffic(p: Int) extends Bundle {
   val result = Vec(p, Bool())
 }
 
-class BankedExecutionStageIO(parallelism: Int, capacity: Int, width: Int) extends Bundle {
+class BankedStageSchedulerIO(parallelism: Int, capacity: Int, width: Int) extends Bundle {
   val start = Input(Bool())
   val read = new StreamPort(new BankedReadRequest(capacity, parallelism, width, 8))
   val response = Flipped(new StreamPort(new BankedReadResponse(parallelism, width, 8)))
@@ -55,12 +55,16 @@ class BankedExecutionStageIO(parallelism: Int, capacity: Int, width: Int) extend
   * logical result identities and addressed output queues. drained means enqueue
   * and operator drain, NOT physical commit. The executor supplies that barrier.
   */
-class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
+class DirectBankedStageScheduler(model: QuantizedModel, plan: StagePlan, parallelism: Int,
                            capacity: Int, width: Int, precision: NumericalPrecision,
-                           readReservations: Int, pipelining: Boolean = config.MemoryPipelining.enabled) extends Module {
+                           readReservations: Int, pipelining: Boolean = config.MemoryPipelining.enabled, sharedMac: Boolean = false) extends Module {
   require(parallelism > 0 && isPow2(parallelism))
-  val activeLaneIds = BankedExecutionStage.directLaneIds(plan, parallelism)
-  val io = IO(new BankedExecutionStageIO(parallelism, capacity, width))
+  val activeLaneIds = BankedStageScheduler.directLaneIds(plan, parallelism)
+  val io = IO(new BankedStageSchedulerIO(parallelism, capacity, width))
+  val shared = if (sharedMac) Some(IO(Vec(parallelism, new SharedMacPort))) else None
+  shared.foreach { ports => for (l <- 0 until parallelism if !activeLaneIds.contains(l)) {
+    ports(l).x := 0.S; ports(l).y := 0.S; ports(l).enable := false.B; ports(l).first := false.B
+  }}
   val dispatcher = Module(new BankedReadDispatcher(capacity, parallelism, width, readReservations, withSkip = plan.readSkip))
   val skipRead = if (plan.readSkip) Some(IO(new StreamPort(new BankedReadRequest(capacity, parallelism, width, 8)))) else None
   val skipResponse = if (plan.readSkip) Some(IO(Flipped(new StreamPort(new BankedReadResponse(parallelism, width, 8))))) else None
@@ -91,7 +95,7 @@ class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, paralle
   val results = activeLaneIds.map(l => withReset(laneControls(l).reset) { Module(new Queue(new AddressedResult, 2)) })
   val resultByLane = activeLaneIds.zip(results).toMap
   val convDelivery = plan.head.node match {
-    case n: ConvNode if BankedExecutionStage.parallel(plan) => Some(Module(new ConvParameterDelivery(plan.accessPattern.asInstanceOf[Window],
+    case n: ConvNode if BankedStageScheduler.parallel(plan) => Some(Module(new ConvParameterDelivery(plan.accessPattern.asInstanceOf[Window],
       parallelism, model.parameter(n.weight.name).values, model.parameter(n.bias.name).values)))
     case _ => None
   }
@@ -118,10 +122,11 @@ class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, paralle
         case _: LinearNode => Some(LinearLane(lane, parallelism))
         case _ => None
       }
-      val core = Module(new ExecutionStage(model, plan, 1, precision, linearLane, convDelivery.nonEmpty,
-        resultInstances = activeLaneIds.size, pipelining = pipelining))
+      val core = Module(new StageScheduler(model, plan, precision, linearLane, convDelivery.nonEmpty,
+        resultInstances = activeLaneIds.size, pipelining = pipelining, sharedMac = sharedMac))
+      shared.foreach(_(lane) <> core.shared.get)
       core.suggestName(s"lane_$lane")
-      val work = if (BankedExecutionStage.parallel(plan))
+      val work = if (BankedStageScheduler.parallel(plan))
         plan.laneWork(lane, parallelism)
         else LaneWork(0, 1, plan.output.elements)
       val assigned = work.outputs
@@ -154,7 +159,7 @@ class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, paralle
         t.result(lane) := core.io.out.stalled
       }
 
-      if (BankedExecutionStage.parallel(plan)) {
+      if (BankedStageScheduler.parallel(plan)) {
         val traversal = Module(new LaneTraversal(plan.accessPattern, plan.output.elements,
           lane, parallelism, capacity, width, plan.inputStorage))
         traversal.io.start := laneControls(lane).start
@@ -240,21 +245,24 @@ class DirectBankedExecutionStage(model: QuantizedModel, plan: StagePlan, paralle
 /** Select buffered output-channel scheduling for banked Conv; other operators
   * retain their scalar-lane traversal. P=1 never enters this boundary.
   */
-class BankedExecutionStage(model: QuantizedModel, plan: StagePlan, parallelism: Int,
+class BankedStageScheduler(model: QuantizedModel, plan: StagePlan, parallelism: Int,
                            capacity: Int, width: Int, precision: NumericalPrecision,
-                           readReservations: Int, pipelining: Boolean = config.MemoryPipelining.enabled) extends Module {
-  val io = IO(new BankedExecutionStageIO(parallelism, capacity, width))
+                           readReservations: Int, pipelining: Boolean = config.MemoryPipelining.enabled, sharedMac: Boolean = false) extends Module {
+  val io = IO(new BankedStageSchedulerIO(parallelism, capacity, width))
+  val shared = if (sharedMac) Some(IO(Vec(parallelism, new SharedMacPort))) else None
   val skipRead = if (plan.readSkip) Some(IO(new StreamPort(new BankedReadRequest(capacity, parallelism, width, 8)))) else None
   val skipResponse = if (plan.readSkip) Some(IO(Flipped(new StreamPort(new BankedReadResponse(parallelism, width, 8))))) else None
   val waitTraffic = if (Profiling.enabled) Some(IO(Output(new LaneWaitTraffic(parallelism)))) else None
   val parameterTraffic = if (Profiling.enabled) Some(IO(Output(new ConvParameterTraffic(parallelism)))) else None
   if (parallelism > 1 && plan.head.node.isInstanceOf[ConvNode]) {
-    val stage = Module(new BufferedConvStage(model, plan, parallelism, capacity, width, precision, pipelining))
+    val stage = Module(new BufferedConvStage(model, plan, parallelism, capacity, width, precision, pipelining, sharedMac))
+    shared.foreach(_ <> stage.shared.get)
     io <> stage.io
     waitTraffic.foreach(_ := stage.waitTraffic.get)
     parameterTraffic.foreach(_ := stage.parameterTraffic.get)
   } else {
-    val stage = Module(new DirectBankedExecutionStage(model, plan, parallelism, capacity, width, precision, readReservations, pipelining))
+    val stage = Module(new DirectBankedStageScheduler(model, plan, parallelism, capacity, width, precision, readReservations, pipelining, sharedMac))
+    shared.foreach(_ <> stage.shared.get)
     io <> stage.io
     skipRead.foreach(_ <> stage.skipRead.get)
     skipResponse.foreach(stage.skipResponse.get <> _)

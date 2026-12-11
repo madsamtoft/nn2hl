@@ -24,7 +24,7 @@
     "controller.SharedWindowControlSpec",
     "controller.WindowControlSpec",
     "generator.DirectMemoryReadSpec",
-    "generator.ExecutionPlanSpec",
+    "generator.SchedulingPlanSpec",
     "generator.MemoryHandlerSpec",
     "memory.TensorMemoryTest",
     "memory.ParameterMemorySpec",
@@ -64,7 +64,7 @@
     "generator.BankedMetadataCapacitySpec",
     "generator.SkipMemorySpec",
     "generator.NodeTopAddSpec",
-    "model.ResidualExecutionPlanSpec",
+    "model.ResidualSchedulingPlanSpec",
     "model.ResidualExecutionSpec",
     "model.BankedResidualSpec"
   ],

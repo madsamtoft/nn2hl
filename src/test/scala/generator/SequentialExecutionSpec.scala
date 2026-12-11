@@ -1,7 +1,7 @@
 package model
 import chisel3._
 import chiseltest._
-import generator.{ExecutionPlan, ExecutionStage, ModelExecutor}
+import generator.{SchedulingPlan, StageScheduler, ModelExecutor}
 import config.NumericalPrecision
 import model._
 import org.scalatest.flatspec.AnyFlatSpec
@@ -31,7 +31,7 @@ class SequentialExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
 
   private def check(pool: Boolean, lanes: Int): Unit = {
     val model = fixture(pool)
-    val plan = ExecutionPlan.build(model)
+    val plan = SchedulingPlan.build(model)
     test(new ModelExecutor(model, lanes)).withAnnotations(testutil.SimulationBackend.select(Seq(WriteVcdAnnotation))) { dut =>
       dut.clock.setTimeout(0)
       dut.io.in.valid.poke(false.B)
@@ -79,16 +79,16 @@ class SequentialExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
           while (!dut.io.out.valid.peek().litToBoolean) tick()
           // Output is exposed only after every operation's final memory write.
           assert(lastFinished == plan.stages.size - 1)
-          val beat = (0 until lanes).filter(l => dut.io.out.bits.laneValid(l).peek().litToBoolean)
+          val packet = (0 until lanes).filter(l => dut.io.out.bits.laneValid(l).peek().litToBoolean)
             .map(l => dut.io.out.bits.data(l).peek().litValue.toInt)
-          assert(beat == expected.slice(received, received + beat.size))
+          assert(packet == expected.slice(received, received + packet.size))
           tick() // Stall the external output for a cycle.
           dut.io.out.valid.expect(true.B)
           dut.io.out.ready.poke(true.B)
-          dut.io.out.bits.last.expect((received + beat.size == expected.size).B)
+          dut.io.out.bits.last.expect((received + packet.size == expected.size).B)
           tick()
           dut.io.out.ready.poke(false.B)
-          received += beat.size
+          received += packet.size
         }
         assert(launches == plan.stages.indices.toVector)
         dut.io.status.done.expect(true.B)
@@ -110,7 +110,7 @@ class SequentialExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
   /** Exercise the actual stage ports, including the backpressure hidden by a
     * normally always-ready destination memory in complete-model execution.
     */
-  private def transferStage(dut: ExecutionStage, taps: Seq[Tap], expected: Seq[BigInt], stalls: Boolean): Int = {
+  private def transferStage(dut: StageScheduler, taps: Seq[Tap], expected: Seq[BigInt], stalls: Boolean): Int = {
     dut.io.in.valid.poke(false.B)
     dut.io.out.ready.poke(false.B)
     dut.io.control.start.poke(true.B)
@@ -184,12 +184,12 @@ class SequentialExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
 
   it should "stream Conv, ReLU and Requantize through stalls, final drain and repeated starts" in {
     val model = convFixture
-    val plan = ExecutionPlan.build(model)
+    val plan = SchedulingPlan.build(model)
     assert(plan.stages.size == 1 && plan.stages.head.nodes.size == 3)
     val conv = model.nodes.head.asInstanceOf[ConvNode]
     val weights = model.parameter(conv.weight.name).values
     val bias = model.parameter(conv.bias.name).values
-    test(new ExecutionStage(model, plan.stages.head, 1, NumericalPrecision.Default))
+    test(new StageScheduler(model, plan.stages.head, NumericalPrecision.Default))
       .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         dut.clock.setTimeout(0)
         dut.io.control.start.poke(false.B)
@@ -251,7 +251,7 @@ class SequentialExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
       Seq(ModelPort("input", Seq(1, 17), "int8", None)),
       Seq(ModelPort("output", Seq(1, 17), "int8", Some("output"))), nodes,
       Map("input" -> QuantizationParams(0.125, 3, "int8")), Map.empty)
-    val plan = ExecutionPlan.build(model)
+    val plan = SchedulingPlan.build(model)
     assert(plan.stages.size == 1 && !plan.stages.head.hasMemoryOperator)
     val values = Seq[BigInt](-128, -127, -18, -9, -4, -3, -2, -1, 0, 1, 2, 3, 4, 9, 18, 126, 127)
     val expected = values.map { value =>
@@ -259,7 +259,7 @@ class SequentialExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
       val second = divideRoundEven(first - 3, 2) + 3
       BigInt(math.round(math.tanh((second.toInt - 3) * 0.125) * 64) - 7).max(0)
     }
-    test(new ExecutionStage(model, plan.stages.head, 1, NumericalPrecision.Default))
+    test(new StageScheduler(model, plan.stages.head, NumericalPrecision.Default))
       .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         dut.clock.setTimeout(0)
         dut.io.control.start.poke(false.B)
@@ -268,7 +268,7 @@ class SequentialExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
         dut.clock.step()
         val taps = values.zipWithIndex.map { case (v, i) => Tap(v, i == 0, i == values.size - 1, i == values.size - 1) }
         val cycles = transferStage(dut, taps, expected, stalls = false)
-        assert(cycles == values.size + 4, "Two requantizers must retain four registers and sustain one beat per clock")
+        assert(cycles == values.size + 6, "Two requantizers, Tanh and ReLU must sustain one packet per clock")
         transferStage(dut, taps, expected, stalls = true)
       }
   }

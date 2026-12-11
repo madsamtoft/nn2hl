@@ -95,11 +95,11 @@ class SkipMemorySpec extends AnyFlatSpec with ChiselScalatestTester {
             dut.io.read.out.ready.poke(ready.B)
             if (dut.io.read.advance.peek().litToBoolean) requested += 1
             if (dut.io.read.out.valid.peek().litToBoolean) {
-              val beat = (dut.io.read.out.bits.data(0).peek().litValue, dut.io.skipData.peek().litValue,
+              val packet = (dut.io.read.out.bits.data(0).peek().litValue, dut.io.skipData.peek().litValue,
                 dut.io.read.out.bits.last.peek().litToBoolean)
-              assert(beat == ((BigInt(primary(received)), BigInt(skip(received)), received == 3)))
-              stalled.foreach(previous => assert(beat == previous))
-              stalled = if (ready) None else Some(beat)
+              assert(packet == ((BigInt(primary(received)), BigInt(skip(received)), received == 3)))
+              stalled.foreach(previous => assert(packet == previous))
+              stalled = if (ready) None else Some(packet)
               if (ready) received += 1
             } else assert(stalled.isEmpty)
             dut.clock.step()

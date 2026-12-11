@@ -71,7 +71,7 @@ class BankedReadDispatcher(capacity: Int, lanes: Int, width: Int, readReservatio
     }
   }
   class Operand extends Bundle {
-    val primary = new TraversalBeat(1, width)
+    val primary = new TraversalPacket(1, width)
     val skip = if (withSkip) Some(SInt(width.W)) else None
   }
   val queues = Seq.fill(lanes)(Module(new Queue(new Operand, depth)))

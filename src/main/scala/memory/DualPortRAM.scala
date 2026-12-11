@@ -21,7 +21,17 @@ class DualPortRAM[T <: Data](gen: T, n: Int, useFpgaRam: Boolean = false) extend
     val wren_b = Input(Bool())
     val q_b = Output(gen)
   })
-  if (useFpgaRam) {
+  if (useFpgaRam && n == 1) {
+    // Vivado cannot infer a one-word true dual-port RAM.
+    val word = Reg(gen)
+    val writeA = io.en_a && io.wren_a
+    val writeB = io.en_b && io.wren_b
+    when(writeA || writeB) {
+      word := Mux(writeA, io.data_a, io.data_b)
+    }
+    io.q_a := RegEnable(Mux(io.wren_a, io.data_a, word), io.en_a)
+    io.q_b := RegEnable(Mux(io.wren_b, io.data_b, word), io.en_b)
+  } else if (useFpgaRam) {
     val ram = Module(new RamTdpWf(gen.getWidth, addrW, n))
     ram.io.clk := clock
     ram.io.a_en := io.en_a

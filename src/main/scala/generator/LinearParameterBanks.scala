@@ -56,10 +56,12 @@ object LinearParameterBanks {
   * their enabled responses reach accumulate exactly one clock later. No queue
   * or shared ready path is needed on this conflict-free parameter boundary.
   */
-class LaneLinear(inFeatures: Int, weights: Vector[BigInt], biases: Vector[BigInt]) extends Module {
+class LaneLinear(inFeatures: Int, weights: Vector[BigInt], biases: Vector[BigInt], sharedMac: Boolean = false) extends Module {
   require(inFeatures > 0 && weights.size == biases.size * inFeatures)
   val io = IO(new TraversalOperatorIO(1, activationBitWidth, accumulatorBitWidth))
-  val core = Module(new Linear(inFeatures))
+  val shared = if (sharedMac) Some(IO(new interfaces.SharedMacPort)) else None
+  val core = Module(new Linear(inFeatures, sharedMac))
+  shared.foreach(_ <> core.shared.get)
   core.io <> io
   if (biases.nonEmpty) {
     val weightMem = Module(new ParameterMemory(weightBitWidth, weights.size,

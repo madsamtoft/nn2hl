@@ -219,12 +219,12 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
   it should "preserve two elastic stages through fill, stalls, drain and reset" in {
     test(new Requantize(8, 8, 1.5, -3, fractionalBits = 2, inputZeroPoint = 5))
       .withAnnotations(testutil.SimulationBackend.select(Seq(VerilatorBackendAnnotation))) { dut =>
-        type Beat = (Int, Boolean)
+        type Packet = (Int, Boolean)
         def quantize(value: Int): BigInt =
           clampSigned(divideRoundEven((BigInt(value) - 5) * 3, 2) - 3, 8)
 
         // Expectations describe the external cycle contract, independent of registers/hierarchy.
-        def tick(input: Option[Beat], ready: Boolean, inputReady: Boolean, output: Option[Beat]): Unit = {
+        def tick(input: Option[Packet], ready: Boolean, inputReady: Boolean, output: Option[Packet]): Unit = {
           dut.io.in.valid.poke(input.nonEmpty.B)
           dut.io.in.bits.data(0).poke(input.map(_._1).getOrElse(0).S)
           dut.io.in.bits.laneValid(0).poke(true.B)
@@ -255,7 +255,7 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
         tick(Some((4, false)), false, true, None) // First input transfer (E0).
         tick(Some((6, true)), false, true, None) // First arithmetic capture (E1).
         for (_ <- 0 until 4) {
-          tick(Some((-128, true)), false, false, Some((4, false))) // Full: exactly two beats.
+          tick(Some((-128, true)), false, false, Some((4, false))) // Full: exactly two packets.
         }
         tick(Some((-128, true)), true, true, Some((4, false))) // Drain/advance/refill together.
         tick(Some((127, false)), true, true, Some((6, true)))
@@ -263,7 +263,7 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
         tick(None, true, true, Some((127, false)))
         tick(None, true, true, None)
 
-        // A single-beat tensor and input bubbles retain the E0/E1/E2 timing contract.
+        // A single-packet tensor and input bubbles retain the E0/E1/E2 timing contract.
         tick(Some((5, true)), true, true, None)
         tick(None, true, true, None)
         tick(None, false, true, Some((5, true)))
@@ -277,7 +277,7 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
         }
         tick(None, true, true, None)
 
-        // Reset cancels both occupied slots, including a stalled final beat.
+        // Reset cancels both occupied slots, including a stalled final packet.
         tick(Some((127, true)), false, true, None)
         tick(Some((-128, true)), false, true, None)
         tick(None, false, false, Some((127, true)))
