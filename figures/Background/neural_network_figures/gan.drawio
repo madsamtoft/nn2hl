@@ -1,6 +1,6 @@
 <mxfile host="Electron" compressed="false" agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) draw.io/24.7.5 Chrome/126.0.6478.183 Electron/31.3.0 Safari/537.36" version="24.7.5">
   <diagram id="gan" name="GAN">
-    <mxGraphModel dx="579" dy="369" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="940" pageHeight="470" background="#FFFFFF" math="0" shadow="0">
+    <mxGraphModel dx="703" dy="449" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="940" pageHeight="470" background="#FFFFFF" math="0" shadow="0">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
@@ -27,9 +27,6 @@
         </mxCell>
         <mxCell id="9" value="" style="fontFamily=Helvetica;fontSize=15;fontColor=#263746;rounded=1;arcSize=12;whiteSpace=wrap;html=1;fillColor=none;strokeColor=#15241C;strokeWidth=2;align=center;verticalAlign=middle;dashed=1;dashPattern=6 4;strokeWidth=1.5;opacity=50;" parent="1" vertex="1">
           <mxGeometry x="40" y="200" width="640" height="120" as="geometry" />
-        </mxCell>
-        <mxCell id="9G2OXh-GTrMOTKsjfy8Q-18" value="" style="edgeStyle=orthogonalEdgeStyle;rounded=0;orthogonalLoop=1;jettySize=auto;html=1;" edge="1" parent="1" source="10" target="4">
-          <mxGeometry relative="1" as="geometry" />
         </mxCell>
         <mxCell id="10" value="&lt;font color=&quot;#06080a&quot;&gt;Adversarial training components&lt;/font&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;whiteSpace=wrap;fontFamily=Helvetica;fontSize=15;fontColor=#263746;fontStyle=1;spacing=0;" parent="1" vertex="1">
           <mxGeometry x="50" y="200" width="241" height="20" as="geometry" />

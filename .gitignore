@@ -126,3 +126,5 @@ vivado/local.mk
 /docs/pooling-address-optimization-2026-10-15.md
 /docs/timing-closure-2026-10-15.md
 /digits/*
+
+*.bkp
