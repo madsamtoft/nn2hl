@@ -122,7 +122,7 @@ class DirectBankedStageScheduler(model: QuantizedModel, plan: StagePlan, paralle
         case _: LinearNode => Some(LinearLane(lane, parallelism))
         case _ => None
       }
-      val core = Module(new StageScheduler(model, plan, 1, precision, linearLane, convDelivery.nonEmpty,
+      val core = Module(new StageScheduler(model, plan, precision, linearLane, convDelivery.nonEmpty,
         resultInstances = activeLaneIds.size, pipelining = pipelining, sharedMac = sharedMac))
       shared.foreach(_(lane) <> core.shared.get)
       core.suggestName(s"lane_$lane")

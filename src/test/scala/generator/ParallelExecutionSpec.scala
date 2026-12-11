@@ -34,7 +34,7 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
       val planned = StageScheduler.resultPipelinePlan(stage, instances, enable)
       assert(planned.latency == (if (selected) 1 else 0))
       assert(planned.nodes.map(_._1) == Seq(0))
-      val rtl = (new ChiselStage).emitChirrtl(new StageScheduler(m, stage, 1, NumericalPrecision.Default,
+      val rtl = (new ChiselStage).emitChirrtl(new StageScheduler(m, stage, NumericalPrecision.Default,
         resultInstances = instances, pipelining = enable),
         Array("--target-dir", s"build/automatic-pipelining-v9-20261109/structure/result-$instances-$enable"))
       assert(rtl.contains("reg requantizeOutputValid :") == selected)
@@ -45,7 +45,7 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
   for (enable <- Seq(false, true)) {
     it should s"track elastic result delivery, final acceptance and cancellation pipelining=$enable" in {
       val (m, stage) = resultFixture()
-      test(new StageScheduler(m, stage, 1, NumericalPrecision.Default,
+      test(new StageScheduler(m, stage, NumericalPrecision.Default,
         resultInstances = 32, pipelining = enable)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         dut.clock.setTimeout(0)
         val values = Vector[BigInt](Int.MinValue, -1000, -128, -1, 0, 4, 5, 6, 7, 8, 127, Int.MaxValue)
@@ -528,7 +528,7 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
       assert(count("MaxPool") == p && count("Tanh") == p && count("Requantize") == 2 * p)
       assert(count("TensorMemory") == 0 && count("StoredConv") == 0 && count("StoredLinear") == 0)
       val rows = "smem ram : SInt<8> \\[([0-9]+)\\]".r.findAllMatchIn(circuit).map(_.group(1).toInt).sum
-      assert(rows == 2 * 105)
+      assert(rows == 105 + 63)
       assert(!circuit.contains("div(") && !circuit.contains("rem("))
     }
     for (p <- Seq(0, 3, 6)) intercept[IllegalArgumentException] {

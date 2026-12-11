@@ -189,7 +189,7 @@ class SequentialExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
     val conv = model.nodes.head.asInstanceOf[ConvNode]
     val weights = model.parameter(conv.weight.name).values
     val bias = model.parameter(conv.bias.name).values
-    test(new StageScheduler(model, plan.stages.head, 1, NumericalPrecision.Default))
+    test(new StageScheduler(model, plan.stages.head, NumericalPrecision.Default))
       .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         dut.clock.setTimeout(0)
         dut.io.control.start.poke(false.B)
@@ -259,7 +259,7 @@ class SequentialExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
       val second = divideRoundEven(first - 3, 2) + 3
       BigInt(math.round(math.tanh((second.toInt - 3) * 0.125) * 64) - 7).max(0)
     }
-    test(new StageScheduler(model, plan.stages.head, 1, NumericalPrecision.Default))
+    test(new StageScheduler(model, plan.stages.head, NumericalPrecision.Default))
       .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         dut.clock.setTimeout(0)
         dut.io.control.start.poke(false.B)

@@ -9,10 +9,8 @@ import model.QuantizedModel
 import config.Profiling
 
 /** Compile-time boundary: retained cycle-exact P=1 scheduler or shared banked scalar lanes. */
-class ModelExecutor(model: QuantizedModel, parallelism: Int,
-                    precision: NumericalPrecision = NumericalPrecision.fromSystemProperties,
-                    chainOperators: Boolean = SchedulingPlan.chainingEnabled,
-                    eliminateViews: Boolean = SchedulingPlan.viewsEnabled) extends Module {
+class ModelExecutor(model: QuantizedModel, parallelism: Int, precision: NumericalPrecision = NumericalPrecision.fromSystemProperties,
+                    chainOperators: Boolean = SchedulingPlan.chainingEnabled, eliminateViews: Boolean = SchedulingPlan.viewsEnabled) extends Module {
   require(parallelism > 0 && isPow2(parallelism), "Execution parallelism must be a positive power of two")
   val plan = SchedulingPlan.build(model, chainOperators, eliminateViews)
   val io = IO(new ModelSchedulerIO(parallelism, plan.input.bitWidth, plan.output.bitWidth, plan.stages.size))
@@ -21,9 +19,7 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int,
     val load :: launch :: execute :: launchDrain :: drain :: Nil = Enum(5)
     val state = RegInit(load)
     val stageIndex = RegInit(0.U(math.max(1, log2Ceil(plan.stages.size max 1)).W))
-    val needsSkip = plan.stages.exists(_.readSkip)
-    val handler = Module(new MemoryHandler(plan.capacity, plan.storageWidth, plan.input.elements,
-      if (needsSkip) Some(plan.capacity) else None))
+    val handler = Module(new MemoryHandler(plan.capacity, plan.storageWidth, plan.input.elements, skipCapacity = plan.skipCapacity, activationDepths = Some(plan.activationDepths)))
     handler.io.load.active := state === load
     handler.io.load.stream.valid := io.in.valid
     handler.io.load.stream.bits.data(0) := io.in.bits.data(0)
@@ -78,7 +74,7 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int,
     } else None
 
     val stages = plan.stages.map { entry =>
-      val stage = Module(new StageScheduler(model, entry, 1, precision))
+      val stage = Module(new StageScheduler(model, entry, precision))
       stage.suggestName(s"stage_${entry.index}")
       val selected = stageIndex === entry.index.U
       val running = state === execute && selected

@@ -10,35 +10,40 @@ import interfaces.StreamChecks
   * The optional dual-port layout partitions each tensor over P/2 shared arrays.
   * Banks choose the oldest requesting slot independently; only delivery is FIFO.
   */
-class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
-                             queueDepth: Int = 0, tagWidth: Int = 8,
-                             dualPortActivation: Boolean = false,
-                             pipelining: Boolean = config.MemoryPipelining.enabled,
-                             singleBuffer: Boolean = false) extends Module {
+class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int, queueDepth: Int = 0, tagWidth: Int = 8,
+                             dualPortActivation: Boolean = false, pipelining: Boolean = config.MemoryPipelining.enabled,
+                             singleBuffer: Boolean = false, activationDepths: Option[(Int, Int)] = None, singleBufferDepth: Option[Int] = None) extends Module {
   require(parallelism > 0 && isPow2(parallelism))
   require(dataWidth > 0 && tagWidth > 0)
   require(!dualPortActivation || parallelism >= 2, "Dual-port activation layout requires P>=2")
-  private val buffers = if (singleBuffer) 1 else 2
+  require(!singleBuffer || activationDepths.isEmpty)
+  require(!singleBuffer || activationDepths.isEmpty)
+  require(singleBuffer || singleBufferDepth.isEmpty)
+  private val (depthA, depthB) = activationDepths.getOrElse((capacity, capacity))
+  private val bufferDepths = if (singleBuffer) Seq(singleBufferDepth.getOrElse(capacity)) else Seq(depthA, depthB)
+  require(bufferDepths.forall(depth => depth > 0 && depth <= capacity))
+  private val buffers = bufferDepths.size
   val bankCount = if (dualPortActivation) parallelism / 2 else parallelism
   val banking = ActivationBanking(capacity, bankCount)
+  private val bufferBanking = bufferDepths.map(ActivationBanking(_, bankCount))
   // Contiguous lane halves use separate ports: lane b and lane b+P/2 can
   // access bank b together. A port arbitrates matching lanes oldest-first.
   val slots: Int = if (queueDepth == 0) math.max(4, 2 * parallelism) else queueDepth
   val pipelinePlan = config.MemoryPipelining.plan(pipelining, parallelism, bankCount, slots, capacity, dataWidth)
-  println(s"Activation memory: P=$parallelism banks=$bankCount slots=$slots pipelining=$pipelining $pipelinePlan")
+  println(s"Activation memory: P=$parallelism banks=$bankCount slots=$slots depths=${bufferDepths.mkString("/")} words pipelining=$pipelining $pipelinePlan")
   require(slots > 0 && isPow2(slots), "Transaction slots must be a positive power of two")
   private val slotCountWidth = math.max(1, log2Ceil(slots + 1))
   val io = IO(new BankedActivationIO(capacity, parallelism, dataWidth, tagWidth))
   val banks = withReset(reset.asBool || io.restart) {
     if (dualPortActivation) Seq.empty[Seq[ActivationBank]] else Seq.tabulate(buffers, parallelism) { (buffer, bank) =>
-      val memory = Module(new ActivationBank(banking.depths(bank), dataWidth))
+      val memory = Module(new ActivationBank(bufferBanking(buffer).depths(bank), dataWidth))
       memory.suggestName(s"memory${if (buffer == 0) "A" else "B"}_bank_$bank")
       memory
     }
   }
   // Two ports share each partition; no tensor or partition is copied per lane.
   val dualBanks = if (dualPortActivation) Seq.tabulate(buffers, bankCount) { (buffer, bank) =>
-    val memory = Module(new DualPortRAM(SInt(dataWidth.W), banking.depths(bank) max 1, useFpgaRam = true))
+    val memory = Module(new DualPortRAM(SInt(dataWidth.W), bufferBanking(buffer).depths(bank) max 1, useFpgaRam = true))
     memory.suggestName(s"memory${if (buffer == 0) "A" else "B"}_dual_$bank")
     memory
   } else Seq.empty[Seq[DualPortRAM[SInt]]]
@@ -100,6 +105,15 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
     for (buffer <- 0 until buffers; bank <- 0 until parallelism) {
       val isSource = sourceIsB === (buffer == 1).B
       val isDestination = if (singleBuffer) true.B else Mux(loading, (buffer == 0).B, !isSource)
+      val depth = bufferDepths(buffer)
+      if (depth < capacity) {
+        when(reads.io.readEnable(bank) && isSource) {
+          assert(reads.io.address(bank) < depth.U, "Read address exceeds buffer depth")
+        }
+        when(writes.io.writeEnable(bank) && isDestination) {
+          assert(writes.io.address(bank) < depth.U, "Write address exceeds buffer depth")
+        }
+      }
       if (dualPortActivation) {
         val memory = dualBanks(buffer)(bank / 2)
         val writing = writes.io.writeEnable(bank) && isDestination
@@ -132,8 +146,9 @@ class BankedActivationMemory(capacity: Int, parallelism: Int, dataWidth: Int,
     io.configure.ready := running && !active && readCount === 0.U && writeCount === 0.U &&
       (if (singleBuffer) io.configure.bits.load else Mux(io.configure.bits.load, !sourceFull, sourceFull))
     when(io.configure.fire) {
-      assert(io.configure.bits.length > 0.U && io.configure.bits.length <= capacity.U,
-        "Tensor length exceeds capacity")
+      val destinationDepth = if (singleBuffer) bufferDepths.head.U else Mux(io.configure.bits.load || sourceIsB, depthA.U, depthB.U)
+      assert(io.configure.bits.length > 0.U && io.configure.bits.length <= destinationDepth,
+        "Tensor length exceeds destination buffer depth")
       if (singleBuffer) {
         assert(io.configure.bits.load, "Single-buffer storage only accepts complete replacement fills")
         sourceFull := false.B

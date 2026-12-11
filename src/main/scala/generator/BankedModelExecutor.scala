@@ -39,7 +39,7 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
                           pipelining: Boolean = config.MemoryPipelining.enabled) extends Module {
   require(parallelism > 0 && isPow2(parallelism))
   val plan = SchedulingPlan.build(model, chainOperators, eliminateViews)
-  val needsSkip = plan.stages.exists(_.readSkip)
+  val needsSkip = plan.skipCapacity.isDefined
   val stageControlPlan = config.MemoryPipelining.stageControlPlan(pipelining,
     plan.stages.map(BankedStageScheduler.lanes(_, parallelism)))
   val architecturalPlan = config.MemoryPipelining.architecturalPlan(pipelining, parallelism,
@@ -52,9 +52,13 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
   // Four reserved transactions cover the physical read/assembly pipeline while
   // keeping the oldest-first arbitration bounded independently of lane count.
   val fabric = Module(new BankedActivationMemory(plan.capacity, parallelism, plan.storageWidth,
-    queueDepth = 4, dualPortActivation = dualPortActivation, pipelining = pipelining))
-  val skip = if (needsSkip) Some(Module(new BankedActivationMemory(plan.capacity, parallelism, plan.storageWidth,
-    queueDepth = 4, dualPortActivation = dualPortActivation, pipelining = pipelining, singleBuffer = true))) else None
+    queueDepth = 4, dualPortActivation = dualPortActivation, pipelining = pipelining,
+    activationDepths = Some(plan.activationDepths)))
+  val skip = plan.skipCapacity.map { depth =>
+    Module(new BankedActivationMemory(plan.capacity, parallelism, plan.storageWidth,
+      queueDepth = 4, dualPortActivation = dualPortActivation, pipelining = pipelining,
+      singleBuffer = true, singleBufferDepth = Some(depth)))
+  }
   val writeDelivery = if (architecturalPlan.fabricWriteDepth > 0)
     Some(Module(new StageWriteDelivery(plan.capacity, parallelism, plan.storageWidth))) else None
   skip.foreach { memory =>
@@ -359,7 +363,7 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
     state === execute && stageFinished && stageIndex === (plan.stages.size - 1).U)
   io.status.stage := stageIndex
   io.status.sourceIsB := fabric.io.sourceIsB
-  io.status.stageStarted := state === launch && fabric.io.configure.fire
+  io.status.stageStarted := state === launch && launchAccepted
   io.status.stageFinished := state === execute && stageFinished
   metrics.foreach { m => StageMeasurements.report(io.status, parallelism, m.laneInput.toSeq,
     m.laneOutput.toSeq, m.physicalReads, m.readStall, m.writeStall, m.readConflict) }

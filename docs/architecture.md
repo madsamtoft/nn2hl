@@ -185,8 +185,9 @@ outstanding work; restart must not accept stale outputs.
 
 P=1 retains synchronous `TensorMemory` responses. P>1 has two activation buffers,
 each with P scalar banks or P/2 true dual-port banks when
-`nn2hl.dualPortActivation=true` (power-of-two P>=2). Capacity is unchanged;
-tensors are not replicated. Bank uses the low bank-count address bits, row the
+`nn2hl.dualPortActivation=true` (power-of-two P>=2). At every P, the host input
+starts in A and each buffer is sized for its largest scheduled tensor. Skip-only
+stages leave A/B ownership intact. Bank uses the low bank-count address bits, row the
 remaining bits. Each lane half uses a separate port of each dual-port bank.
 
 `BankedActivationMemory` reserves ordered transaction slots, arbitrates conflicts,

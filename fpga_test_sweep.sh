@@ -7,7 +7,7 @@ usage() {
 Usage: ./fpga_test_sweep.sh [MAKE_VARIABLE=value ...]
 
 Environment (space-separated lists):
-  MODELS         Default: "simple_mnist mnist mlp denoising_cnn gan small_resnet"
+  MODELS         Default: "mnist small_resnet gan simple_mnist mlp denoising_cnn housing_mlp sms_cnn"
   PARALLELISMS   Default: "1 2 4 8 16 32"
   DUALPORTS      Default: "true" (true/P=1 is skipped)
   PIPELININGS    Default: "0"
@@ -43,7 +43,7 @@ for argument in "$@"; do
 done
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-read -r -a models <<< "${MODELS-mnist small_resnet gan simple_mnist mlp denoising_cnn}"
+read -r -a models <<< "${MODELS-mnist small_resnet gan simple_mnist mlp denoising_cnn housing_mlp sms_cnn}"
 read -r -a parallelisms <<< "${PARALLELISMS-32 16 8 4 2 1}"
 read -r -a dualports <<< "${DUALPORTS-true false}"
 read -r -a pipelinings <<< "${PIPELININGS-1 0}"

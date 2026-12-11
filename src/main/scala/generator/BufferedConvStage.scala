@@ -125,7 +125,7 @@ class BufferedConvStage(model: QuantizedModel, plan: StagePlan, lanes: Int,
   val cores = activeLaneIds.zipWithIndex.map { case (l, i) =>
     withReset(laneControls(l).reset) {
       val laneGroups = biases(l).size
-      val core = Module(new StageScheduler(model, plan, 1, precision, externalConv = true,
+      val core = Module(new StageScheduler(model, plan, precision, externalConv = true,
         resultInstances = activeLaneIds.size, pipelining = pipelining, sharedMac = sharedMac))
       shared.foreach(_(l) <> core.shared.get)
       core.suggestName(s"lane_$l")

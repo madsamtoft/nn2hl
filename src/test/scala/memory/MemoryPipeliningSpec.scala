@@ -51,7 +51,7 @@ class MemoryPipeliningSpec extends AnyFlatSpec {
     val reported = MemoryPipelining.plan(true, 8, 4, 4, 25088)
     assert(reported.readInitializationTerms == 480L)
     assert(reported.registerReadInitialization)
-    assert(MemoryPipelining.plan(true, 8, 4, 4, 129).registerReadInitialization)
+    assert(!MemoryPipelining.plan(true, 8, 4, 4, 129).registerReadInitialization)
     assert(!MemoryPipelining.plan(true, 8, 4, 4, 127).registerReadInitialization)
     assert(!MemoryPipelining.plan(false, 8, 4, 4, 25088).registerReadInitialization)
     assert(!MemoryPipelining.plan(false, 32, 16, 4, 25088).registerReadInitialization)
@@ -107,10 +107,17 @@ class MemoryPipeliningSpec extends AnyFlatSpec {
     // Same lanes, different arbitration fan-in: selection is not a P threshold.
     assert(MemoryPipelining.plan(true, 2, 2, 2, 17).depth == 0)
     assert(MemoryPipelining.plan(true, 2, 2, 4, 17).depth == 1)
-    // Non-power-of-two range initialization adds a cut at 16 * 4 * 5 = 320 terms.
-    val initializedRead = MemoryPipelining.plan(true, 16, 8, 4, 17)
+    // Read initialization is registered when the estimated terms reach the budget of 480.
+    val belowBudgetRead = MemoryPipelining.plan(true, 16, 8, 4, 17)
+    assert(belowBudgetRead.readInitializationTerms == 320L)
+    assert(!belowBudgetRead.registerReadInitialization)
+    assert(belowBudgetRead.additionalReadLatency == 2)
+
+    val initializedRead = MemoryPipelining.plan(true, 16, 8, 4, 25088)
+    assert(initializedRead.readInitializationTerms == 960L)
     assert(initializedRead.registerReadInitialization)
     assert(initializedRead.additionalReadLatency == 3)
+    
     val powerOfTwoRead = MemoryPipelining.plan(true, 16, 8, 4, 16)
     assert(!powerOfTwoRead.registerReadInitialization)
     assert(powerOfTwoRead.additionalReadLatency == 2)
