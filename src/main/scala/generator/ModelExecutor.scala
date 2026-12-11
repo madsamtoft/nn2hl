@@ -74,7 +74,7 @@ class ModelExecutor(model: QuantizedModel, parallelism: Int, precision: Numerica
     } else None
 
     val stages = plan.stages.map { entry =>
-      val stage = Module(new StageScheduler(model, entry, 1, precision))
+      val stage = Module(new StageScheduler(model, entry, precision))
       stage.suggestName(s"stage_${entry.index}")
       val selected = stageIndex === entry.index.U
       val running = state === execute && selected

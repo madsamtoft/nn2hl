@@ -138,7 +138,7 @@ class ResidualExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
     val model = fixture(Seq(RequantizeNode("save", "input", q.copy(tensor = "skip"), RequantizationParams(1)),
       RequantizeNode("main", "skip", q.copy(tensor = "main"), RequantizationParams(1)), node), Seq(2), Seq(2))
     val stage = SchedulingPlan.build(model).stages.last
-    test(new StageScheduler(model, stage, 1, NumericalPrecision.Default))
+    test(new StageScheduler(model, stage, NumericalPrecision.Default))
       .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
       dut.io.in.valid.poke(false.B)
       dut.io.out.ready.poke(false.B)
