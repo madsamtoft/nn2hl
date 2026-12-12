@@ -125,6 +125,27 @@ private[memory] class BankedReadEngine(
     }
   } else Vector.empty[Vector[Vector[Bool]]]
 
+  // Within a port's lane group, equal rows have the same first occurrence.
+  // Compute that index once per reservation, independently of eligibility:
+  // even a disabled lane can name a row, but only eligible lanes can issue.
+  // This lets broadcast membership and the full address mux run in parallel.
+  private val rowTags = if (pipelinePlan.registerReadPortEligibility &&
+      addressWidth - banking.bankBits > banking.bankBits) {
+    val tags = Reg(Vec(slots, Vec(parallelism, UInt(banking.bankBits.W))))
+    for (s <- slotIds; lane <- laneIds) {
+      val start = lane / bankCount * bankCount
+      val row = banking.row(requests(s).address(lane))
+      val earlier = (start until lane).map(i => row === banking.row(requests(s).address(i)))
+      // Include self as the fallback. Isolate the lowest set bit with one
+      // decrement rather than cascading a priority mux for every earlier lane.
+      val hits = VecInit(earlier :+ true.B).asUInt
+      when(classifying.get(s)) {
+        tags(s)(lane) := (if (lane == start) 0.U else OHToUInt(hits & ~(hits - 1.U)))
+      }
+    }
+    Some(tags)
+  } else None
+
   // Port-local eligibility is initialized once, then cleared on issue.
   val readPortEligible = if (pipelinePlan.registerReadPortEligibility) Some(
     Reg(Vec(parallelism, Vec(slots, Vec(parallelism, Bool()))))) else None
@@ -201,8 +222,11 @@ private[memory] class BankedReadEngine(
             } else banking.matchesPort(addresses(lane), lane, bank, dualPortActivation))
         })
         val (chosen, nextAddress) = selectAddress(lanes, addresses)
+        val selectedTag = rowTags.map(tags => Mux1H(chosen.asBools, tags(slot)))
         val nextMask = VecInit(laneIds.map { lane =>
-          if (pipelinePlan.registerReadClassification && !pipelinePlan.registerReadPortEligibility) {
+          if (selectedTag.isDefined) {
+            lanes(lane) && rowTags.get(slot)(lane) === selectedTag.get
+          } else if (pipelinePlan.registerReadClassification && !pipelinePlan.registerReadPortEligibility) {
             lanes(lane) && duplicateLane(lane, chosen, classifiedRows(slot))
           } else lanes(lane) && banking.row(addresses(lane)) === banking.row(nextAddress)
         })
@@ -228,6 +252,12 @@ private[memory] class BankedReadEngine(
             assert(prepared.get(slot), "Pipeline issued an unprepared request")
             classified.foreach(c => assert(c(slot), "Pipeline issued an unclassified request"))
             assert(mask.asUInt.orR, "Valid pipeline candidate must own lanes")
+            if (rowTags.isDefined) {
+              for (lane <- laneIds) {
+                val expected = readPortEligible.get(bank)(slot)(lane) && addresses(lane) === address
+                assert(mask(lane) === expected, "Broadcast membership must match the complete address")
+              }
+            }
             assert((mask.asUInt & ~needed(slot).asUInt) === 0.U,
               "Pipeline candidate includes an already issued lane")
           }

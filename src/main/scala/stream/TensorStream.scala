@@ -23,6 +23,22 @@ object TensorStream {
     output.bits := requantizeOutputBits
     output
   }
+  /** Fall through while empty. The first stalled packet consumes the spare
+    * slot, so upstream ready depends only on registered occupancy. */
+  def skid(input: TensorStreamPort): TensorStreamPort = {
+    val output = Wire(chiselTypeOf(input))
+    val full = RegInit(false.B)
+    val held = Reg(chiselTypeOf(input.bits))
+    input.ready := !full && !Module.reset.asBool
+    output.valid := (full || input.valid) && !Module.reset.asBool
+    output.bits := Mux(full, held, input.bits)
+    when(input.fire && !output.ready) {
+      full := true.B
+      held := input.bits
+    }.elsewhen(output.ready) { full := false.B }
+    output
+  }
+
   case class LaneAddress(index: UInt, valid: Bool, safeIndex: UInt)
 
   def counterWidth(elements: Int): Int = math.max(1, log2Ceil(elements))

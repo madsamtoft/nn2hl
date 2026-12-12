@@ -55,7 +55,8 @@ object ShengtengMiniTop extends App {
     },
     schedulingPlan.stages.flatMap(stage => generator.StageScheduler.addOperandPipelinePlan(stage,
       generator.BankedStageScheduler.lanes(stage, parallelism), config.MemoryPipelining.enabled)
-      .map(stage.index -> _)))
+      .map(stage.index -> _)),
+    sharedRequantizers = if (parallelism > 1) generator.RequantizeSharing.groups(schedulingPlan.stages, parallelism).size else 0)
   println(s"Model: $modelName parallelism: $parallelism memory pipeline: $pipelineMetadata")
   Files.write(Paths.get(targetDir, "memory-pipeline.json"), pipelineMetadata.getBytes(StandardCharsets.UTF_8))
   // Direct Vivado builds must reject RTL with a stale UART clock divisor.

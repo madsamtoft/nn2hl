@@ -119,6 +119,40 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
   private val q = QuantizedTensorSpec("input", "int8", 8, true, 1.0, 0)
+  it should "isolate shared requantization ready and retain the first stalled packet" in {
+    class SkidHarness extends Module {
+      val io = IO(new TensorStreamIO(1, 8, 8))
+      io.out <> stream.TensorStream.skid(io.in)
+    }
+    test(new SkidHarness).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+      def tick(x: Int, ready: Boolean, admit: Boolean, expected: Int): Unit = {
+        dut.io.in.valid.poke(true.B)
+        dut.io.in.bits.data(0).poke(x.S)
+        dut.io.in.bits.laneValid(0).poke((x != 3).B)
+        dut.io.in.bits.last.poke((x == 2).B)
+        dut.io.out.ready.poke(ready.B)
+        dut.io.in.ready.expect(admit.B)
+        dut.io.out.valid.expect(true.B)
+        dut.io.out.bits.data(0).expect(expected.S)
+        dut.io.out.bits.laneValid(0).expect((expected != 3).B)
+        dut.io.out.bits.last.expect((expected == 2).B)
+        dut.clock.step()
+      }
+      tick(1, true, true, 1)
+      tick(2, false, true, 2)
+      tick(3, false, false, 2)
+      tick(3, true, false, 2)
+      tick(3, true, true, 3)
+      tick(4, false, true, 4)
+      dut.io.in.valid.poke(false.B)
+      dut.reset.poke(true.B)
+      dut.clock.step()
+      dut.reset.poke(false.B)
+      dut.io.out.valid.expect(false.B)
+      tick(5, true, true, 5)
+    }
+  }
+
   it should "share requantizers across stages while keeping consecutive conversions independent" in {
     val shape = Seq(1, 1, 7)
     val wide = q.copy(tensor = "wide", bits = 16, dataType = "int16", zeroPoint = -5)

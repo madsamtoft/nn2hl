@@ -241,6 +241,7 @@ deterministic structural rules in `config.MemoryPipelining`. Version 26 expands
 the enabled setting; there is no separate legacy/aggressive mode. P=1 retains
 its existing scalar path. The emitted `memory-pipeline.json` records decisions,
 latency and capacity; the FPGA identity validator rejects older selections.
+Version 29 records the number of shared requantization skid slots.
 
 | Boundary | Selection / retained contract |
 | --- | --- |
@@ -248,9 +249,24 @@ latency and capacity; the FPGA identity validator rejects older selections.
 | Fabric requests/returns | Existing geometry-based initialization, classification, bank eligibility, RAM-return capture and response delivery; every internal stage stays within the four fabric reservations |
 | Conv BRAM to MAC | Enabled banked Conv captures operand, weight, bias and flags together after synchronous parameter return; existing replay and snapshot rules remain independent |
 | Add operands / requantized results | Existing aggregate-width rules select paired Add operands and local result registers independently |
+| Shared requantization | One fall-through output slot per shared pipeline when pipelining is enabled, with no added unstalled latency |
 | Stage packet to fabric | Enabled at requested P>=16 for nonempty stage plans; one-cycle forward latency and two shared packet slots, with registered-occupancy admission |
 | Stage control | Existing registered active/running/start selection when multiple stages total more than 128 scalar instances |
 | Lane control | Enabled at P>=16 within stages with more than eight actual lanes; groups follow original lane IDs divided by eight, including pruned/tail assignments |
+
+When read classification stores per-port lane eligibility and the row is wider
+than a lane index within a port, each lane also records the first occurrence of
+its row in that lane group. Equal tags then identify equal rows exactly.
+Eligibility still determines which lanes belong to the port and need data.
+Candidate preparation selects the tag and physical address in parallel, so
+duplicate detection can proceed independently of the full address mux.
+
+With registered write eligibility, admission partitions each slot's unissued
+lanes by physical port. Each port selects its lowest pending lane and clears
+that bit only on command reservation. Candidate registers sample every clock.
+The prepared flag prevents use of stale payload on replacement and refill.
+Conflicting writes still refill every other clock, and only the physical write
+updates the committed count.
 
 Stage output packets already carry addresses, data, masks and `last`. Enabled
 high-P delivery adds primary/Skip destination flags and selects payload with
@@ -276,8 +292,8 @@ Local group controls delay reset release and start equally by one clock.
 Shared request and packet owners cancel immediately on stage/hardware reset;
 lane groups finish invalidation one edge later, before their delayed start can
 resume execution. Cores, lane traversals, result queues and address/count state
-use the corresponding local scope. Only the small group active/start registers
-receive preservation attributes, to prevent equivalent-register merging from
+use the corresponding local scope. Group active, start and MAC ownership
+registers receive preservation attributes to prevent equivalent-register merging from
 recreating the flat control net. Bank ownership, dispatcher credits and shared
 stage state retain their original immediate resets. Fabric read/response muxes
 and shared queue admission remain global control consumers.
@@ -298,6 +314,10 @@ identical board constraints before drawing a physical conclusion.
 
 ### Scalar cores and parameter delivery
 
+Banked Conv and Linear select their shared MACs with registered ownership from
+accepted stage launch through completion. Where lane controls are grouped, each
+group has its own preserved copy of the stage selection.
+
 Banked execution shares requantization across mutually exclusive stages. Each
 logical lane shares its first requantizer with the first in other stages, its
 second with their second, and so on. Consecutive conversions in one stream
@@ -316,6 +336,10 @@ saturation after the product register. The selected stream retains ownership
 through stalls until stage completion, when both slots must be empty. Reset
 cancels both slots and clears ownership. Optional result delivery registers
 remain in each stage after the conversion.
+With pipelining enabled, a shared output skid slot holds the first stalled
+result, mask and final flag. Its occupancy controls the arithmetic pipeline's
+ready signal. This cuts the return path from the stage ready mux into Conv
+replay. Reset discards a held result and stage completion requires an empty slot.
 
 Timing-oriented residual Add captures primary and Skip operands, mask and last
 together before arithmetic when the active instances' aggregate input width is

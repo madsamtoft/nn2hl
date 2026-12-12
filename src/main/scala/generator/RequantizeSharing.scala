@@ -36,7 +36,8 @@ object RequantizeSharing {
     }.toMap
 
   def connect(group: Seq[RequantizeSite], ports: Map[RequantizeSite, TensorStreamIO],
-              fractionalBits: Int, stageIndex: UInt, start: Bool, finish: Bool): SharedRequantize = {
+              fractionalBits: Int, stageIndex: UInt, start: Bool, finish: Bool,
+              pipelining: Boolean): SharedRequantize = {
     val core = Module(new SharedRequantize(group.map(_.format), fractionalBits))
     core.suggestName(s"sharedRequant_${group.head.lane}_${group.head.ordinal}")
     val clients = group.map(ports)
@@ -49,7 +50,9 @@ object RequantizeSharing {
       active
     }
     val in = core.io.in
-    val out = core.io.out
+    // Buffer the narrow, saturated packet once per shared pipeline. The
+    // selected client's ready mux no longer drives Conv replay combinationally.
+    val out = if (pipelining) stream.TensorStream.skid(core.io.out) else core.io.out
     in.valid := Mux1H(owners, clients.map(_.in.valid))
     in.bits.data(0) := Mux1H(owners, clients.map(_.in.bits.data(0).pad(in.bits.data(0).getWidth)))
     in.bits.laneValid(0) := Mux1H(owners, clients.map(_.in.bits.laneValid(0)))
@@ -61,7 +64,7 @@ object RequantizeSharing {
       port.out.bits := out.bits
     }
     when(finish) {
-      assert(!in.valid && !core.busy, "Stage finished with pending requantization")
+      assert(!in.valid && !core.busy && !out.valid, "Stage finished with pending requantization")
     }
     core
   }

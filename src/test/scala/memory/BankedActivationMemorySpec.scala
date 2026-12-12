@@ -718,6 +718,15 @@ abstract class BankedActivationMemoryBehaviors(
             }, Vector.tabulate(p)(active.contains), Vector.tabulate(p)(active.contains), Vector.fill(p)(0), packet)
           }
           d.reads(requests, values, stall = true)
+          // A disabled first occurrence may still name the same row as later
+          // enabled lanes. Both port halves must issue each unique row once.
+          val before = d.readCycles.size
+          val broadcast = Read(Vector.tabulate(p)(l => (l % 4) * bankCount),
+            Vector.fill(p)(true), Vector.tabulate(p)(l => l % bankCount != 0), Vector.fill(p)(-91), 101)
+          d.reads(Vector(broadcast), values, stall = false)
+          val clocks = d.readCycles.drop(before).map(_._1).distinct
+          assert(clocks.size == 4 && clocks.last - clocks.head == 3,
+            "Broadcast conflicts must refill every cycle without losing duplicates")
           info(s"SPARSE-WRITE-COMPLETION P=$p dual=$dual packets=$packets mask=${active.mkString(",")} cycles=$ticks input_stalls=$stalls physical_writes=${d.writeOps.size}")
         }
     }

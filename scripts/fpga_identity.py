@@ -16,7 +16,7 @@ def pipeline_identity(directory, enabled):
     if not path.exists() and not enabled:
         return {}  # Existing disabled artifacts remain readable.
     plan = read_json(path)
-    if plan.get('enabled') is not enabled or plan.get('version') != 28:
+    if plan.get('enabled') is not enabled or plan.get('version') != 29:
         raise ValueError('Memory pipeline selection differs from requested configuration')
     architecture = plan.get('architecture')
     if not isinstance(architecture, dict):
@@ -110,6 +110,10 @@ def pipeline_identity(directory, enabled):
             control['additional_launch_latency'] != int(registered) or
             (registered and (not enabled or len(instances) <= 1))):
         raise ValueError('Invalid stage control pipeline identity')
+    skid_slots = plan.get('shared_requantize_skid_slots')
+    if (type(skid_slots) is not int or skid_slots < 0 or
+            (skid_slots and (not enabled or len(instances) < 2))):
+        raise ValueError('Invalid shared requantization buffer identity')
     stages = plan.get('result_delivery')
     if not isinstance(stages, list) or len(stages) != len(instances):
         raise ValueError('Invalid result delivery pipeline identity')
