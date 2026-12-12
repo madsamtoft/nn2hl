@@ -283,16 +283,16 @@ class MakefileTest(unittest.TestCase):
                 self.assertNotIn('--prepare-seed', result.stdout)
             else:
                 self.assertIn('--prepare-vectors 17', result.stdout)
-                self.assertIn('--prepare-seed 0', result.stdout)
+                self.assertIn('--prepare-seed 42', result.stdout)
 
     def test_physical_preparation_defaults_and_seed_override(self):
         for target in ('fpga-verify', 'fpga-sweep'):
             result = self.run_make('-n', target)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn('--prepare-vectors 10 --prepare-seed 0', result.stdout)
-            result = self.run_make('-n', target, 'TEST_VECTORS=5', 'REFERENCE_SEED=42')
+            self.assertIn('--prepare-vectors 10 --prepare-seed 42', result.stdout)
+            result = self.run_make('-n', target, 'TEST_VECTORS=5', 'REFERENCE_SEED=0')
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertIn('--prepare-vectors 5 --prepare-seed 42', result.stdout)
+            self.assertIn('--prepare-vectors 5 --prepare-seed 0', result.stdout)
 
     def test_physical_runner_inherits_selected_python_and_training_options(self):
         (self.directory / 'command_stub.py').write_text('''import json
