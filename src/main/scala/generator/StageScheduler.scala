@@ -23,7 +23,9 @@ object StageScheduler {
 /** One scalar memory-to-memory stage, with direct streams between its operators. */
 class StageScheduler(model: QuantizedModel, plan: StagePlan, precision: NumericalPrecision, linearLane: Option[LinearLane] = None,
                      externalConv: Boolean = false, resultInstances: Int = 1, pipelining: Boolean = MemoryPipelining.enabled,
-                     sharedMac: Boolean = false) extends Module {
+                     sharedMac: Boolean = false,
+                     requantSites: Seq[RequantizeSite] = Seq.empty) extends Module {
+  val requantPorts = RequantizeSharing.ports(requantSites)
   val io = IO(new Bundle {
     val control = new SchedulerControl
     val in = Flipped(new TraversalStreamPort(1, plan.input.bitWidth))
@@ -46,6 +48,13 @@ class StageScheduler(model: QuantizedModel, plan: StagePlan, precision: Numerica
   when(io.control.done) { active := false.B }
 
   private val result = withReset(reset.asBool || !active) {
+    val external = requantPorts.map { case (site, port) => site.index -> port }
+    def streamNode(index: Int, input: StreamTensor): StreamTensor = external.get(index) match {
+      case Some(port) =>
+        port.in <> input.port
+        input.copy(port = port.out, bitWidth = plan.streamNodes(index).output.bitWidth)
+      case None => NodeBuilder.buildStreamNode(plan.streamNodes(index).node, input, 1, precision)
+    }
     val selected = StageScheduler.resultPipelinePlan(plan, resultInstances, pipelining).nodes.toMap
     def deliver(stream: StreamTensor, index: Int): StreamTensor = {
       if (selected.get(index).exists(_.registered)) {
@@ -79,14 +88,13 @@ class StageScheduler(model: QuantizedModel, plan: StagePlan, precision: Numerica
       port.bits.data := inputPort.bits.data
       port.bits.laneValid := inputPort.bits.laneValid
       port.bits.last := inputPort.bits.last
-      NodeBuilder.buildStreamNode(plan.head.node,
-        StreamTensor(port, plan.head.input.shape, plan.input.bitWidth, 1), 1, precision)
+      streamNode(0, StreamTensor(port, plan.head.input.shape, plan.input.bitWidth, 1))
     }
     plan.streamNodes.tail.zipWithIndex.foldLeft(deliver(first, 0)) { case (stream, (entry, index)) =>
       require(stream.shape == entry.input.shape && stream.bitWidth == entry.input.bitWidth,
         "Chained stream must match its planned tensor layout")
       StreamChecks.assertStable(stream.port)
-      deliver(NodeBuilder.buildStreamNode(entry.node, stream, 1, precision), index + 1)
+      deliver(streamNode(index + 1, stream), index + 1)
     }
   }
   require(result.shape == plan.output.shape && result.bitWidth == plan.output.bitWidth)

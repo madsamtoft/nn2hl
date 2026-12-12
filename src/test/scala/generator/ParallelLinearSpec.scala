@@ -76,6 +76,21 @@ class ParallelLinearSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
+  it should "share requantizers only on lanes with work in both the input and Linear stages" in {
+    val base = fixture(7, 2, tail = true)
+    val prepare = RequantizeNode("prepare", "input", q.copy(tensor = "prepared"), RequantizationParams(0.5))
+    val linear = base.nodes.head.asInstanceOf[LinearNode].copy(input = prepare.output)
+    val model = new QuantizedModel("partial_requant", base.source, base.parameterFormat, base.inputs, base.outputs,
+      Seq(prepare, linear) ++ base.nodes.tail, base.quantization, base.parameters)
+    val rtl = (new ChiselStage).emitChirrtl(new BankedModelExecutor(model, 4, NumericalPrecision.Default,
+      chainOperators = true), Array("--target-dir", "build/parallel-linear/structure/shared-requant"))
+    def instances(name: String): Int =
+      (s"inst [^ ]+ of $name(?:_[0-9]+)? ").r.findAllIn(rtl).size
+    assert(instances("SharedRequantize") == 2)
+    assert(instances("Requantize") == 2)
+    assert(instances("MAC") == 4)
+  }
+
   it should "reconstruct every original parameter from uneven banks without padding" in {
     for (p <- Seq(1,2,4,8); k <- Seq(1,3,7); n <- Seq(1,2,4,7,9)) {
       val original = values(n*k)

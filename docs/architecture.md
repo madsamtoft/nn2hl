@@ -298,6 +298,25 @@ identical board constraints before drawing a physical conclusion.
 
 ### Scalar cores and parameter delivery
 
+Banked execution shares requantization across mutually exclusive stages. Each
+logical lane shares its first requantizer with the first in other stages, its
+second with their second, and so on. Consecutive conversions in one stream
+therefore remain independent. Only active lanes participate. A position used by
+one stage keeps its dedicated constant multiplier, as does scalar execution.
+
+On accepted stage launch, the executor selects the owning stream and the
+requantizer captures any varying scale multiplier, zero points and signed
+saturation limits. The shared input sign-extends to the widest participating
+input. When all input zero points are zero, ordering the operands by width can
+reduce the multiplier size. In that case the input registers capture the wider
+operand on one port and the narrower on the other, whether the wider value is
+the activation or the scale multiplier. This preserves all signed bits.
+The two elastic slots hold the operands and full product, with rounding and
+saturation after the product register. The selected stream retains ownership
+through stalls until stage completion, when both slots must be empty. Reset
+cancels both slots and clears ownership. Optional result delivery registers
+remain in each stage after the conversion.
+
 Timing-oriented residual Add captures primary and Skip operands, mask and last
 together before arithmetic when the active instances' aggregate input width is
 at least 256 bits. This elastic input slot adds one clock, retains one pair while
@@ -399,7 +418,7 @@ Software Conv/Linear accumulates in INT64 then casts to INT32; hardware has fini
 signed widths. Explicit Q/DQ conversions cannot be merged or replaced with
 metadata relabeling without potentially changing rounding/saturation. Requantize
 owns an elastic input buffer and arithmetic register stage, including aligned
-metadata; parallel replication belongs above the scalar core.
+metadata. The banked executor plans sharing per lane and position.
 
 `NumericalPrecision`/`NodeBuilder` pass operation precision. Shared Python/forked
 Scala defaults are `REQUANTIZE_FRACTIONAL_BITS=32`, `SOFTMAX_FRACTIONAL_BITS=24`.

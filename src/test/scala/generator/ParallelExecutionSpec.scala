@@ -119,6 +119,48 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
   private val q = QuantizedTensorSpec("input", "int8", 8, true, 1.0, 0)
+  it should "share requantizers across stages while keeping consecutive conversions independent" in {
+    val shape = Seq(1, 1, 7)
+    val wide = q.copy(tensor = "wide", bits = 16, dataType = "int16", zeroPoint = -5)
+    val narrow = q.copy(tensor = "narrow", zeroPoint = 3)
+    val nodes = Seq(
+      RequantizeNode("expand", "input", wide, RequantizationParams(2.0), -2),
+      RequantizeNode("reduce", "wide", narrow, RequantizationParams(0.25), -5),
+      MaxPoolNode("pool", narrow, narrow.copy(tensor = "pooled"), shape,
+        MaxPoolAttributes(Seq(1, 1), Seq(0, 0, 0, 0), Seq(1, 1))),
+      RequantizeNode("scale", "pooled", q.copy(tensor = "scaled", zeroPoint = 7), RequantizationParams(1.5), 3),
+      RequantizeNode("tail", "scaled", q.copy(tensor = "output"), RequantizationParams(2.0), 7))
+    val model = new QuantizedModel("shared_requant", "test", ParameterFormat("twos_complement", 1),
+      Seq(ModelPort("input", 1 +: shape, "int8", None)),
+      Seq(ModelPort("output", 1 +: shape, "int8", Some("output"))), nodes,
+      Map("input" -> QuantizationParams(1.0, -2, "int8")), Map.empty)
+    val p = 2
+    val plan = SchedulingPlan.build(model, chainOperators = true)
+    val groups = RequantizeSharing.groups(plan.stages, p)
+    assert(groups.map(_.map(s => (s.stage, s.lane, s.index))) == (for {
+      lane <- 0 until p
+      ordinal <- 0 until 2
+    } yield Seq((0, lane, ordinal), (1, lane, ordinal + 1))))
+    test(new BankedModelExecutor(model, p, NumericalPrecision.Default, chainOperators = true,
+      dualPortActivation = true, pipelining = true)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+      assert(dut.sharedRequantizers.size == 2 * p)
+      dut.io.in.valid.poke(false.B)
+      dut.io.out.ready.poke(false.B)
+      dut.clock.step()
+      val values = Seq(-128, -127, -9, -1, 3, 125, 127).map(BigInt(_))
+      for (input <- Seq(values, values.reverse)) {
+        val expected = input.map { x =>
+          val reduced = divideRoundEven(x + 2, 2)
+          val scaled = clampSigned(divideRoundEven(reduced * 3, 2) + 7, 8)
+          clampSigned((scaled - 7) * 2, 8)
+        }
+        sendTensor(dut.clock, dut.io.in, input)
+        receiveTensor(dut.clock, dut.io.out, expected, 1000, "shared requantization")
+        dut.clock.step(3)
+      }
+    }
+  }
+
   private def fixture(pool: Boolean, tiny: Boolean = false): QuantizedModel = {
     val shape = if (pool) Seq(3, 5, 7) else Seq(if (tiny) 1 else 257)
     val poolShape = Seq(3, 3, 7)

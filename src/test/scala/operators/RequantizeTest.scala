@@ -290,6 +290,86 @@ class RequantizeTest extends AnyFlatSpec with ChiselScalatestTester {
       }
   }
 
+  it should "preserve signed values when shared requantization swaps multiplier operands" in {
+    val formats = Seq(RequantizeFormat(32, 32, 3.0 / 1024, 0, 0), RequantizeFormat(8, 8, 1.5, 0, 0))
+    test(new SharedRequantize(formats, 32)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+      for (index <- Seq(0, 1, 0)) {
+        dut.io.in.valid.poke(false.B)
+        dut.launch.get.zipWithIndex.foreach { case (bit, i) => bit.poke((i == index).B) }
+        dut.clock.step()
+        dut.launch.get.foreach(_.poke(false.B))
+        val values = (if (index == 0) Seq(Int.MinValue, -1536, -512, 512, 1536, Int.MaxValue)
+                      else -128 to 127).map(BigInt(_))
+        val expected = values.map(x => clampSigned(divideRoundEven(x * 3, if (index == 0) 1024 else 2),
+          formats(index).outputWidth))
+        transferTensorPipelined(dut.clock, dut.io.in, dut.io.out, values, expected, s"format $index")
+      }
+    }
+  }
+
+  it should "hold shared requantization packets and switch formats only after drain or reset" in {
+    val formats = Seq(RequantizeFormat(32, 8, 0.5, -3, 5), RequantizeFormat(8, 16, 1.5, 7, -128))
+    test(new SharedRequantize(formats, 32)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+      def launch(index: Int): Unit = {
+        dut.io.in.valid.poke(false.B)
+        dut.io.out.ready.poke(false.B)
+        dut.io.out.valid.expect(false.B)
+        dut.launch.get.zipWithIndex.foreach { case (bit, i) => bit.poke((i == index).B) }
+        dut.clock.step()
+        dut.launch.get.foreach(_.poke(false.B))
+      }
+      def offer(x: Int, last: Boolean): Unit = {
+        dut.io.in.valid.poke(true.B)
+        dut.io.in.bits.data(0).poke(x.S)
+        dut.io.in.bits.laneValid(0).poke(true.B)
+        dut.io.in.bits.last.poke(last.B)
+        dut.io.in.ready.expect(true.B)
+        dut.clock.step()
+      }
+      launch(0)
+      offer(Int.MinValue, false)
+      offer(Int.MaxValue, true)
+      dut.io.in.ready.expect(false.B)
+      dut.io.out.valid.expect(true.B)
+      dut.reset.poke(true.B)
+      dut.clock.step()
+      dut.reset.poke(false.B)
+
+      for (index <- Seq(1, 0, 1)) {
+        launch(index)
+        val f = formats(index)
+        val values = Seq(-128, -127, -3, -2, 0, 1, 2, 4, 6, 8, 127) ++
+          (if (index == 0) Seq(Int.MinValue, Int.MaxValue) else Seq.empty)
+        val expected = values.map(x => clampSigned(divideRoundEven(
+          (BigInt(x) - f.inputZeroPoint) * (if (index == 0) 1 else 3), 2) + f.outputZeroPoint, f.outputWidth))
+        var sent = 0
+        var received = 0
+        for (cycle <- 0 until values.size + 5) {
+          val ready = cycle < 2 || cycle >= 5
+          dut.io.out.ready.poke(ready.B)
+          dut.io.out.valid.expect((cycle >= 2).B)
+          if (cycle >= 2) {
+            dut.io.out.bits.data(0).expect(expected(received).S)
+            dut.io.out.bits.last.expect((received == values.size - 1).B)
+            dut.io.out.bits.laneValid(0).expect(true.B)
+            if (ready) received += 1
+          }
+          dut.io.in.ready.expect(ready.B)
+          if (sent < values.size) {
+            dut.io.in.valid.poke(true.B)
+            dut.io.in.bits.data(0).poke(values(sent).S)
+            dut.io.in.bits.last.poke((sent == values.size - 1).B)
+            dut.io.in.bits.laneValid(0).poke(true.B)
+            if (ready) sent += 1
+          } else dut.io.in.valid.poke(false.B)
+          dut.clock.step()
+        }
+        assert(received == values.size)
+        dut.io.out.valid.expect(false.B)
+      }
+    }
+  }
+
   // Exact binary scales give an independent integer oracle, including F=2,
   // signed half ties, both clamp limits, centering growth and widened outputs.
   for ((numerator, denominator, inputZero, outputZero, outputWidth, bits) <- Seq(

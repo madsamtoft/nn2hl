@@ -57,7 +57,9 @@ class BankedStageSchedulerIO(parallelism: Int, capacity: Int, width: Int) extend
   */
 class DirectBankedStageScheduler(model: QuantizedModel, plan: StagePlan, parallelism: Int,
                            capacity: Int, width: Int, precision: NumericalPrecision,
-                           readReservations: Int, pipelining: Boolean = config.MemoryPipelining.enabled, sharedMac: Boolean = false) extends Module {
+                           readReservations: Int, pipelining: Boolean = config.MemoryPipelining.enabled, sharedMac: Boolean = false,
+                           requantSites: Seq[RequantizeSite] = Seq.empty) extends Module {
+  val requantPorts = RequantizeSharing.ports(requantSites)
   require(parallelism > 0 && isPow2(parallelism))
   val activeLaneIds = BankedStageScheduler.directLaneIds(plan, parallelism)
   val io = IO(new BankedStageSchedulerIO(parallelism, capacity, width))
@@ -123,7 +125,9 @@ class DirectBankedStageScheduler(model: QuantizedModel, plan: StagePlan, paralle
         case _ => None
       }
       val core = Module(new StageScheduler(model, plan, precision, linearLane, convDelivery.nonEmpty,
-        resultInstances = activeLaneIds.size, pipelining = pipelining, sharedMac = sharedMac))
+        resultInstances = activeLaneIds.size, pipelining = pipelining, sharedMac = sharedMac,
+        requantSites = requantSites.filter(_.lane == lane)))
+      core.requantPorts.foreach { case (site, port) => requantPorts(site) <> port }
       shared.foreach(_(lane) <> core.shared.get)
       core.suggestName(s"lane_$lane")
       val work = if (BankedStageScheduler.parallel(plan))
@@ -247,7 +251,9 @@ class DirectBankedStageScheduler(model: QuantizedModel, plan: StagePlan, paralle
   */
 class BankedStageScheduler(model: QuantizedModel, plan: StagePlan, parallelism: Int,
                            capacity: Int, width: Int, precision: NumericalPrecision,
-                           readReservations: Int, pipelining: Boolean = config.MemoryPipelining.enabled, sharedMac: Boolean = false) extends Module {
+                           readReservations: Int, pipelining: Boolean = config.MemoryPipelining.enabled, sharedMac: Boolean = false,
+                           requantSites: Seq[RequantizeSite] = Seq.empty) extends Module {
+  val requantPorts = RequantizeSharing.ports(requantSites)
   val io = IO(new BankedStageSchedulerIO(parallelism, capacity, width))
   val shared = if (sharedMac) Some(IO(Vec(parallelism, new SharedMacPort))) else None
   val skipRead = if (plan.readSkip) Some(IO(new StreamPort(new BankedReadRequest(capacity, parallelism, width, 8)))) else None
@@ -255,13 +261,15 @@ class BankedStageScheduler(model: QuantizedModel, plan: StagePlan, parallelism: 
   val waitTraffic = if (Profiling.enabled) Some(IO(Output(new LaneWaitTraffic(parallelism)))) else None
   val parameterTraffic = if (Profiling.enabled) Some(IO(Output(new ConvParameterTraffic(parallelism)))) else None
   if (parallelism > 1 && plan.head.node.isInstanceOf[ConvNode]) {
-    val stage = Module(new BufferedConvStage(model, plan, parallelism, capacity, width, precision, pipelining, sharedMac))
+    val stage = Module(new BufferedConvStage(model, plan, parallelism, capacity, width, precision, pipelining, sharedMac, requantSites))
+    stage.requantPorts.foreach { case (site, port) => requantPorts(site) <> port }
     shared.foreach(_ <> stage.shared.get)
     io <> stage.io
     waitTraffic.foreach(_ := stage.waitTraffic.get)
     parameterTraffic.foreach(_ := stage.parameterTraffic.get)
   } else {
-    val stage = Module(new DirectBankedStageScheduler(model, plan, parallelism, capacity, width, precision, readReservations, pipelining, sharedMac))
+    val stage = Module(new DirectBankedStageScheduler(model, plan, parallelism, capacity, width, precision, readReservations, pipelining, sharedMac, requantSites))
+    stage.requantPorts.foreach { case (site, port) => requantPorts(site) <> port }
     shared.foreach(_ <> stage.shared.get)
     io <> stage.io
     skipRead.foreach(_ <> stage.skipRead.get)
