@@ -144,7 +144,7 @@ class MaxPoolTest extends AnyFlatSpec with ChiselScalatestTester {
     )
   }
 
-  it should "handle an output count that is not a multiple of four" in {
+  it should "correctly process overlapping pooling windows with unit stride" in {
     val input = Seq(
       1, 4, 2,
       3, 8, 5,
