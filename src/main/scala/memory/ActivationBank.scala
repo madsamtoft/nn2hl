@@ -3,12 +3,14 @@ package memory
 import chisel3._
 import chisel3.util._
 
-/** One physical scalar bank. An empty partition has one inaccessible dummy row;
-  * it contributes no logical addresses and may be removed by synthesis.
+/** One physical scalar bank. Empty logical partitions contain no storage
+  * and must never receive read or write requests.
   */
 class ActivationBank(val logicalDepth: Int, width: Int) extends Module {
   require(logicalDepth >= 0 && width > 0)
+
   val depth: Int = logicalDepth max 1
+
   val io = IO(new Bundle {
     val readEnable = Input(Bool())
     val readRow = Input(UInt(math.max(1, log2Ceil(depth)).W))
@@ -18,13 +20,33 @@ class ActivationBank(val logicalDepth: Int, width: Int) extends Module {
     val writeRow = Input(UInt(math.max(1, log2Ceil(depth)).W))
     val writeData = Input(SInt(width.W))
   })
-  val ram = SyncReadMem(depth, SInt(width.W))
-  io.readData := ram.read(io.readRow, io.readEnable)
-  io.readValid := RegNext(io.readEnable, false.B)
-  when(io.writeEnable) { ram.write(io.writeRow, io.writeData) }
-  when(io.readEnable) { assert(io.readRow < logicalDepth.U, "Read outside populated bank") }
-  when(io.writeEnable) { assert(io.writeRow < logicalDepth.U, "Write outside populated bank") }
-  assert(!(io.readEnable && io.writeEnable), "A bank cannot change tensor ownership mid-access")
+
+  if (logicalDepth > 0) {
+    val ram = SyncReadMem(depth, SInt(width.W))
+
+    io.readData := ram.read(io.readRow, io.readEnable)
+    io.readValid := RegNext(io.readEnable, false.B)
+
+    when(io.writeEnable) {
+      ram.write(io.writeRow, io.writeData)
+    }
+
+    when(io.readEnable) {
+      assert(io.readRow < logicalDepth.U, "Read outside populated bank")
+    }
+
+    when(io.writeEnable) {
+      assert(io.writeRow < logicalDepth.U, "Write outside populated bank")
+    }
+
+    assert(!(io.readEnable && io.writeEnable), "A bank cannot change tensor ownership mid-access")
+  } else {
+    io.readData := 0.S(width.W)
+    io.readValid := false.B
+
+    assert(!io.readEnable, "Read from empty bank")
+    assert(!io.writeEnable, "Write to empty bank")
+  }
 }
 
 /** Host geometry and wire-only address translation for power-of-two banking. */
