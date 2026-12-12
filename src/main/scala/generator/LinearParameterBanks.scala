@@ -53,7 +53,7 @@ object LinearParameterBanks {
 /** One external parameter feeder and one unchanged scalar core. Every lane is
   * wired exclusively to its neuron bank, so simultaneous requests never contend.
   * ROMs issue on scalar acceptance, AFTER variable-latency activation delivery;
-  * their enabled responses reach accumulate exactly one clock later. No queue
+  * their enabled responses reach Linear exactly one clock later. No queue
   * or shared ready path is needed on this conflict-free parameter boundary.
   */
 class LaneLinear(inFeatures: Int, weights: Vector[BigInt], biases: Vector[BigInt], sharedMac: Boolean = false) extends Module {
@@ -78,10 +78,8 @@ class LaneLinear(inFeatures: Int, weights: Vector[BigInt], biases: Vector[BigInt
     biasMem.io.address := neuron
     core.parameters.weight := weightMem.io.data.asSInt
     core.parameters.bias := biasMem.io.data.asSInt
-    // Advance on the original consume clock, keeping carry off the ROM-enable
-    // acceptance cone even for non-power-of-two feature counts.
-    when(core.parameterProgress.valid) {
-      address := Mux(core.parameterProgress.last, 0.U, address + 1.U)
+    when(io.in.fire) {
+      address := Mux(io.in.bits.last, 0.U, address + 1.U)
     }
     when(io.out.fire) { neuron := Mux(io.out.bits.last, 0.U, neuron + 1.U) }
     when(weightMem.io.enable) { assert(address < weights.size.U) }

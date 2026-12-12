@@ -25,11 +25,9 @@ class Conv(taps: Int, pipelineParameters: Boolean = false, sharedMac: Boolean = 
   private val resultLast = Reg(Bool())
   private val resultLaneValid = Reg(Bool())
 
-  // First accepted tap initializes the reduction bias; resultValid owns output metadata.
-  // Holds the active reduction's bias.
+  // The bias serves the active reduction and its result. A new group can
+  // replace it only when the previous result is absent or accepted.
   private val groupBias = Reg(SInt(biasBitWidth.W))
-  // Holds the completed reduction's bias through output acceptance.
-  private val resultBias = Reg(SInt(biasBitWidth.W))
 
   private val step = !resultValid || io.out.ready
   // The optional compute token holds a complete operand and its synchronous
@@ -82,7 +80,7 @@ class Conv(taps: Int, pipelineParameters: Boolean = false, sharedMac: Boolean = 
   macPort.enable := macEnable
 
   io.out.valid := resultValid
-  io.out.bits.data(0) := macPort.result + resultBias.pad(accumulatorBitWidth)
+  io.out.bits.data(0) := macPort.result + groupBias.pad(accumulatorBitWidth)
   io.out.bits.laneValid(0) := resultLaneValid
   io.out.bits.last := resultLast
 
@@ -101,7 +99,6 @@ class Conv(taps: Int, pipelineParameters: Boolean = false, sharedMac: Boolean = 
   }
 
   when(finishGroup) {
-    resultBias := Mux(computeOperands.first, bias, groupBias)
     resultLaneValid := computeOperands.laneValid(0)
     resultLast := computeOperands.last
   }

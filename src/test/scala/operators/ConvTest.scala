@@ -11,9 +11,9 @@ import java.nio.file.{Files, Paths}
 class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "Conv"
 
-  for (taps <- Seq(1, 4, 18)) {
-    it should s"align registered parameter responses through bubbles stalls and reset taps=$taps" in {
-      test(new Conv(taps, pipelineParameters = true))
+  for (taps <- Seq(1, 4, 18); pipelineParameters <- Seq(false, true)) {
+    it should s"align parameter responses through bubbles stalls and reset taps=$taps pipelined=$pipelineParameters" in {
+      test(new Conv(taps, pipelineParameters))
         .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         dut.clock.setTimeout(0)
         def activation(i: Int): Int = (i * 37 + 5) % 256 - 128
