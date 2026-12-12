@@ -1,6 +1,6 @@
 # Execution cycles
 
-## fpga_test_sweep_20261208_230451_Y4YCbq
+## fpga_test_sweep_20261212_010343_5dZSp3
 
 ### denoising_cnn
 
@@ -59,6 +59,35 @@
 | 1 | true | 0 | 0 | skipped |
 | 1 | false | 1 | 100 | 2682196 |
 | 1 | false | 0 | 100 | 2682196 |
+
+### housing_mlp
+
+| Parallelism | Dual port | Pipeline | Run vectors (tests) | Execution cycles |
+| ---: | --- | ---: | ---: | ---: |
+| 32 | true | 1 | 100 | 183 |
+| 32 | true | 0 | 100 | error |
+| 32 | false | 1 | 100 | error |
+| 32 | false | 0 | 100 | error |
+| 16 | true | 1 | 100 | 194 |
+| 16 | true | 0 | 100 | 177 |
+| 16 | false | 1 | 100 | 197 |
+| 16 | false | 0 | 100 | 177 |
+| 8 | true | 1 | 100 | 285 |
+| 8 | true | 0 | 100 | 279 |
+| 8 | false | 1 | 100 | 288 |
+| 8 | false | 0 | 100 | 279 |
+| 4 | true | 1 | 100 | 489 |
+| 4 | true | 0 | 100 | 483 |
+| 4 | false | 1 | 100 | 489 |
+| 4 | false | 0 | 100 | 483 |
+| 2 | true | 1 | 100 | 891 |
+| 2 | true | 0 | 100 | 891 |
+| 2 | false | 1 | 100 | 897 |
+| 2 | false | 0 | 100 | 891 |
+| 1 | true | 1 | 0 | skipped |
+| 1 | true | 0 | 0 | skipped |
+| 1 | false | 1 | 100 | 1680 |
+| 1 | false | 0 | 100 | 1680 |
 
 ### mlp
 
@@ -175,37 +204,6 @@
 | 1 | true | 0 | 0 | skipped |
 | 1 | false | 1 | 100 | 9430045 |
 | 1 | false | 0 | 100 | 9430045 |
-
-## fpga_test_sweep_20261209_115451_eMsX4V
-
-### housing_mlp
-
-| Parallelism | Dual port | Pipeline | Run vectors (tests) | Execution cycles |
-| ---: | --- | ---: | ---: | ---: |
-| 32 | true | 1 | 100 | 183 |
-| 32 | true | 0 | 100 | error |
-| 32 | false | 1 | 100 | error |
-| 32 | false | 0 | 100 | error |
-| 16 | true | 1 | 100 | 194 |
-| 16 | true | 0 | 100 | 177 |
-| 16 | false | 1 | 100 | 197 |
-| 16 | false | 0 | 100 | 177 |
-| 8 | true | 1 | 100 | 285 |
-| 8 | true | 0 | 100 | 279 |
-| 8 | false | 1 | 100 | 288 |
-| 8 | false | 0 | 100 | 279 |
-| 4 | true | 1 | 100 | 489 |
-| 4 | true | 0 | 100 | 483 |
-| 4 | false | 1 | 100 | 489 |
-| 4 | false | 0 | 100 | 483 |
-| 2 | true | 1 | 100 | 891 |
-| 2 | true | 0 | 100 | 891 |
-| 2 | false | 1 | 100 | 897 |
-| 2 | false | 0 | 100 | 891 |
-| 1 | true | 1 | 0 | skipped |
-| 1 | true | 0 | 0 | skipped |
-| 1 | false | 1 | 100 | 1680 |
-| 1 | false | 0 | 100 | 1680 |
 
 ### sms_cnn
 
