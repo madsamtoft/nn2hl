@@ -29,7 +29,7 @@ DEVICE        ?= cpu
 # Physical workflows prepare absent references; existing cohorts are never resized.
 ifneq ($(filter fpga-verify fpga-sweep,$(MAKECMDGOALS)),)
 TEST_VECTORS ?= 10
-REFERENCE_SEED ?= 0
+REFERENCE_SEED ?= 42
 endif
 TEST_VECTORS ?= 1
 REFERENCE_SOURCE ?= integer

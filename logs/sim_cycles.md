@@ -1,6 +1,6 @@
 # Execution cycles
 
-## test_model_sweep_20261206_151908_Ykp43z
+## test_model_sweep_20261212_010318_CZjNSb
 
 ### denoising_cnn
 
@@ -59,6 +59,35 @@
 | 32 | true | 0 | 1 | 85300 |
 | 32 | false | 1 | 1 | 95824 |
 | 32 | true | 1 | 1 | 95824 |
+
+### housing_mlp
+
+| Parallelism | Dual port | Pipeline | Run vectors (tests) | Execution cycles |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | false | 0 | 1 | 1680 |
+| 1 | true | 0 | 0 | skipped |
+| 1 | false | 1 | 1 | 1680 |
+| 1 | true | 1 | 0 | skipped |
+| 2 | false | 0 | 1 | 891 |
+| 2 | true | 0 | 1 | 891 |
+| 2 | false | 1 | 1 | 897 |
+| 2 | true | 1 | 1 | 891 |
+| 4 | false | 0 | 1 | 483 |
+| 4 | true | 0 | 1 | 483 |
+| 4 | false | 1 | 1 | 489 |
+| 4 | true | 1 | 1 | 489 |
+| 8 | false | 0 | 1 | 279 |
+| 8 | true | 0 | 1 | 279 |
+| 8 | false | 1 | 1 | 288 |
+| 8 | true | 1 | 1 | 285 |
+| 16 | false | 0 | 1 | 177 |
+| 16 | true | 0 | 1 | 177 |
+| 16 | false | 1 | 1 | 197 |
+| 16 | true | 1 | 1 | 194 |
+| 32 | false | 0 | 1 | 159 |
+| 32 | true | 0 | 1 | 159 |
+| 32 | false | 1 | 1 | 180 |
+| 32 | true | 1 | 1 | 183 |
 
 ### mlp
 
@@ -175,37 +204,6 @@
 | 32 | true | 0 | 1 | 427816 |
 | 32 | false | 1 | 1 | 433985 |
 | 32 | true | 1 | 1 | 446561 |
-
-## test_model_sweep_20261208_121211_HhfVh0
-
-### housing_mlp
-
-| Parallelism | Dual port | Pipeline | Run vectors (tests) | Execution cycles |
-| ---: | --- | ---: | ---: | ---: |
-| 1 | false | 0 | 1 | 1680 |
-| 1 | true | 0 | 0 | skipped |
-| 1 | false | 1 | 1 | 1680 |
-| 1 | true | 1 | 0 | skipped |
-| 2 | false | 0 | 1 | 891 |
-| 2 | true | 0 | 1 | 891 |
-| 2 | false | 1 | 1 | 897 |
-| 2 | true | 1 | 1 | 891 |
-| 4 | false | 0 | 1 | 483 |
-| 4 | true | 0 | 1 | 483 |
-| 4 | false | 1 | 1 | 489 |
-| 4 | true | 1 | 1 | 489 |
-| 8 | false | 0 | 1 | 279 |
-| 8 | true | 0 | 1 | 279 |
-| 8 | false | 1 | 1 | 288 |
-| 8 | true | 1 | 1 | 285 |
-| 16 | false | 0 | 1 | 177 |
-| 16 | true | 0 | 1 | 177 |
-| 16 | false | 1 | 1 | 197 |
-| 16 | true | 1 | 1 | 194 |
-| 32 | false | 0 | 1 | 159 |
-| 32 | true | 0 | 1 | 159 |
-| 32 | false | 1 | 1 | 180 |
-| 32 | true | 1 | 1 | 183 |
 
 ### sms_cnn
 
