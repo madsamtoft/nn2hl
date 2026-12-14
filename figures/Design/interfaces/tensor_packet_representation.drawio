@@ -4,7 +4,7 @@
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
-        <mxCell id="uUOdEkqrksqLub0W5U2A-73" value="" style="group" vertex="1" connectable="0" parent="1">
+        <mxCell id="uUOdEkqrksqLub0W5U2A-73" value="" style="group" parent="1" vertex="1" connectable="0">
           <mxGeometry y="72" width="790" height="188" as="geometry" />
         </mxCell>
         <mxCell id="9" value="Scalar configuration (P = 1): Six accepted packets" style="rounded=0;whiteSpace=wrap;html=0;fillColor=none;strokeColor=none;align=left;verticalAlign=middle;spacing=4;fontColor=#000000;spacing=0;fontSize=16;" parent="uUOdEkqrksqLub0W5U2A-73" vertex="1">
@@ -89,7 +89,7 @@
           <mxGeometry x="360" y="50" width="80" height="30" as="geometry" />
         </mxCell>
         <mxCell id="36" value="laneValid[P]" style="rounded=0;whiteSpace=wrap;html=0;fillColor=none;strokeColor=none;align=right;verticalAlign=middle;spacing=4;fontColor=#000000;spacing=0;fontSize=16;" parent="uUOdEkqrksqLub0W5U2A-73" vertex="1">
-          <mxGeometry x="360" y="83" width="80" height="30" as="geometry" />
+          <mxGeometry x="350" y="83" width="90" height="30" as="geometry" />
         </mxCell>
         <mxCell id="37" value="last" style="rounded=0;whiteSpace=wrap;html=0;fillColor=none;strokeColor=none;align=right;verticalAlign=middle;spacing=4;fontColor=#000000;spacing=0;fontSize=16;" parent="uUOdEkqrksqLub0W5U2A-73" vertex="1">
           <mxGeometry x="360" y="116" width="80" height="30" as="geometry" />
@@ -202,7 +202,7 @@
         <mxCell id="73" value="3" style="rounded=0;whiteSpace=wrap;html=0;fillColor=#FFFFFF;strokeColor=#000000;align=center;verticalAlign=middle;spacing=4;fontSize=16;fontColor=#000000;" parent="uUOdEkqrksqLub0W5U2A-73" vertex="1">
           <mxGeometry x="755" width="30" height="20" as="geometry" />
         </mxCell>
-        <mxCell id="uUOdEkqrksqLub0W5U2A-74" value="" style="group" vertex="1" connectable="0" parent="1">
+        <mxCell id="uUOdEkqrksqLub0W5U2A-74" value="" style="group" parent="1" vertex="1" connectable="0">
           <mxGeometry x="210" width="370" height="50" as="geometry" />
         </mxCell>
         <mxCell id="2" value="Example tensor (six elements in row-major order)" style="rounded=0;whiteSpace=wrap;html=0;fillColor=none;strokeColor=none;align=center;verticalAlign=middle;spacing=4;fontColor=#000000;spacing=0;fontSize=16;" parent="uUOdEkqrksqLub0W5U2A-74" vertex="1">
