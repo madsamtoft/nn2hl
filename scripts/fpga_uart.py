@@ -29,6 +29,8 @@ def parse_args():
     parser.add_argument("--identity", type=Path, help="Generated RTL identity.json for the programmed build")
     parser.add_argument("--input-format", choices=("hex", "decimal", "binary"), default="hex")
     parser.add_argument("--expected", type=Path, help="Optional expected output tensor")
+    parser.add_argument("--output", type=Path, metavar="NEW_FILE",
+                        help="Save the actual output tensor as HEX (one byte per line, excluding cycles)")
     parser.add_argument("--timeout", type=float, default=10.0)
     recording = parser.add_mutually_exclusive_group()
     recording.add_argument("--diagnostic", type=Path, metavar="NEW_DIR",
@@ -51,6 +53,10 @@ def parse_args():
         parser.error("Timeout, guard and baud must be positive; diagnostic prefix must be nonnegative")
     if args.diagnostic_short_input and not args.diagnostic:
         parser.error("--diagnostic-short-input requires --diagnostic")
+    if args.output and args.diagnostic:
+        parser.error("--output requires an inference response and cannot be used with --diagnostic")
+    if args.output and (args.output.exists() or args.output.is_symlink()):
+        parser.error(f"Output already exists: {args.output}")
     return args
 
 
@@ -367,6 +373,12 @@ def main():
     print_tensor("FPGA output", output_data)
     print(f"\nFPGA execution:\n  cycles: {cycles}" +
           (" (saturated lower bound)" if cycles == (1 << 64) - 1 else ""))
+
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        with args.output.open("x", encoding="ascii") as output:
+            output.write(output_data.hex("\n").upper() + "\n")
+        print(f"Saved FPGA output: {args.output}")
 
     if expected is not None:
         if output_data != expected:

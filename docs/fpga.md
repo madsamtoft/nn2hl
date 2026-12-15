@@ -176,6 +176,11 @@ old firmware without metadata fails as incomplete. Tensor/metadata share one
 timeout; missing/truncated metadata or bytes after N+8 fail. `events.jsonl`
 separates `model_output`, `cycle_count`, `after_response`; raw captures remain.
 `scripts/fpga_uart.py` prints tensor and cycles separately even on numerical mismatch.
+Use `--output result.hex` to save the actual tensor after a complete response,
+one two-digit HEX byte per line in UART order, excluding the cycle count.
+The file must be new. A mismatch with `--expected` still saves the actual tensor
+and exits with status 1. You can combine `--output` with `--trace`. Raw
+`--diagnostic` captures do not decode a tensor and cannot use `--output`.
 
 `ModelTop` counts in the model/UART execution domain (Mini: 100 MHz):
 
