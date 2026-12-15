@@ -8,7 +8,7 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Paths}
 
 /** Physical board boundary: 50 MHz input, active-low reset, one internal domain. */
-class ShengtengMiniTop(modelName: String, parallelism: Int, clockFrequencyHz: Int = 100000000, baudRate: Int = 115200,
+class ShengtengMiniTop(modelName: String, parallelism: Int, clockFrequencyHz: Int = 100000000, baudRate: Int = FPGATop.DefaultBaudRate,
                      precision: NumericalPrecision = NumericalPrecision.fromSystemProperties, inputTable: Option[Seq[Int]] = None) extends RawModule {
   val FPGA_CLK = IO(Input(Clock()))
   val RESET = IO(Input(Bool()))
@@ -35,7 +35,7 @@ object ShengtengMiniTop extends App {
   val frequency = BigDecimal(args.lift(2).getOrElse("100")) * 1000000
   require(frequency.isWhole && frequency > 0 && frequency <= Int.MaxValue,
     "Output frequency must be a positive integral number of Hz fitting Int")
-  val baudRate = args.lift(3).map(_.toInt).getOrElse(115200)
+  val baudRate = args.lift(3).map(_.toInt).getOrElse(FPGATop.DefaultBaudRate)
   val targetDir = args.lift(4).getOrElse(s"generated/fpga/$modelName/p$parallelism")
   val inputConfiguration = fpga.InputConfiguration.generate(modelName, args.lift(5).getOrElse("quantized"), args.lift(6))
   (new ChiselStage).emitSystemVerilog(new ShengtengMiniTop(modelName, parallelism, frequency.toInt, baudRate,

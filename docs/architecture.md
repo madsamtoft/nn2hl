@@ -247,7 +247,7 @@ Version 29 records the number of shared requantization skid slots.
 | --- | --- |
 | Traversal to banked requests | Existing two-entry packing queue, always present; per-lane operand credit spans reservation to scalar acceptance |
 | Fabric requests/returns | Existing geometry-based initialization, classification, bank eligibility, RAM-return capture and response delivery; every internal stage stays within the four fabric reservations |
-| Conv BRAM to MAC | Enabled banked Conv captures operand, weight, bias and flags together after synchronous parameter return; existing replay and snapshot rules remain independent |
+| Conv BRAM to MAC | Every Conv registers the operand, weight, bias and flags together after synchronous parameter return, independently of memory pipelining |
 | Add operands / requantized results | Existing aggregate-width rules select paired Add operands and local result registers independently |
 | Shared requantization | One fall-through output slot per shared pipeline when pipelining is enabled, with no added unstalled latency |
 | Stage packet to fabric | Enabled at requested P>=16 for nonempty stage plans; one-cycle forward latency and two shared packet slots, with registered-occupancy admission |
@@ -352,11 +352,10 @@ A matching weight, plus bias on the first operand, arrives one cycle after input
 acceptance. Conv holds responses; Linear retains capture/commit/drain and exports
 `LinearParameterProgress` feature/consume events.
 
-Timing-oriented banked Conv captures a complete operand/weight/bias/flags token
-after the ROM response and live/held selection. Its valid bit owns the token
-through compute acceptance; stalls hold the whole token and reset cancels its
-ownership. This adds one initial clock, preserves the scalar MAC count and
-arithmetic, and is disabled for the legacy path.
+Scalar and banked Conv register the operand and flags together with the selected
+live or saved ROM response before the MAC. The register holds all fields through
+stalls, and reset clears its valid bit. Without stalls, Conv accepts one tap per
+clock and presents each result three clocks after accepting the final tap.
 
 `generator.StoredConv`/`StoredLinear` own P=1 parameter ROMs/global traversal without
 extra registers or address changes; `NodeBuilder` uses these adapters. Banked

@@ -80,7 +80,7 @@ class StageScheduler(model: QuantizedModel, plan: StagePlan, precision: Numerica
       StreamTensor(add.io.out, node.outputShape, node.output.bits, 1)
     } else if (plan.hasMemoryOperator) {
       NodeBuilder.buildTraversalNode(model, plan.head.node, input, 1, precision, linearLane, convParameters,
-        pipelineConvParameters = pipelining && externalConv, sharedMac = shared)
+        sharedMac = shared)
     } else {
       val port = Wire(new TensorStreamPort(1, plan.input.bitWidth))
       port.valid := inputPort.valid

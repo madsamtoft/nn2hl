@@ -8,12 +8,14 @@ import testutil.SimulationBackend
 class UartSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "UART 8N1 cores"
 
-  // Preserve every pattern from the native-clock diagnostic and also exercise
-  // the actual PLL-domain divisor. Only the error/stall cases use faster clocks.
-  for ((frequency, divisor) <- Seq(50000000 -> 434, 100000000 -> 868)) {
-    it should s"receive signed-bit patterns at $frequency Hz / 115200 baud" in {
-      assert(UartTiming.cyclesPerBit(frequency, 115200) == divisor)
-      test(new UartRx(frequency, 115200)).withAnnotations(SimulationBackend.select(Seq.empty)) { dut =>
+  private val boardRates = Seq(115200 -> 868, top.FPGATop.DefaultBaudRate -> 20)
+
+  for ((frequency, baud, divisor) <- (50000000, 115200, 434) +: boardRates.map {
+    case (rate, clocks) => (100000000, rate, clocks)
+  }) {
+    it should s"receive signed-bit patterns at $frequency Hz / $baud baud" in {
+      assert(UartTiming.cyclesPerBit(frequency, baud) == divisor)
+      test(new UartRx(frequency, baud)).withAnnotations(SimulationBackend.select(Seq.empty)) { dut =>
         dut.clock.setTimeout(80000)
         dut.io.rx.poke(true.B)
         dut.io.out.ready.poke(false.B)
@@ -37,68 +39,69 @@ class UartSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  it should "hold every TX bit for 868 clocks and finish only after the full stop bit" in {
-    test(new UartTx(100000000, 115200)).withAnnotations(SimulationBackend.select(Seq.empty)) { dut =>
-      dut.clock.setTimeout(80000)
-      dut.io.in.valid.poke(false.B)
-      dut.io.in.bits.poke(0.U)
-      dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
-      dut.io.tx.expect(true.B)
-      dut.io.busy.expect(false.B)
-      dut.io.done.expect(false.B)
-      // Keep valid high: the next byte must wait until the preceding stop ends.
-      for (value <- Seq(0x55, 0x00, 0xff, 0x80)) {
-        dut.io.in.ready.expect(true.B)
-        dut.io.in.valid.poke(true.B); dut.io.in.bits.poke(value.U)
-        dut.clock.step()
-        val bits = Seq(false) ++ (0 until 8).map(i => ((value >> i) & 1) != 0) ++ Seq(true)
-        for (bit <- bits; _ <- 0 until 868) {
-          dut.io.tx.expect(bit.B)
-          dut.io.in.ready.expect(false.B)
-          dut.io.busy.expect(true.B)
-          dut.io.done.expect(false.B)
-          dut.clock.step()
-        }
+  for ((baud, cpb) <- boardRates) {
+    it should s"hold every TX bit for $cpb clocks and finish only after the full stop bit" in {
+      test(new UartTx(100000000, baud)).withAnnotations(SimulationBackend.select(Seq.empty)) { dut =>
+        dut.clock.setTimeout(80000)
+        dut.io.in.valid.poke(false.B)
+        dut.io.in.bits.poke(0.U)
+        dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
         dut.io.tx.expect(true.B)
         dut.io.busy.expect(false.B)
-        dut.io.done.expect(true.B)
+        dut.io.done.expect(false.B)
+        // Keep valid high: the next byte must wait until the preceding stop ends.
+        for (value <- Seq(0x55, 0x00, 0xff, 0x80)) {
+          dut.io.in.ready.expect(true.B)
+          dut.io.in.valid.poke(true.B); dut.io.in.bits.poke(value.U)
+          dut.clock.step()
+          val bits = Seq(false) ++ (0 until 8).map(i => ((value >> i) & 1) != 0) ++ Seq(true)
+          for (bit <- bits; _ <- 0 until cpb) {
+            dut.io.tx.expect(bit.B)
+            dut.io.in.ready.expect(false.B)
+            dut.io.busy.expect(true.B)
+            dut.io.done.expect(false.B)
+            dut.clock.step()
+          }
+          dut.io.tx.expect(true.B)
+          dut.io.busy.expect(false.B)
+          dut.io.done.expect(true.B)
+        }
+        dut.io.in.valid.poke(false.B); dut.clock.step()
+        dut.io.done.expect(false.B)
+        dut.io.in.valid.poke(true.B); dut.clock.step(20)
+        dut.reset.poke(true.B); dut.clock.step()
+        dut.io.tx.expect(true.B); dut.io.busy.expect(false.B); dut.io.done.expect(false.B)
+        dut.io.in.valid.poke(false.B); dut.reset.poke(false.B); dut.clock.step(9000)
+        dut.io.tx.expect(true.B); dut.io.done.expect(false.B)
       }
-      dut.io.in.valid.poke(false.B); dut.clock.step()
-      dut.io.done.expect(false.B)
-      dut.io.in.valid.poke(true.B); dut.clock.step(20)
-      dut.reset.poke(true.B); dut.clock.step()
-      dut.io.tx.expect(true.B); dut.io.busy.expect(false.B); dut.io.done.expect(false.B)
-      dut.io.in.valid.poke(false.B); dut.reset.poke(false.B); dut.clock.step(9000)
-      dut.io.tx.expect(true.B); dut.io.done.expect(false.B)
     }
-  }
 
-  it should "reject a short start and retain the two-stage RX sampling latency through reset" in {
-    val cpb = 868
-    test(new UartRx(100000000, 115200)).withAnnotations(SimulationBackend.select(Seq.empty)) { dut =>
-      dut.clock.setTimeout(40000)
-      dut.io.rx.poke(true.B); dut.io.out.ready.poke(false.B)
-      dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
-      dut.io.rx.poke(false.B); dut.clock.step(10)
-      dut.io.rx.poke(true.B); dut.clock.step(cpb * 11)
-      dut.io.out.valid.expect(false.B); dut.io.framingError.expect(false.B)
-      // Cancel a real frame mid-data, then decode a new complete frame.
-      dut.io.rx.poke(false.B); dut.clock.step(cpb * 3)
-      dut.reset.poke(true.B); dut.clock.step()
-      dut.io.out.valid.expect(false.B)
-      dut.io.rx.poke(true.B); dut.reset.poke(false.B); dut.clock.step(cpb * 2)
-      dut.io.out.valid.expect(false.B)
-      val value = 0xa5
-      (Seq(false) ++ (0 until 8).map(i => ((value >> i) & 1) != 0)).foreach { bit =>
-        dut.io.rx.poke(bit.B); dut.clock.step(cpb)
+    it should s"reject a short start and retain the two-stage RX sampling latency through reset at $baud baud" in {
+      test(new UartRx(100000000, baud)).withAnnotations(SimulationBackend.select(Seq.empty)) { dut =>
+        dut.clock.setTimeout(40000)
+        dut.io.rx.poke(true.B); dut.io.out.ready.poke(false.B)
+        dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
+        dut.io.rx.poke(false.B); dut.clock.step(10)
+        dut.io.rx.poke(true.B); dut.clock.step(cpb * 11)
+        dut.io.out.valid.expect(false.B); dut.io.framingError.expect(false.B)
+        // Cancel a real frame mid-data, then decode a new complete frame.
+        dut.io.rx.poke(false.B); dut.clock.step(cpb * 3)
+        dut.reset.poke(true.B); dut.clock.step()
+        dut.io.out.valid.expect(false.B)
+        dut.io.rx.poke(true.B); dut.reset.poke(false.B); dut.clock.step(cpb * 2)
+        dut.io.out.valid.expect(false.B)
+        val value = 0xa5
+        (Seq(false) ++ (0 until 8).map(i => ((value >> i) & 1) != 0)).foreach { bit =>
+          dut.io.rx.poke(bit.B); dut.clock.step(cpb)
+        }
+        dut.io.rx.poke(true.B)
+        dut.clock.step(cpb / 2 + 2)
+        dut.io.out.valid.expect(false.B)
+        dut.clock.step()
+        dut.io.out.valid.expect(true.B); dut.io.out.bits.expect(value.U)
+        dut.clock.step(cpb * 2)
+        dut.io.out.valid.expect(true.B); dut.io.out.bits.expect(value.U)
       }
-      dut.io.rx.poke(true.B)
-      dut.clock.step(cpb / 2 + 2)
-      dut.io.out.valid.expect(false.B)
-      dut.clock.step()
-      dut.io.out.valid.expect(true.B); dut.io.out.bits.expect(value.U)
-      dut.clock.step(cpb * 2)
-      dut.io.out.valid.expect(true.B); dut.io.out.bits.expect(value.U)
     }
   }
 

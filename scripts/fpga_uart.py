@@ -16,11 +16,13 @@ if __package__ in (None, ""):
 import serial
 from serial.tools import list_ports
 
+DEFAULT_BAUD = 5_000_000
+
 
 def parse_args():
     parser = argparse.ArgumentParser(description="Send a quantized INT8 or raw UInt8 tensor to nn2hl over UART")
     parser.add_argument("--port", help="Serial port, e.g. /dev/ttyUSB0 or /dev/cu.usbserial-*")
-    parser.add_argument("--baud", type=int, default=115200)
+    parser.add_argument("--baud", type=int, default=DEFAULT_BAUD)
     parser.add_argument("--model", type=Path, help="Generated model JSON used to determine tensor sizes")
     parser.add_argument("--input", type=Path, help="Input tensor file")
     parser.add_argument("--input-mode", choices=("quantized", "raw-uint8"), default="quantized")

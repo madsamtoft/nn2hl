@@ -230,7 +230,7 @@ class MakefileTest(unittest.TestCase):
         result = self.run_make('-n', 'fpga-project', 'QUANT_MODEL=simple_mnist_int8',
                                'PARALLELISM=8', 'FPGA_RUNTIME=wsl')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('runMain top.ShengtengMiniTop simple_mnist_int8 8 100 115200 '
+        self.assertIn('runMain top.ShengtengMiniTop simple_mnist_int8 8 100 5000000 '
                       'generated/fpga/simple_mnist_int8/p8/', result.stdout)
         self.assertIn('vivado/build/simple_mnist_int8/p8/', result.stdout)
         self.assertIn('vivado-wsl.sh', result.stdout)
@@ -246,6 +246,7 @@ class MakefileTest(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('-m scripts.fpga_verify ' + mode, result.stdout)
             self.assertIn('--port "fake"', result.stdout)
+            self.assertIn('--baud 5000000', result.stdout)
             self.assertNotIn('runMain', result.stdout)
             self.assertNotIn('--reference-vectors', result.stdout)
             self.assertNotIn('--seed', result.stdout)
