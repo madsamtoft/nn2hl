@@ -165,6 +165,8 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
   val macStages = plan.stages.filter(e => e.head.node.isInstanceOf[ConvNode] || e.head.node.isInstanceOf[LinearNode])
   val sharedMacs = if (macStages.nonEmpty) Seq.fill(parallelism)(Module(new MAC(activationBitWidth, accumulatorBitWidth))) else Seq.empty
   val macRequests = scala.collection.mutable.ArrayBuffer.empty[(StagePlan, Vec[SharedMacPort])]
+  private val requantGroups = RequantizeSharing.groups(plan.stages, parallelism)
+  private val sitesByStage = requantGroups.flatten.groupBy(_.stage)
   val stages = plan.stages.map { entry =>
     val selected = stageIndex === entry.index.U
     val active = if (stageControlPlan.registered) {
@@ -185,7 +187,8 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
     val stage = withReset(reset.asBool || !active) {
       Module(new BankedStageScheduler(model, entry, parallelism, plan.capacity, plan.storageWidth, precision,
         readReservations = fabric.slots, pipelining = pipelining,
-        sharedMac = entry.head.node.isInstanceOf[ConvNode] || entry.head.node.isInstanceOf[LinearNode]))
+        sharedMac = entry.head.node.isInstanceOf[ConvNode] || entry.head.node.isInstanceOf[LinearNode],
+        requantSites = sitesByStage.getOrElse(entry.index, Seq.empty)))
     }
     stage.shared.foreach(ports => macRequests += ((entry, ports)))
     stage.suggestName(s"stage_${entry.index}")
@@ -328,10 +331,32 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
   outputMetadata.io.enq.bits := 0.U.asTypeOf(outputMetadata.io.enq.bits)
   outputMetadata.io.enq.bits.laneValid := outputTraversal.io.request.laneValid
   outputMetadata.io.enq.bits.last := outputTraversal.io.request.last
-  for ((mac, lane) <- sharedMacs.zipWithIndex) {
-    val owners = macRequests.toVector.map { case (entry, ports) =>
-      (stageIndex === entry.index.U && state === execute, ports(lane))
+  private val acceptingStage = state === launch && launchAccepted
+  private val completingStage = state === execute && stageFinished
+  private val requantPorts = stages.flatMap(_.requantPorts).toMap
+  val sharedRequantizers = requantGroups.map { group =>
+    RequantizeSharing.connect(group, requantPorts, precision.requantizeFractionalBits, stageIndex,
+      acceptingStage, completingStage, pipelining)
+  }
+
+  // Decode once on accepted launch. Keep ownership through the final commit,
+  // independent of the optional delayed start and the lanes' local resets.
+  private val macGroupSize = if (architecturalPlan.controlGroupSize > 0) architecturalPlan.controlGroupSize else parallelism
+  private val macOwners = macRequests.toVector.map { case (entry, ports) =>
+    val owners = (0 until parallelism by macGroupSize).map { first =>
+      val owner = RegInit(false.B).suggestName(s"macOwner_${entry.index}_$first")
+      when(acceptingStage) { owner := stageIndex === entry.index.U }
+      when(completingStage) { owner := false.B }
+      if (macGroupSize < parallelism) LaneControlDistribution.preserve(owner)
+      config.Verification {
+        assert(owner === (state === execute && stageIndex === entry.index.U), "MAC owner lost stage alignment")
+      }
+      owner
     }
+    owners -> ports
+  }
+  for ((mac, lane) <- sharedMacs.zipWithIndex) {
+    val owners = macOwners.map { case (select, ports) => select(lane / macGroupSize) -> ports(lane) }
     mac.io.xInput := Mux1H(owners.map { case (select, port) => select -> port.x })
     mac.io.yInput := Mux1H(owners.map { case (select, port) => select -> port.y })
     mac.io.first := Mux1H(owners.map { case (select, port) => select -> port.first })

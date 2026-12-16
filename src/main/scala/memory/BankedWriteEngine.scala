@@ -103,7 +103,9 @@ private[memory] class BankedWriteEngine(
       // Other slots prepare independently. Remaining still tracks physical
       // commits, so the refill bubble cannot retire or release a packet.
       val writePrepared = RegInit(VecInit(Seq.fill(slots)(false.B)))
-      val unissued = Reg(Vec(slots, Vec(parallelism, Bool())))
+      // Decode the destination once at admission. Each physical port owns
+      // only its reachable lanes and clears its own lowest pending bit.
+      val unissued = Reg(Vec(slots, Vec(parallelism, UInt(bankCount.W))))
       val preparingWrite = VecInit((0 until slots).map(s => writeUsed(s) && !writePrepared(s)))
       val consumed = Wire(Vec(parallelism, Vec(slots, Bool())))
       val captured = if (pipelinePlan.registerWriteCompletion) Some(Wire(Vec(parallelism, Bool()))) else None
@@ -115,39 +117,40 @@ private[memory] class BankedWriteEngine(
         }
       }
       for (bank <- 0 until parallelism) {
+        val firstLane = if (dualPortActivation) (bank % 2) * bankCount else 0
+        val portLanes = firstLane until firstLane + bankCount
+        val incoming = VecInit(portLanes.map { lane =>
+          val address = io.write.bits.address(lane)
+          io.write.bits.enable(lane) && address < capacity.U &&
+            banking.matchesPort(address, lane, bank, dualPortActivation)
+        }).asUInt
         val candidates = (0 until slots).map { slot =>
-          val writeCandidateValid = RegInit(false.B)
-          val writeCandidateAddress = Reg(UInt(math.max(1, log2Ceil(capacity)).W))
-          val writeCandidateData = Reg(SInt(dataWidth.W))
-          val writeCandidateLane = Reg(UInt(math.max(1, log2Ceil(parallelism)).W))
+          val lanes = unissued(slot)(bank)
+          // A single decrement separates the lowest set bit from all
+          // remaining lanes. Both masks are zero for an empty port.
+          val decremented = lanes - 1.U
+          val chosen = lanes & ~decremented
+          val rest = lanes & decremented
+          // The snapshot is stable until consumption. Recompute its payload
+          // locally every clock, with writePrepared gating use after a refill.
+          // Last is payload too and is ignored for invalid ports.
+          val writeCandidateValid = RegNext(lanes.orR, false.B)
+          val writeCandidateLane = RegNext(OHToUInt(chosen).pad(log2Ceil(parallelism)) | firstLane.U)
+          val writeCandidateAddress = RegNext(Mux1H(chosen.asBools, portLanes.map(writes(slot).address(_))))
+          val writeCandidateData = RegNext(Mux1H(chosen.asBools, portLanes.map(writes(slot).data(_))))
           val writeCandidateLast = if (pipelinePlan.registerWriteCompletion)
-            Some(RegInit(false.B).suggestName("writeCandidateLast")) else None
-          val lanes = VecInit((0 until parallelism).map { lane =>
-            unissued(slot)(lane) && banking.matchesPort(writes(slot).address(lane), lane, bank, dualPortActivation)
-          })
-          val chosen = PriorityEncoderOH(lanes.asUInt)
-          when(preparingWrite(slot)) {
-            writeCandidateValid := lanes.asUInt.orR
-            writeCandidateLane := OHToUInt(chosen)
-            writeCandidateAddress := Mux1H(chosen.asBools, writes(slot).address)
-            writeCandidateData := Mux1H(chosen.asBools, writes(slot).data)
-            // All ports co-capture their final-lane status from the same
-            // registered reservation snapshot, including empty ports.
-            writeCandidateLast.foreach(_ := !(lanes.asUInt & ~chosen).orR)
-          }
-          for (lane <- 0 until parallelism) {
-            when(consumed(bank)(slot) && writeCandidateLane === lane.U) {
-              unissued(slot)(lane) := false.B
-            }
-          }
-          when(io.write.fire && writeTail === slot.U) { writeCandidateValid := false.B }
+            Some(RegNext(!rest.orR).suggestName("writeCandidateLast")) else None
+          when(consumed(bank)(slot)) { unissued(slot)(bank) := rest }
+          // Full-queue replacement wins over any earlier reservation update.
+          when(io.write.fire && writeTail === slot.U) { unissued(slot)(bank) := incoming }
           Verification {
             when(writePrepared(slot) && writeCandidateValid && running) {
               assert(writeUsed(slot) && writePrepared(slot), "Write candidate lost slot ownership")
-              assert(unissued(slot)(writeCandidateLane) && remaining(slot)(writeCandidateLane),
+              val localLane = writeCandidateLane(banking.bankBits - 1, 0)
+              assert(lanes(localLane) && remaining(slot)(writeCandidateLane),
                 "Write candidate was already reserved or committed")
               writeCandidateLast.foreach { last =>
-                assert(last === !(lanes.asUInt & ~UIntToOH(writeCandidateLane, parallelism)).orR,
+                assert(last === !(lanes & ~UIntToOH(localLane, bankCount)).orR,
                   "Write candidate completion metadata is stale")
               }
             }
@@ -182,14 +185,7 @@ private[memory] class BankedWriteEngine(
           }
         }
       }
-      // Packet replacement wins over successor preparation/reservation when
-      // a full queue retires and accepts on the same edge. No input bypass.
-      when(io.write.fire) {
-        writePrepared(writeTail) := false.B
-        for (lane <- 0 until parallelism) {
-          unissued(writeTail)(lane) := io.write.bits.enable(lane) && io.write.bits.address(lane) < capacity.U
-        }
-      }
+      when(io.write.fire) { writePrepared(writeTail) := false.B }
     } else for (bank <- 0 until parallelism) {
       val candidates = VecInit((0 until parallelism).map { lane =>
         val inFlight = commandValid(bank) && commandSlot === selectionHead && commandLane(bank) === lane.U

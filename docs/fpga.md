@@ -11,7 +11,7 @@ for clock/constraint problems.
 | Part | `xc7a200tfbv484-2` |
 | Clock | W19, 50 MHz input → PLL-generated 100 MHz |
 | Reset | Y19, active low |
-| UART | RX W17, TX V17, default 115200 baud |
+| UART | RX W17, TX V17, default 5000000 baud |
 
 ## Verification commands and preparation
 
@@ -141,8 +141,13 @@ a stubbed Tcl receipt check; none establishes a new physical inference run.
 Autodetection requires exactly one CH340 VID:PID `1A86:7523`; zero/multiple matches
 fail and Digilent serial interfaces are excluded. Override with
 `UART_PORT=/dev/cu.usbserial-140 UART_TIMEOUT=30` on a verification command.
-`UART_BAUD` defaults to `FPGA_BAUD_RATE=115200`; full workflows use that baud for
+`UART_BAUD` defaults to `FPGA_BAUD_RATE=5000000`; full workflows use that baud for
 host and elaboration. `FPGA_STAGE_TIMEOUT=7200` bounds full-workflow stages.
+At 100 MHz the UART uses 20 clocks per bit. Use a USB-to-UART adapter and
+driver that support 5 Mbaud. Port autodetection does not check speed support.
+For slower adapters, set `FPGA_BAUD_RATE=115200` on both build and verification
+commands, or choose another supported rate.
+
 An existing image must match baud/model. The unframed protocol cannot identify
 running model/P/bitstream: standalone reports label them requested and use
 `EXTERNAL_UNKNOWN` programming identity without asserted bitstream hash. Their
@@ -171,6 +176,11 @@ old firmware without metadata fails as incomplete. Tensor/metadata share one
 timeout; missing/truncated metadata or bytes after N+8 fail. `events.jsonl`
 separates `model_output`, `cycle_count`, `after_response`; raw captures remain.
 `scripts/fpga_uart.py` prints tensor and cycles separately even on numerical mismatch.
+Use `--output result.hex` to save the actual tensor after a complete response,
+one two-digit HEX byte per line in UART order, excluding the cycle count.
+The file must be new. A mismatch with `--expected` still saves the actual tensor
+and exits with status 1. You can combine `--output` with `--trace`. Raw
+`--diagnostic` captures do not decode a tensor and cannot use `--output`.
 
 `ModelTop` counts in the model/UART execution domain (Mini: 100 MHz):
 
@@ -195,7 +205,7 @@ after interruption; protocol faults latch until reset. The counter saturates at
 Instrumentation costs 133 source register bits (64 counter + 2 status + 64 UART
 snapshot/shift + 3 byte index), saturating increment and byte selection/control,
 with no inference pipeline stage. Eight extra 8N1 characters cost nominally
-80/baud seconds (~0.694 ms at 115200), plus existing inter-character gaps.
+80/baud seconds (16 µs at 5000000), plus existing inter-character gaps.
 These are RTL-level costs; physical resources/timing require a matching build.
 
 ## Build identity, ordering and programming

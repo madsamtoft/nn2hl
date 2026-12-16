@@ -119,6 +119,82 @@ class ParallelExecutionSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
   private val q = QuantizedTensorSpec("input", "int8", 8, true, 1.0, 0)
+  it should "isolate shared requantization ready and retain the first stalled packet" in {
+    class SkidHarness extends Module {
+      val io = IO(new TensorStreamIO(1, 8, 8))
+      io.out <> stream.TensorStream.skid(io.in)
+    }
+    test(new SkidHarness).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+      def tick(x: Int, ready: Boolean, admit: Boolean, expected: Int): Unit = {
+        dut.io.in.valid.poke(true.B)
+        dut.io.in.bits.data(0).poke(x.S)
+        dut.io.in.bits.laneValid(0).poke((x != 3).B)
+        dut.io.in.bits.last.poke((x == 2).B)
+        dut.io.out.ready.poke(ready.B)
+        dut.io.in.ready.expect(admit.B)
+        dut.io.out.valid.expect(true.B)
+        dut.io.out.bits.data(0).expect(expected.S)
+        dut.io.out.bits.laneValid(0).expect((expected != 3).B)
+        dut.io.out.bits.last.expect((expected == 2).B)
+        dut.clock.step()
+      }
+      tick(1, true, true, 1)
+      tick(2, false, true, 2)
+      tick(3, false, false, 2)
+      tick(3, true, false, 2)
+      tick(3, true, true, 3)
+      tick(4, false, true, 4)
+      dut.io.in.valid.poke(false.B)
+      dut.reset.poke(true.B)
+      dut.clock.step()
+      dut.reset.poke(false.B)
+      dut.io.out.valid.expect(false.B)
+      tick(5, true, true, 5)
+    }
+  }
+
+  it should "share requantizers across stages while keeping consecutive conversions independent" in {
+    val shape = Seq(1, 1, 7)
+    val wide = q.copy(tensor = "wide", bits = 16, dataType = "int16", zeroPoint = -5)
+    val narrow = q.copy(tensor = "narrow", zeroPoint = 3)
+    val nodes = Seq(
+      RequantizeNode("expand", "input", wide, RequantizationParams(2.0), -2),
+      RequantizeNode("reduce", "wide", narrow, RequantizationParams(0.25), -5),
+      MaxPoolNode("pool", narrow, narrow.copy(tensor = "pooled"), shape,
+        MaxPoolAttributes(Seq(1, 1), Seq(0, 0, 0, 0), Seq(1, 1))),
+      RequantizeNode("scale", "pooled", q.copy(tensor = "scaled", zeroPoint = 7), RequantizationParams(1.5), 3),
+      RequantizeNode("tail", "scaled", q.copy(tensor = "output"), RequantizationParams(2.0), 7))
+    val model = new QuantizedModel("shared_requant", "test", ParameterFormat("twos_complement", 1),
+      Seq(ModelPort("input", 1 +: shape, "int8", None)),
+      Seq(ModelPort("output", 1 +: shape, "int8", Some("output"))), nodes,
+      Map("input" -> QuantizationParams(1.0, -2, "int8")), Map.empty)
+    val p = 2
+    val plan = SchedulingPlan.build(model, chainOperators = true)
+    val groups = RequantizeSharing.groups(plan.stages, p)
+    assert(groups.map(_.map(s => (s.stage, s.lane, s.index))) == (for {
+      lane <- 0 until p
+      ordinal <- 0 until 2
+    } yield Seq((0, lane, ordinal), (1, lane, ordinal + 1))))
+    test(new BankedModelExecutor(model, p, NumericalPrecision.Default, chainOperators = true,
+      dualPortActivation = true, pipelining = true)).withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
+      assert(dut.sharedRequantizers.size == 2 * p)
+      dut.io.in.valid.poke(false.B)
+      dut.io.out.ready.poke(false.B)
+      dut.clock.step()
+      val values = Seq(-128, -127, -9, -1, 3, 125, 127).map(BigInt(_))
+      for (input <- Seq(values, values.reverse)) {
+        val expected = input.map { x =>
+          val reduced = divideRoundEven(x + 2, 2)
+          val scaled = clampSigned(divideRoundEven(reduced * 3, 2) + 7, 8)
+          clampSigned((scaled - 7) * 2, 8)
+        }
+        sendTensor(dut.clock, dut.io.in, input)
+        receiveTensor(dut.clock, dut.io.out, expected, 1000, "shared requantization")
+        dut.clock.step(3)
+      }
+    }
+  }
+
   private def fixture(pool: Boolean, tiny: Boolean = false): QuantizedModel = {
     val shape = if (pool) Seq(3, 5, 7) else Seq(if (tiny) 1 else 257)
     val poolShape = Seq(3, 3, 7)

@@ -14,7 +14,7 @@ object InputQuantizerSynthesis extends App {
   Files.createDirectories(root)
   Files.write(root.resolve("input-config.json"), config.getBytes(StandardCharsets.UTF_8))
   for ((mode, lut) <- Seq("quantized" -> None, "raw-uint8" -> table)) {
-    (new ChiselStage).emitSystemVerilog(new TensorUartBridge(784, 10, 1, 100000000, 115200, lut),
+    (new ChiselStage).emitSystemVerilog(new TensorUartBridge(784, 10, 1, 100000000, top.FPGATop.DefaultBaudRate, lut),
       Array("--target-dir", root.resolve(mode).toString))
   }
 }

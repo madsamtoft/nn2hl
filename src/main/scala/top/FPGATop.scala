@@ -7,7 +7,11 @@ import fpga.TensorUartBridge
 import model.ModelLoader
 import generator.SchedulingPlan
 
-class FPGATop(modelName: String, parallelism: Int, clockFrequencyHz: Int = 100000000, baudRate: Int = 115200,
+object FPGATop {
+  val DefaultBaudRate = 5000000
+}
+
+class FPGATop(modelName: String, parallelism: Int, clockFrequencyHz: Int = 100000000, baudRate: Int = FPGATop.DefaultBaudRate,
               precision: NumericalPrecision = NumericalPrecision.fromSystemProperties,
               inputTable: Option[Seq[Int]] = None) extends RawModule {
   require(parallelism > 0, "Parallelism must be positive")

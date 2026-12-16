@@ -979,7 +979,7 @@ def arguments(argv=None):
     parser.add_argument('--samples', type=Path, help='Paired MNIST directory from generate_digits')
     parser.add_argument('--parallelisms', nargs='+', type=int, default=[1])
     parser.add_argument('--port')
-    parser.add_argument('--baud', type=int, default=115200)
+    parser.add_argument('--baud', type=int, default=host.DEFAULT_BAUD)
     parser.add_argument('--timeout', type=float, default=30)
     parser.add_argument('--guard', type=float, default=.15)
     parser.add_argument('--stage-timeout', type=float, default=7200)
