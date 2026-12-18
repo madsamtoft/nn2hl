@@ -55,7 +55,7 @@ and trains the two logits with cross-entropy.
 make train-onnx MODEL=sms_cnn EPOCHS=1
 make reference-only MODEL=sms_cnn REFERENCE_SEED=42
 make test-model MODEL=sms_cnn PARALLELISM=1
-make test-model MODEL=sms_cnn PARALLELISM=2 DUALPORT=true PIPELINING=1
+make test-model MODEL=sms_cnn PARALLELISM=2 DUALPORT=1 PIPELINING=1
 ```
 
 The first two commands produce the exported model and integer reference vectors.

@@ -8,9 +8,9 @@ Usage: ./fpga_test_sweep.sh [MAKE_VARIABLE=value ...]
 
 Environment (space-separated lists):
   MODELS         Default: "mnist small_resnet gan simple_mnist mlp denoising_cnn housing_mlp sms_cnn"
-  PARALLELISMS   Default: "1 2 4 8 16 32"
-  DUALPORTS      Default: "true" (true/P=1 is skipped)
-  PIPELININGS    Default: "0"
+  PARALLELISMS   Default: "32 16 8 4 2 1"
+  DUALPORTS      Default: "1 0" (DUALPORT=1 is skipped at P=1)
+  PIPELININGS    Default: "1 0"
   LOG_DIR        New output directory; default: logs/fpga_test_sweep_<timestamp>_<id>
 
 Uses make fpga-verify-existing, which programs
@@ -45,7 +45,7 @@ done
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 read -r -a models <<< "${MODELS-mnist small_resnet gan simple_mnist mlp denoising_cnn housing_mlp sms_cnn}"
 read -r -a parallelisms <<< "${PARALLELISMS-32 16 8 4 2 1}"
-read -r -a dualports <<< "${DUALPORTS-true false}"
+read -r -a dualports <<< "${DUALPORTS-1 0}"
 read -r -a pipelinings <<< "${PIPELININGS-1 0}"
 
 (( ${#models[@]} )) || die "No models selected"
@@ -57,7 +57,7 @@ for p in "${parallelisms[@]}"; do
     [[ $p =~ ^[1-9][0-9]{0,8}$ ]] && (( (p & (p - 1)) == 0 )) || die "Parallelism must be a positive power of two: $p"
 done
 for dualport in "${dualports[@]}"; do
-    [[ $dualport == true || $dualport == false ]] || die "Invalid dualport value: $dualport"
+    [[ $dualport == 1 || $dualport == 0 ]] || die "Invalid dualport value: $dualport"
 done
 for pipelining in "${pipelinings[@]}"; do
     [[ $pipelining == 0 || $pipelining == 1 ]] || die "Invalid pipelining value: $pipelining"
@@ -97,7 +97,7 @@ for model in "${models[@]}"; do
         for dualport in "${dualports[@]}"; do
             for pipelining in "${pipelinings[@]}"; do
                 name="${model}_p${p}_dualport${dualport}_pipeline${pipelining}"
-                if [[ $dualport == true && $p == 1 ]]; then
+                if [[ $dualport == 1 && $p == 1 ]]; then
                     printf '=== %s: SKIPPED (dualport requires P>=2) ===\n' "$name" | tee -a "$SUMMARY"
                     printf '%s\t%s\t%s\t%s\tSKIPPED\t-\t0\t-\t-\n' "$model" "$p" "$dualport" "$pipelining" >> "$TABLE"
                     printf '| %s | %s | %s | %s | SKIPPED | 0 | P=1 has no dual-port mode |\n' "$model" "$p" "$dualport" "$pipelining" >> "$REPORT"

@@ -54,8 +54,8 @@ endif
 # for compilation/model simulation, including configurations in physical sweeps.
 compile-model test-model test-nodes: check-dualport
 check-dualport:
-	@if [ "$(DUALPORT):$(PARALLELISM)" = "true:1" ]; then \
-		echo "DUALPORT=true requires power-of-two PARALLELISM>=2" >&2; exit 1; \
+	@if [ "$(DUALPORT):$(PARALLELISM)" = "1:1" ]; then \
+		echo "DUALPORT=1 requires power-of-two PARALLELISM>=2" >&2; exit 1; \
 	fi
 
 train:
@@ -187,7 +187,7 @@ help:
 	@echo "  reference-only             Generate references from existing artifacts"
 	@echo "  compile-model              Generate FPGA RTL from existing artifacts"
 	@echo "  PIPELINING=0|1             Automatic architectural pipelining (default 0)"
-	@echo "  DUALPORT=true PARALLELISM=2  Dual-port activation RAM and paired Conv parameter ROMs (default false)"
+	@echo "  DUALPORT=0|1               Dual-port activation RAM and paired Conv parameter ROMs (default 0, requires P>=2 when enabled)"
 	@echo "  test-model / test-nodes     Verify existing artifacts and reference vectors"
 	@echo "  test-operators             Run operator suites without training"
 	@echo "  test / test-single / verify  Train/extract/reference and verify a model"

@@ -5,6 +5,25 @@ import org.scalatest.flatspec.AnyFlatSpec
 
 class MemoryPipeliningSpec extends AnyFlatSpec {
   behavior of "structural memory pipeline selection"
+  it should "accept only binary dual-port property values and default to disabled" in {
+    val key = "nn2hl.dualPortActivation"
+    val saved = sys.props.remove(key)
+    try {
+      assert(!config.HardwareConfig.dualPortEnabled)
+      for (value <- Seq("0", "1")) {
+        sys.props(key) = value
+        assert(config.HardwareConfig.dualPortEnabled == (value == "1"))
+      }
+      for (value <- Seq("true", "false", "2", "")) {
+        sys.props(key) = value
+        intercept[IllegalArgumentException] { config.HardwareConfig.dualPortEnabled }
+      }
+    } finally {
+      sys.props.remove(key)
+      saved.foreach(value => sys.props(key) = value)
+    }
+  }
+
   it should "add write delivery and topology-local lane controls only at high parallelism" in {
     for (p <- Seq(1, 2, 4, 8, 16, 32, 64); enabled <- Seq(false, true)) {
       val plan = MemoryPipelining.architecturalPlan(enabled, p, Seq(p, 1))

@@ -105,11 +105,7 @@ object MemoryPipelining {
     // replication; the start pulse must advance with active/running controls.
     StageControlPlan(enable && instances.size > 1 && instances.map(_.toLong).sum > 128L, instances)
   }
-  def enabled: Boolean = sys.props.getOrElse("nn2hl.pipelining", "0") match {
-    case "0" => false
-    case "1" => true
-    case value => throw new IllegalArgumentException(s"nn2hl.pipelining must be 0 or 1: $value")
-  }
+  def enabled: Boolean = HardwareConfig.binaryProperty("nn2hl.pipelining")
   case class Plan(registerEligibility: Boolean, estimatedLevels: Int,
                   registerWriteCommand: Boolean = false, registerResponse: Boolean = false,
                   completionLevels: Int = 0, registerWriteEligibility: Boolean = false,

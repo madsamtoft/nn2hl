@@ -21,7 +21,7 @@ make verify-uart MODEL=mnist
 
 # Program an existing accepted build, then test all existing trusted vectors.
 # No training, extraction, reference generation, elaboration or FPGA build.
-make fpga-verify-existing MODEL=mnist PARALLELISM=4 DUALPORT=true PIPELINING=0
+make fpga-verify-existing MODEL=mnist PARALLELISM=4 DUALPORT=1 PIPELINING=0
 
 # Prepare missing data, build/check, program SRAM, verify one configuration.
 make fpga-verify MODEL=mnist PARALLELISM=4
@@ -56,11 +56,11 @@ Recovery reloads the same validated bitstream using `fpga-program-only`.
 For an explicitly requested sequential SRAM campaign using existing builds:
 
 ```bash
-# Defaults match model_sweep.sh: all six models, P=2/4/8/16/32, dual-port, PIPELINING=0.
+# Defaults cover both DUALPORT and PIPELINING settings. DUALPORT=1 skips P=1.
 ./fpga_test_sweep.sh UART_PORT=/dev/ttyUSB0
 
 # Select just the builds to test; both base and quantized model names work.
-MODELS="mnist small_resnet" PARALLELISMS="2 4" DUALPORTS=true PIPELININGS="0 1" \
+MODELS="mnist small_resnet" PARALLELISMS="2 4" DUALPORTS=1 PIPELININGS="0 1" \
   ./fpga_test_sweep.sh UART_PORT=/dev/ttyUSB0 FPGA_RECOVERIES=0
 ```
 
@@ -349,13 +349,13 @@ make test-model MODEL=simple_mnist TEST_VECTORS=1 PARALLELISM=2 PIPELINING=0
 make test-model MODEL=simple_mnist TEST_VECTORS=1 PARALLELISM=4 PIPELINING=0
 make test-model MODEL=simple_mnist TEST_VECTORS=1 PARALLELISM=4 PIPELINING=1
 NN2HL_MODEL_REPEATS=2 make test-model MODEL=simple_mnist TEST_VECTORS=1 \
-  PARALLELISM=16 DUALPORT=true PIPELINING=1
+  PARALLELISM=16 DUALPORT=1 PIPELINING=1
 
 # Complete saved MNIST cohort at P32, plus every expanded node.
 # ModelTopTest repeats the cohort twice without reset. Nodes use integer references.
 mnist_vectors=$(.venv/bin/python -c 'import json; m=json.load(open("verification/vectors/mnist_int8/reference.json")); n=len(m["test_indices"]); assert m["test_indices"] == list(range(n)); print(n)')
 NN2HL_MODEL_REPEATS=2 make test-model test-nodes MODEL=mnist \
-  PARALLELISM=32 DUALPORT=true PIPELINING=1 TEST_VECTORS="$mnist_vectors" \
+  PARALLELISM=32 DUALPORT=1 PIPELINING=1 TEST_VECTORS="$mnist_vectors" \
   REFERENCE_SOURCE=integer REQUANTIZE_FRACTIONAL_BITS=32 SOFTMAX_FRACTIONAL_BITS=24
 ```
 
@@ -376,7 +376,7 @@ failures=0
 for p in 16 32; do
   for pipeline in 0 1; do
     make fpga-synth fpga-build MODEL=mnist PARALLELISM="$p" \
-      DUALPORT=true PIPELINING="$pipeline" \
+      DUALPORT=1 PIPELINING="$pipeline" \
       FPGA_PART=xc7a200tfbv484-2 FPGA_FAIL_TIMING=1 \
       REQUANTIZE_FRACTIONAL_BITS=32 SOFTMAX_FRACTIONAL_BITS=24 \
       FPGA_RTL_DIR="$comparison/p$p/pipeline$pipeline/rtl" \
@@ -387,7 +387,7 @@ done
 (exit "$failures")
 
 # Optional P64 structural/physical exploration; no assertion of device support.
-make fpga-synth fpga-build MODEL=mnist PARALLELISM=64 DUALPORT=true PIPELINING=1 \
+make fpga-synth fpga-build MODEL=mnist PARALLELISM=64 DUALPORT=1 PIPELINING=1 \
   FPGA_PART=xc7a200tfbv484-2 FPGA_FAIL_TIMING=1 \
   REQUANTIZE_FRACTIONAL_BITS=32 SOFTMAX_FRACTIONAL_BITS=24 \
   FPGA_RTL_DIR="$comparison/p64/pipeline1/rtl" \
@@ -415,7 +415,7 @@ make -j4 fpga-build fpga-gui MODEL=mnist PARALLELISM=4
 All board commands select
 `vivado/build/<quantized-model>/p<P>/xc7a200tfbv484-2/ShengtengMiniTop/board/project/nn_<quantized-model>.xpr`;
 RTL is in `generated/fpga/<quantized-model>/p<P>/`. Model/P isolate projects despite
-shared basenames. `DUALPORT=true` uses `p<P>-dual/` in both paths.
+shared basenames. `DUALPORT=1` uses `p<P>-dual/` in both paths.
 `FPGA_BUILD_ROOT`/`FPGA_RTL_DIR` allow other repository-local destinations;
 build roots must lie below `vivado/build/` or `build/`.
 
@@ -487,7 +487,7 @@ invalidates project reuse, so use a separate generated build root to retain
 failure evidence. The selected timing-first candidate requires it:
 
 ```bash
-make fpga-build MODEL=small_resnet PARALLELISM=16 DUALPORT=true PIPELINING=1 \
+make fpga-build MODEL=small_resnet PARALLELISM=16 DUALPORT=1 PIPELINING=1 \
   FPGA_POST_ROUTE_PHYS_OPT=1 FPGA_THREADS=2 \
   FPGA_RTL_DIR=build/timing-first-production/rtl \
   FPGA_BUILD_ROOT=build/timing-first-production/fpga

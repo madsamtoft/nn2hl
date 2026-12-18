@@ -35,7 +35,7 @@ class ParallelSchedulerMetrics(capacity: Int, parallelism: Int) extends Bundle {
 class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
                           precision: NumericalPrecision, chainOperators: Boolean = SchedulingPlan.chainingEnabled,
                           eliminateViews: Boolean = SchedulingPlan.viewsEnabled,
-                          dualPortActivation: Boolean = sys.props.get("nn2hl.dualPortActivation").exists(_.toBoolean),
+                          dualPortActivation: Boolean = config.HardwareConfig.dualPortEnabled,
                           pipelining: Boolean = config.MemoryPipelining.enabled) extends Module {
   require(parallelism > 0 && isPow2(parallelism))
   val plan = SchedulingPlan.build(model, chainOperators, eliminateViews)

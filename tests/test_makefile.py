@@ -165,7 +165,7 @@ class MakefileTest(unittest.TestCase):
 
     def test_dualport_reaches_elaboration_tests_and_rtl_cache(self):
         for target in ('compile-model', 'fpga-project', 'test-model'):
-            for value in ('false', 'true'):
+            for value in ('0', '1'):
                 with self.subTest(target=target, value=value):
                     result = self.run_make('-n', target, 'PARALLELISM=4', f'DUALPORT={value}')
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -174,12 +174,12 @@ class MakefileTest(unittest.TestCase):
                         self.assertIn(f'--dualport {value}', result.stdout)
         result = self.run_make('-n', 'compile-model', 'PARALLELISM=4')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertIn('-Dnn2hl.dualPortActivation=false', result.stdout)
-        self.assertIn('--dualport false', result.stdout)
+        self.assertIn('-Dnn2hl.dualPortActivation=0', result.stdout)
+        self.assertIn('--dualport 0', result.stdout)
 
     def test_dualport_selects_separate_rtl_and_project_paths(self):
         for target in ('fpga-project', 'fpga-gui-only', 'fpga-project-check', 'fpga-program-only'):
-            for value, suffix in (('false', ''), ('true', '-dual')):
+            for value, suffix in (('0', ''), ('1', '-dual')):
                 with self.subTest(target=target, value=value):
                     result = self.run_make('-n', target, 'QUANT_MODEL=mnist_int8',
                                            'PARALLELISM=8', f'DUALPORT={value}')
@@ -187,16 +187,16 @@ class MakefileTest(unittest.TestCase):
                     self.assertIn(f'vivado/build/mnist_int8/p8{suffix}/', result.stdout)
                     if target != 'fpga-program-only':
                         self.assertIn(f'generated/fpga/mnist_int8/p8{suffix}/', result.stdout)
-        result = self.run_make('-n', 'fpga-project', 'PARALLELISM=8', 'DUALPORT=true',
+        result = self.run_make('-n', 'fpga-project', 'PARALLELISM=8', 'DUALPORT=1',
                                'FPGA_RTL_DIR=generated/custom-rtl/', 'FPGA_BUILD_ROOT=build/custom-vivado')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('generated/custom-rtl/', result.stdout)
         self.assertIn('build/custom-vivado/board', result.stdout)
         self.assertNotIn('p8-dual/', result.stdout)
 
-    def test_dualport_rejects_invalid_boolean_and_scalar_parallelism(self):
-        for options, message in ((('DUALPORT=yes',), 'DUALPORT must be true or false'),
-                                 (('DUALPORT=true', 'PARALLELISM=1'), 'PARALLELISM>=2')):
+    def test_dualport_rejects_invalid_flag_and_scalar_parallelism(self):
+        for options, message in ((('DUALPORT=true',), 'DUALPORT must be 0 or 1'),
+                                 (('DUALPORT=1', 'PARALLELISM=1'), 'PARALLELISM>=2')):
             with self.subTest(options=options):
                 result = self.run_make('compile-model', *options)
                 self.assertNotEqual(result.returncode, 0)
@@ -304,10 +304,10 @@ Path(os.environ['MAKE_STUB_LOG']).write_text(json.dumps({k: os.environ.get(k) fo
 ''')
         for target in ('fpga-verify', 'fpga-sweep'):
             result = self.run_make(target, 'EPOCHS=2', 'BATCH_SIZE=7', 'LEARNING_RATE=0.005',
-                                   'DEVICE=cpu', 'PARALLELISM=4', 'DUALPORT=true')
+                                   'DEVICE=cpu', 'PARALLELISM=4', 'DUALPORT=1')
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(self.records(), [dict(PYTHON=self.python_command,
-                             BATCH_SIZE='7', EPOCHS='2', LEARNING_RATE='0.005', DEVICE='cpu', DUALPORT='true')])
+                             BATCH_SIZE='7', EPOCHS='2', LEARNING_RATE='0.005', DEVICE='cpu', DUALPORT='1')])
 
     def vivado_stage_stub(self):
         (self.directory / 'vivado/Makefile').write_text('''include vivado/config.mk

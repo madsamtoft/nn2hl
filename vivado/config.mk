@@ -3,7 +3,7 @@ VIVADO_DIR ?= vivado
 MODEL ?= simple_mnist
 QUANT_MODEL ?= $(if $(filter %_int8,$(MODEL)),$(MODEL),$(if $(filter gan,$(MODEL)),gan_generator_int8,$(MODEL)_int8))
 PARALLELISM ?= 1
-DUALPORT ?= false
+DUALPORT ?= 0
 PIPELINING ?= 0
 ifneq ($(PIPELINING),0)
 ifneq ($(PIPELINING),1)
@@ -15,9 +15,9 @@ PYTHON ?= python3
 # Load overrides before deriving the selected profile's paths and clocking.
 -include $(VIVADO_DIR)/local.mk
 
-ifneq ($(DUALPORT),true)
-ifneq ($(DUALPORT),false)
-$(error DUALPORT must be true or false)
+ifneq ($(DUALPORT),1)
+ifneq ($(DUALPORT),0)
+$(error DUALPORT must be 0 or 1)
 endif
 endif
 
@@ -46,7 +46,7 @@ $(error Mini requires FPGA_CLOCKING=1 CLOCK_INPUT_MHZ=50 CLOCK_OUTPUT_MHZ=100 CL
 endif
 
 # Keep scalar and dual-port RTL/projects separate; explicit paths still win.
-FPGA_RTL_DIR ?= generated/fpga/$(QUANT_MODEL)/p$(PARALLELISM)$(if $(filter true,$(DUALPORT)),-dual)$(if $(filter 1,$(PIPELINING)),-pipeline)/
+FPGA_RTL_DIR ?= generated/fpga/$(QUANT_MODEL)/p$(PARALLELISM)$(if $(filter 1,$(DUALPORT)),-dual)$(if $(filter 1,$(PIPELINING)),-pipeline)/
 FPGA_PARAMETER_DIR ?= artifacts/$(QUANT_MODEL)
 FPGA_WRAPPER_DIR ?= $(VIVADO_DIR)/rtl
 FPGA_XDC_DIR ?= $(VIVADO_DIR)/constraints/
@@ -55,7 +55,7 @@ ifeq ($(patsubst %/,%,$(FPGA_XDC_DIR)),$(VIVADO_DIR)/constraints)
 $(error FPGA_PART=$(FPGA_PART) requires an explicit FPGA_XDC_DIR for the actual board)
 endif
 endif
-FPGA_BUILD_ROOT ?= $(VIVADO_DIR)/build/$(QUANT_MODEL)/p$(PARALLELISM)$(if $(filter true,$(DUALPORT)),-dual)$(if $(filter 1,$(PIPELINING)),-pipeline)/$(FPGA_PART)/$(FPGA_TOP)
+FPGA_BUILD_ROOT ?= $(VIVADO_DIR)/build/$(QUANT_MODEL)/p$(PARALLELISM)$(if $(filter 1,$(DUALPORT)),-dual)$(if $(filter 1,$(PIPELINING)),-pipeline)/$(FPGA_PART)/$(FPGA_TOP)
 FPGA_PROJECT_FILE = $(FPGA_BUILD_ROOT)/board/project/$(FPGA_PROJECT).xpr
 FPGA_MESSAGE_DIR ?= $(FPGA_BUILD_ROOT)/messages
 FPGA_RUNTIME ?= $(if $(filter Darwin,$(shell uname -s)),docker,$(if $(findstring microsoft,$(shell uname -r | tr A-Z a-z)),wsl,native))

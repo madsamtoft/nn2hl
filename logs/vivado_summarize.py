@@ -99,7 +99,7 @@ def simulations(directory):
                     model = re.search(r'\bQUANT_MODEL=(\S+)', command)
                     if not model:
                         continue
-                    key = (model[1], int(row['parallelism']), row['dualport'] == 'true',
+                    key = (model[1], int(row['parallelism']), {'0': 0, '1': 1, 'false': 0, 'true': 1}[row['dualport']],
                            int(row['pipelining']))
                     values = MEASUREMENT.findall(stream.read()) if row['status'] == 'PASSED' else []
                     results[key] = dict(sim_log=log, sim_cycles=cycle_value(values) if values else row['status'],
@@ -147,7 +147,7 @@ def add_verification(row, path, receipt, reports):
 
 def summarize(board, key, simulations, verified):
     model, p, dual, pipeline = key
-    row = dict(model=model, parallelism=p, dualport=dual, pipeline=pipeline,
+    row = dict(model=model, parallelism=p, dualport=int(dual), pipeline=pipeline,
                part=board.parent.parent.name, top=board.parent.name, board=board)
     row.update(simulations.get(key, {}))
     reports = board / 'reports'
@@ -213,7 +213,7 @@ def markdown(rows, output, root):
              'Simulation matches the quantized model name and configuration only. '
              'The latest matching sweep by directory name is used.', '']
     for (p, dual, pipeline, part, top), group in groupby(rows, configuration):
-        lines += [f"## P={p}, DUALPORT={str(dual).lower()}, PIPELINING={pipeline} · {part} · {top}", '',
+        lines += [f"## P={p}, DUALPORT={dual}, PIPELINING={pipeline} · {part} · {top}", '',
                   '| Model | Build | Resources | LUTs | FFs | BRAM tiles | DSPs | WNS (ns) | WHS (ns) | MHz | FPGA cycles | ms | FPGA passed | Mismatches | Sim cycles | Sim vectors |',
                   '| --- | --- | --- |' + ' ---: |' * 13]
         notes = []

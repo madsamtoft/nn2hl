@@ -207,29 +207,29 @@ long time; start it intentionally.
 
 ## Optional dual-port activation memory
 
-If needed, enable true dual-port activation memory with `DUALPORT=true`:
+If needed, enable true dual-port activation memory with `DUALPORT=1`:
 
 ```bash
-make compile-model QUANT_MODEL=simple_mnist_int8 PARALLELISM=2 DUALPORT=true
-make fpga-project QUANT_MODEL=simple_mnist_int8 PARALLELISM=2 DUALPORT=true
+make compile-model QUANT_MODEL=simple_mnist_int8 PARALLELISM=2 DUALPORT=1
+make fpga-project QUANT_MODEL=simple_mnist_int8 PARALLELISM=2 DUALPORT=1
 ```
 
-The default is `DUALPORT=false`: P scalar banks per
-ping-pong buffer. Setting it to `true` uses P/2 true dual-port banks per buffer
+The default is `DUALPORT=0`: P scalar banks per
+ping-pong buffer. Setting it to `1` uses P/2 true dual-port banks per buffer
 while preserving the two-buffer ownership. This option requires power-of-two
 P>=2 (for example, `PARALLELISM=2`, `4` or `8`); it does not apply to P=1.
 
-Use `DUALPORT=true` consistently for subsequent Make commands. Make forwards
-it as `-Dnn2hl.dualPortActivation=true` and tracks it in the RTL cache.
+Use `DUALPORT=1` consistently for subsequent Make commands. Make forwards
+it as `-Dnn2hl.dualPortActivation=1` and tracks it in the RTL cache.
 Dual-port outputs automatically use a `-dual` suffix on the parallelism directory.
-For `QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=true`, the locations are:
+For `QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=1`, the locations are:
 
 - RTL: `generated/fpga/mnist_int8/p8-dual/`
 - Project: `vivado/build/mnist_int8/p8-dual/xc7a200tfbv484-2/ShengtengMiniTop/board/project/nn_mnist_int8.xpr`
 
 Scalar outputs retain `p8/`. Explicit `FPGA_RTL_DIR` and `FPGA_BUILD_ROOT`
 overrides still take precedence. Older dual-port outputs in `p8/` are not moved;
-rerun `fpga-project` with `DUALPORT=true` to generate the separate project.
+rerun `fpga-project` with `DUALPORT=1` to generate the separate project.
 BRAM savings depend on tensor size and RAM packing; this option does not
 establish routed timing or physical-board support.
 

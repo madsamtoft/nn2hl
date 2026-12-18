@@ -38,7 +38,7 @@ class VivadoSummaryTest(unittest.TestCase):
     def test_synthesis_error_excludes_old_route(self):
         self.log.write_text('ERROR: [Synth 8-6058] assertion failed | net\nERROR: wait_on_runs failed\n')
         row, text = self.summarize()
-        self.assertIn('P=2, DUALPORT=true, PIPELINING=1', text)
+        self.assertIn('P=2, DUALPORT=1, PIPELINING=1', text)
         self.assertIn(r'assertion failed \| net', text)
         self.assertNotIn('wait_on_runs', text)
         self.assertEqual((row['status'], row['LUTs'], row['wns']), ('Synth failed', '', ''))
