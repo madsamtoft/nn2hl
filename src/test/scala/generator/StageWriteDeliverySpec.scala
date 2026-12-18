@@ -22,7 +22,7 @@ class StageWriteDeliverySpec extends AnyFlatSpec with ChiselScalatestTester {
   }
 
   it should "retain complete ordered packets through independent destination stalls and partial-mirror reset" in {
-    test(Verification.withEnabled(true) { new StageWriteDelivery(128, 4, 16) }) { dut =>
+    test(Verification.withEnabled(true) { new StageWriteDelivery(128, 4, 16, groupSize = 2) }) { dut =>
       dut.io.in.valid.poke(false.B)
       dut.io.primary.ready.poke(false.B); dut.io.skip.ready.poke(false.B)
       dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)

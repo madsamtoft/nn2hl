@@ -60,7 +60,7 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
       singleBuffer = true, singleBufferDepth = Some(depth)))
   }
   val writeDelivery = if (architecturalPlan.fabricWriteDepth > 0)
-    Some(Module(new StageWriteDelivery(plan.capacity, parallelism, plan.storageWidth))) else None
+    Some(Module(new StageWriteDelivery(plan.capacity, parallelism, plan.storageWidth, architecturalPlan.write.radix))) else None
   skip.foreach { memory =>
     memory.io.restart := state === restart
     memory.io.configure.valid := false.B
@@ -167,18 +167,25 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
   val macRequests = scala.collection.mutable.ArrayBuffer.empty[(StagePlan, Vec[SharedMacPort])]
   private val requantGroups = RequantizeSharing.groups(plan.stages, parallelism)
   private val sitesByStage = requantGroups.flatten.groupBy(_.stage)
+  // Split a large stage decode into shared upper branches and local
+  // one-hot leaves. State, index and accepted launch travel together.
+  private val stageTree = stageControlPlan.groups
+  private val stageRoots = stageTree.levels.dropRight(1).foldLeft(
+    Seq((stageIndex, state === launch, state === execute, launchAccepted))) { (parents, count) =>
+    Seq.tabulate(count) { i =>
+      val (index, launchPhase, executePhase, accepted) = parents(i / stageTree.radix)
+      def copy(flag: Bool): Bool = PipelineNetwork.preserve(RegNext(flag, false.B))
+      (PipelineNetwork.preserve(RegNext(index)), copy(launchPhase), copy(executePhase), copy(accepted))
+    }
+  }
   val stages = plan.stages.map { entry =>
     val selected = stageIndex === entry.index.U
-    val active = if (stageControlPlan.registered) {
-      val delayed = RegNext(selected && (state === launch || state === execute), false.B)
-      delayed.suggestName(s"stageActive_${entry.index}")
-      delayed
-    } else selected && (state === launch || state === execute)
-    val running = if (stageControlPlan.registered) {
-      val delayed = RegNext(selected && state === execute, false.B)
-      delayed.suggestName(s"stageRunning_${entry.index}")
-      delayed
-    } else selected && state === execute
+    val (index, launching, executing, accepted) = stageRoots(if (stageTree.active) entry.index / stageTree.radix else 0)
+    val local = index === entry.index.U
+    def control(value: Bool, name: String): Bool =
+      if (stageTree.active) RegNext(value, false.B).suggestName(s"${name}_${entry.index}") else value
+    val active = control(local && (launching || executing), "stageActive")
+    val running = control(local && executing, "stageRunning")
     val n = BankedStageScheduler.lanes(entry, parallelism)
     Profiling {
       println(s"Stage ${entry.index} ${entry.head.node.name}: requested P=$parallelism, scalar instances=$n" +
@@ -195,11 +202,7 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
     val destinationsReady = (if (entry.skipOnly) true.B else fabric.io.configure.ready) &&
       (if (entry.saveToSkip) skip.get.io.configure.ready else true.B)
     val starting = selected && state === launch && destinationsReady
-    stage.io.start := (if (stageControlPlan.registered) {
-      val delayed = RegNext(starting, false.B)
-      delayed.suggestName(s"stageStart_${entry.index}")
-      delayed
-    } else starting)
+    stage.io.start := control(if (stageTree.depth > 1) local && launching && accepted else starting, "stageStart")
     stage.io.read.ready := running && fabric.io.read.ready
     stage.io.response.valid := running && fabric.io.response.valid
     stage.io.response.bits := fabric.io.response.bits
@@ -229,7 +232,7 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
       when(stage.io.start) {
         assert(active && !running, "Registered stage start must precede transaction acceptance")
       }
-      // The old stage remains enabled for one trailing clock. Its physical
+      // The old stage may remain enabled through the distribution latency. Its physical
       // completion barrier must already have drained every request and write.
       when(running && !(selected && state === execute)) {
         assert(stage.io.drained && !stage.io.read.valid && !stage.io.write.valid,

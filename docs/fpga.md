@@ -317,12 +317,22 @@ metadata logic; substantial manifest automation is a separate task.
 
 ### Architectural pipeline verification and comparison
 
-`PIPELINING` remains binary: `0` disables optional pipelining, `1` selects the
-aggressive automatic rules, including the high-P write-delivery/control cuts.
+Use `PIPELINING=1` for the accepted v32 structural pipeline in final synthesis.
+The default `PIPELINING=0` disables optional pipelining.
 The earlier enabled implementation is no longer a separate selectable mode.
 An old implementation requires its old source revision and cannot be presented
 as a same-revision comparison. Use off/on below for a controlled comparison;
 preserve existing historical enabled reports separately.
+
+The [structural pipeline comparison](structural-memory-pipelining.md) records
+the single-stage baseline and subsequent structural plans. To inspect saved
+builds, `logs/vivado_summarize.py` reads each plan from the RTL identity
+whose hash matches the build receipt. Use `--rtl-root` for a non-default
+generated RTL tree or `--runs` for individual completed directories containing
+`rtl/identity.json` and `vivado/board`. The CSV includes routed TNS, the
+pipeline version, added read/write cycles, network shapes and read schedule.
+Individual runs omit simulation sweep data because its keys omit the source
+revision. The comparison report shows how to reproduce the summary.
 
 Run from the repository root with the tools in [requirements](requirements.md).
 These commands reuse saved artifacts/vectors and do not train, regenerate

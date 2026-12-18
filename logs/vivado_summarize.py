@@ -21,7 +21,8 @@ CONFIG = re.compile(r'p(\d+)(-dual)?(-pipeline)?')
 RESOURCES = {'Slice LUTs': 'LUTs', 'Register as Flip Flop': 'FFs',
              'Block RAM Tile': 'BRAM', 'DSPs': 'DSPs'}
 FIELDS = ('model parallelism dualport pipeline part top status reason stage '
-          'LUTs LUTs_pct FFs FFs_pct BRAM BRAM_pct DSPs DSPs_pct wns whs MHz '
+          'LUTs LUTs_pct FFs FFs_pct BRAM BRAM_pct DSPs DSPs_pct wns tns whs MHz '
+          'pipeline_version additional_read_latency additional_write_latency pipeline_structures read_schedule '
           'fpga_cycles latency_ms verification passed mismatches sim_cycles sim_vectors '
           'rtl_sha256 bitstream_sha256 board log utilization timing fpga_result sim_log').split()
 
@@ -45,8 +46,8 @@ def timing(path):
                 if data.strip().strip('- '):
                     fields = data.split()
                     if len(fields) >= 5 and all(re.fullmatch(r'[+-]?\d+(?:\.\d+)?', fields[i])
-                                                for i in (0, 4)):
-                        return dict(wns=fields[0], whs=fields[4])
+                                                for i in (0, 1, 4)):
+                        return dict(wns=fields[0], tns=fields[1], whs=fields[4])
                     break
             break
     return {}
@@ -145,16 +146,57 @@ def add_verification(row, path, receipt, reports):
             row['latency_ms'] = f"{int(cycles) / (1000 * float(row['MHz'])):.5f}"
 
 
-def summarize(board, key, simulations, verified):
-    model, p, dual, pipeline = key
-    row = dict(model=model, parallelism=p, dualport=int(dual), pipeline=pipeline,
-               part=board.parent.parent.name, top=board.parent.name, board=board)
-    row.update(simulations.get(key, {}))
+def saved_pipeline(path, receipt):
+    """Only attach the elaboration recorded at build time, including older versions."""
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != receipt.get('rtl_identity_sha256'):
+        raise ValueError(f'RTL identity differs from build receipt: {path}')
+    identity = json.loads(data)
+    plan = identity.get('memory_pipeline')
+    if not plan or 'lanes' not in plan or 'banks' not in plan:
+        return None, {}
+    if identity.get('top') != receipt.get('top'):
+        raise ValueError(f'RTL top differs from build receipt: {path}')
+    p = identity['parallelism']
+    if (plan['lanes'] != p or plan['banks'] <= 0 or
+            p not in (plan['banks'], 2 * plan['banks'])):
+        raise ValueError(f'Invalid lane or bank geometry: {path}')
+    key = identity['model'], p, plan['banks'] != p, int(plan['enabled'])
+    fields = dict(pipeline_version=plan['version'],
+                  additional_read_latency=plan['additional_read_latency'],
+                  additional_write_latency=plan['additional_write_latency'])
+    for source, field in (('structures', 'pipeline_structures'), ('read_schedule', 'read_schedule')):
+        if source in plan:
+            fields[field] = json.dumps(plan[source], separators=(',', ':'))
+    return key, fields
+
+
+def summarize(board, key, simulations, verified, identity=None):
     reports = board / 'reports'
     receipt_file = board / 'build-receipt.txt'
     receipt = {}
     if receipt_file.is_file():
         receipt = dict(line.split('=', 1) for line in receipt_file.read_text().splitlines() if '=' in line)
+    fields = {}
+    isolated = key is None
+    if isolated:
+        key, fields = saved_pipeline(identity, receipt)
+        if key is None:
+            raise ValueError(f'No pipeline identity for isolated run: {identity}')
+    elif receipt.get('rtl_identity_sha256') and identity and identity.is_file():
+        # A newer elaboration can replace the generated files of a saved build.
+        try:
+            recorded, metadata = saved_pipeline(identity, receipt)
+            if recorded == key:
+                fields = metadata
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+    model, p, dual, pipeline = key
+    row = dict(model=model, parallelism=p, dualport=int(dual), pipeline=pipeline,
+               part=receipt['part'] if isolated else board.parent.parent.name,
+               top=receipt['top'] if isolated else board.parent.name, board=board, **fields)
+    row.update(simulations.get(key, {}))
+    if receipt:
         row.update(MHz=receipt.get('clock_output_mhz'), rtl_sha256=receipt.get('rtl_identity_sha256'),
                    bitstream_sha256=receipt.get('bitstream_sha256'))
     logs = [f for f in (board / 'logs').glob('*.log') if f.name.startswith(('build-', 'synth-'))]
@@ -175,7 +217,7 @@ def summarize(board, key, simulations, verified):
         timing_path = reports / 'route_timing.rpt'
         if 'route' in stages and timing_path.is_file():
             row.update(timing=timing_path, **timing(timing_path))
-    if not status and any(float(row.get(k, 0)) < 0 for k in ('wns', 'whs')):
+    if not status and any(float(row.get(k, 0)) < 0 for k in ('wns', 'tns', 'whs')):
         status, reason = 'Timing failed', 'Negative routed slack'
     if receipt and any(receipt.get(k) != str(row[k]) for k in ('model', 'parallelism', 'part', 'top')):
         status, reason = 'Invalid receipt', 'Build identity differs from directory'
@@ -204,18 +246,21 @@ def markdown(rows, output, root):
         return f'[{escape(label)}]({quote(os.path.relpath(path, output.parent))})'
 
     counts = Counter(r['status'] for r in rows)
-    lines = ['# Vivado board builds', '', f'{len(rows)} builds from {link(os.path.relpath(root, output.parent), root)}', '',
+    origin = link(os.path.relpath(root, output.parent), root) if root else 'individual run directories'
+    lines = ['# Vivado board builds', '', f'{len(rows)} builds from {origin}', '',
              '| Build status | Count |', '| --- | ---: |',
              *(f'| {status} | {count} |' for status, count in counts.most_common()), '',
              'Resource counts include device utilization in parentheses. Rows marked synth are estimates. '
              'Slack is routed only. A dash means unavailable. PASS requires a passing build receipt.', '',
+             'Read and write cycles are additional latency from the recorded memory plan. '
+             'Network counts list concurrent outputs at each registered level.', '',
              'FPGA cycles require matching receipts and routed report hashes. Latency uses the receipt clock. '
-             'Simulation matches the quantized model name and configuration only. '
-             'The latest matching sweep by directory name is used.', '']
+             + ('Simulation uses the latest sweep matching model and configuration.'
+                if root else 'Individual runs exclude sweep data because its keys omit pipeline versions.'), '']
     for (p, dual, pipeline, part, top), group in groupby(rows, configuration):
         lines += [f"## P={p}, DUALPORT={dual}, PIPELINING={pipeline} · {part} · {top}", '',
-                  '| Model | Build | Resources | LUTs | FFs | BRAM tiles | DSPs | WNS (ns) | WHS (ns) | MHz | FPGA cycles | ms | FPGA passed | Mismatches | Sim cycles | Sim vectors |',
-                  '| --- | --- | --- |' + ' ---: |' * 13]
+                  '| Model | Build | Resources | Plan | Read +cycles | Write +cycles | LUTs | FFs | BRAM tiles | DSPs | WNS (ns) | TNS (ns) | WHS (ns) | MHz | FPGA cycles | ms | FPGA passed | Mismatches | Sim cycles | Sim vectors |',
+                  '| --- | --- | --- |' + ' ---: |' * 17]
         notes = []
         for r in group:
             def cell(field, source=None):
@@ -226,10 +271,17 @@ def markdown(rows, output, root):
 
             counts = [f"{r[k]} ({r[k + '_pct']}%)" if k in r else '—' for k in RESOURCES.values()]
             cells = [cell('model', 'board'), cell('status', 'log'), cell('stage', 'utilization'),
-                     *counts, cell('wns', 'timing'), cell('whs'), cell('MHz'),
+                     cell('pipeline_version'), cell('additional_read_latency'), cell('additional_write_latency'),
+                     *counts, cell('wns', 'timing'), cell('tns'), cell('whs'), cell('MHz'),
                      cell('fpga_cycles', 'fpga_result'), cell('latency_ms'), cell('passed'),
                      cell('mismatches'), cell('sim_cycles', 'sim_log'), cell('sim_vectors')]
             lines.append('| ' + ' | '.join(cells) + ' |')
+            if r.get('pipeline_structures'):
+                structures = json.loads(r['pipeline_structures'])
+                if structures:
+                    levels = ', '.join(f"{escape(name)} ({escape(net['kind'])}) " +
+                                       ' → '.join(map(str, net['levels'])) for name, net in structures.items())
+                    notes.append(f"- **{cell('model', 'board')} v{cell('pipeline_version')}** {levels}")
             if r['reason']:
                 notes.append(f"- **{cell('model', 'log')}** {escape(r['reason'])}")
             if r.get('verification', 'PASS') != 'PASS':
@@ -246,26 +298,38 @@ def configuration(row):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('path', nargs='?', type=Path, default=HERE.parent / 'vivado/build',
+    parser.add_argument('path', nargs='?', type=Path,
                         help='build root (default: vivado/build)')
+    parser.add_argument('--rtl-root', type=Path, help='RTL tree for the build root (default: generated/fpga)')
+    parser.add_argument('--runs', nargs='+', type=Path,
+                        help='completed run directories containing rtl/identity.json and vivado/board')
     parser.add_argument('--logs', type=Path, help='optional sweep directory (default: logs beside build or repo logs for vivado/build)')
     parser.add_argument('--markdown', type=Path, default=HERE / 'vivado_summary.md',
                         help='Markdown destination (default: logs/vivado_summary.md)')
     args = parser.parse_args()
-    root = args.path.resolve()
-    if not root.is_dir():
-        parser.error(f'build directory does not exist: {root}')
-    logs = args.logs or (HERE if root == HERE.parent / 'vivado/build' else root.parent / 'logs')
-    if args.logs and not logs.is_dir():
-        parser.error(f'logs directory does not exist: {logs}')
-    sims, verified = simulations(logs), verification(logs)
     rows = []
-    for board in sorted(root.glob('*/p*/*/*/board')):
-        model, config = board.relative_to(root).parts[:2]
-        match = CONFIG.fullmatch(config)
-        if match and board.is_dir():
-            key = model, int(match[1]), bool(match[2]), int(bool(match[3]))
-            rows.append(summarize(board, key, sims, verified))
+    if args.runs:
+        if args.path or args.logs or args.rtl_root:
+            parser.error('--runs takes board and RTL directories from each run')
+        root = None
+        for run in args.runs:
+            # Sweep simulation keys cannot distinguish pipeline revisions.
+            rows.append(summarize(run / 'vivado/board', None, {}, {}, run / 'rtl/identity.json'))
+    else:
+        root = (args.path or HERE.parent / 'vivado/build').resolve()
+        if not root.is_dir():
+            parser.error(f'build directory does not exist: {root}')
+        rtl = args.rtl_root or HERE.parent / 'generated/fpga'
+        logs = args.logs or (HERE if root == HERE.parent / 'vivado/build' else root.parent / 'logs')
+        if args.logs and not logs.is_dir():
+            parser.error(f'logs directory does not exist: {logs}')
+        sims, verified = simulations(logs), verification(logs)
+        for board in sorted(root.glob('*/p*/*/*/board')):
+            model, config = board.relative_to(root).parts[:2]
+            match = CONFIG.fullmatch(config)
+            if match and board.is_dir():
+                key = model, int(match[1]), bool(match[2]), int(bool(match[3]))
+                rows.append(summarize(board, key, sims, verified, rtl / model / config / 'identity.json'))
     if not rows:
         parser.error(f'no board builds found under {root}')
     rows.sort(key=configuration)
