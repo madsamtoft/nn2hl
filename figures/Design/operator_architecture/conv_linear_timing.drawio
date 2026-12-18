@@ -1,6 +1,6 @@
 <mxfile host="Electron" agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) draw.io/24.2.5 Chrome/120.0.6099.109 Electron/28.1.0 Safari/537.36">
   <diagram id="qLU6oreE4YsvZcshEq58" name="conv_timing">
-    <mxGraphModel dx="918" dy="719" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="4000" pageHeight="4000" math="0" shadow="0">
+    <mxGraphModel dx="329" dy="258" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="4000" pageHeight="4000" math="0" shadow="0">
       <root>
         <mxCell id="0" />
         <mxCell id="1" parent="0" />
@@ -225,12 +225,12 @@
           </mxGeometry>
         </mxCell>
         <mxCell id="HPcWtX5eXMqWyogY1BGT-69" parent="no0olTaVR0YLulD7iXxH-12" style="shape=hexagon;perimeter=hexagonPerimeter2;whiteSpace=wrap;html=1;fixedSize=1;size=7;fillColor=#FFFFFF;strokeColor=#000000;strokeWidth=1.6;fontColor=#000000;fontSize=18;fontStyle=0" value="&lt;span style=&quot;font-family: Arial; white-space: nowrap;&quot;&gt;y&lt;/span&gt;&lt;sub style=&quot;font-family: Arial; white-space: nowrap;&quot;&gt;a&lt;/sub&gt;" vertex="1">
-          <mxGeometry height="20" width="40" x="160" y="209.8" as="geometry" />
+          <mxGeometry height="20" width="40" x="200" y="209.8" as="geometry" />
         </mxCell>
         <mxCell id="HPcWtX5eXMqWyogY1BGT-71" parent="no0olTaVR0YLulD7iXxH-12" style="shape=hexagon;perimeter=hexagonPerimeter2;whiteSpace=wrap;html=1;fixedSize=1;size=7;fillColor=#FFFFFF;strokeColor=#000000;strokeWidth=1.6;fontColor=#000000;fontSize=18;fontStyle=0" value="&lt;span style=&quot;font-family: Arial; white-space: nowrap;&quot;&gt;y&lt;/span&gt;&lt;sub style=&quot;font-family: Arial; white-space: nowrap;&quot;&gt;b&lt;/sub&gt;" vertex="1">
-          <mxGeometry height="20" width="40" x="280" y="209.8" as="geometry" />
+          <mxGeometry height="20" width="40" x="320" y="209.8" as="geometry" />
         </mxCell>
-        <mxCell id="HPcWtX5eXMqWyogY1BGT-73" edge="1" parent="no0olTaVR0YLulD7iXxH-12" style="html=1;rounded=0;strokeColor=#000000;strokeWidth=1.6;endArrow=none;startArrow=none;endSize=5;startSize=5;fontColor=#000000;fontSize=18;fontStyle=0" value="">
+        <mxCell id="HPcWtX5eXMqWyogY1BGT-73" edge="1" parent="no0olTaVR0YLulD7iXxH-12" style="html=1;rounded=0;strokeColor=#000000;strokeWidth=1.6;endArrow=none;startArrow=none;endSize=5;startSize=5;fontColor=#000000;fontSize=18;fontStyle=0;entryX=0;entryY=0.5;entryDx=0;entryDy=0;" target="HPcWtX5eXMqWyogY1BGT-69" value="">
           <mxGeometry relative="1" as="geometry">
             <mxPoint y="220" as="sourcePoint" />
             <mxPoint x="160" y="220" as="targetPoint" />
@@ -251,21 +251,21 @@
         <mxCell id="HPcWtX5eXMqWyogY1BGT-77" edge="1" parent="no0olTaVR0YLulD7iXxH-12" style="html=1;rounded=0;strokeColor=#A0692E;strokeWidth=1.5;endArrow=none;startArrow=none;endSize=5;startSize=5;fontColor=#000000;fontSize=18;fontStyle=0" value="">
           <mxGeometry relative="1" as="geometry">
             <Array as="points">
-              <mxPoint x="180" y="240" />
-              <mxPoint x="300" y="240" />
+              <mxPoint x="220" y="240" />
+              <mxPoint x="340" y="240" />
             </Array>
-            <mxPoint x="180" y="235" as="sourcePoint" />
-            <mxPoint x="300" y="235" as="targetPoint" />
+            <mxPoint x="220" y="235" as="sourcePoint" />
+            <mxPoint x="340" y="235" as="targetPoint" />
           </mxGeometry>
         </mxCell>
         <mxCell id="HPcWtX5eXMqWyogY1BGT-78" edge="1" parent="no0olTaVR0YLulD7iXxH-12" style="html=1;rounded=0;strokeColor=#A0692E;strokeWidth=1.5;endArrow=none;startArrow=none;endSize=5;startSize=5;fontColor=#000000;fontSize=18;fontStyle=0" value="">
           <mxGeometry relative="1" as="geometry">
-            <mxPoint x="240" y="240" as="sourcePoint" />
-            <mxPoint x="240" y="244.75" as="targetPoint" />
+            <mxPoint x="280" y="240" as="sourcePoint" />
+            <mxPoint x="280" y="244.75" as="targetPoint" />
           </mxGeometry>
         </mxCell>
         <mxCell id="HPcWtX5eXMqWyogY1BGT-79" parent="no0olTaVR0YLulD7iXxH-12" style="text;html=1;align=center;verticalAlign=middle;whiteSpace=nowrap;rounded=0;fontFamily=Arial;fontSize=18;fontStyle=0;fontColor=#000000;spacing=0;spacingLeft=3;spacingRight=3;" value="T = 3 clocks per output" vertex="1">
-          <mxGeometry height="20" width="180" x="150" y="240.2" as="geometry" />
+          <mxGeometry height="20" width="180" x="190" y="240.2" as="geometry" />
         </mxCell>
         <mxCell id="no0olTaVR0YLulD7iXxH-1" parent="no0olTaVR0YLulD7iXxH-12" style="shape=hexagon;perimeter=hexagonPerimeter2;whiteSpace=wrap;html=1;fixedSize=1;size=7;fillColor=#FFFFFF;strokeColor=#25313D;strokeWidth=1.6;fontColor=#000000;fontSize=18;fontStyle=0" value="&lt;span style=&quot;font-family: Arial; white-space: nowrap;&quot;&gt;a&lt;/span&gt;&lt;sub style=&quot;font-family: Arial; white-space: nowrap;&quot;&gt;0&lt;/sub&gt;" vertex="1">
           <mxGeometry height="20" width="40" x="80" y="150" as="geometry" />
