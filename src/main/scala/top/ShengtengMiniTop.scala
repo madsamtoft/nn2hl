@@ -44,7 +44,7 @@ object ShengtengMiniTop extends App {
   Files.write(Paths.get(targetDir, "input-config.json"), inputConfiguration.getBytes(StandardCharsets.UTF_8))
   val schedulingPlan = generator.SchedulingPlan.build(model.ModelLoader.load(modelName))
   val pipelineMetadata = config.MemoryPipelining.metadata(parallelism, schedulingPlan.capacity,
-    sys.props.get("nn2hl.dualPortActivation").exists(_.toBoolean), schedulingPlan.storageWidth,
+    config.HardwareConfig.dualPortEnabled, schedulingPlan.storageWidth,
     schedulingPlan.stages.map(generator.BankedStageScheduler.lanes(_, parallelism)),
     schedulingPlan.stages.map(stage => generator.StageScheduler.resultPipelinePlan(stage,
       generator.BankedStageScheduler.lanes(stage, parallelism), config.MemoryPipelining.enabled)),

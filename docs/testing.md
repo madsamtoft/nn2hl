@@ -51,14 +51,14 @@ retains the earlier complete-model stress schedules/artifact identities.
 
 Run `./test_model_sweep.sh` to discover extracted models under
 `artifacts/*/model.json` and sequentially run `make test-model` across P=1/2/4/8/16/32,
-`DUALPORT=false/true` and `PIPELINING=0/1`. Dual-port P=1 is recorded as skipped.
+`DUALPORT=0/1` and `PIPELINING=0/1`. Dual-port P=1 is recorded as skipped.
 This consumes existing artifacts and strict reference manifests; missing or
 mismatched references fail normally. It never trains or regenerates references.
 
 ```bash
 ./test_model_sweep.sh
 MODELS="mnist_int8 gan_generator_int8" PARALLELISMS="1 2 4" \
-    DUALPORTS="false true" PIPELININGS="0 1" ./test_model_sweep.sh TEST_VECTORS=3
+    DUALPORTS="0 1" PIPELININGS="0 1" ./test_model_sweep.sh TEST_VECTORS=3
 ```
 
 Make assignments such as `TEST_VECTORS` or `VERILATOR_JOBS` are forwarded to each
@@ -75,12 +75,12 @@ shared `test_run_dir/`; the sweep retains per-configuration console logs.
 
 [Bank geometry and commit semantics](architecture.md#activation-banking-and-completion)
 are architectural contracts. Select dual-port storage with
-`-Dnn2hl.dualPortActivation=true` or Make `DUALPORT=true`, requiring power-of-two
+`-Dnn2hl.dualPortActivation=1` or Make `DUALPORT=1`, requiring power-of-two
 P>=2. `memory.BankedActivationMemory*Spec` selects all scalar and dual-port suites;
 its Verilog resource and executor/model tests require `-Dsimulator=verilator`.
 
 ```bash
-make test-model MODEL=mnist PARALLELISM=4 DUALPORT=true
+make test-model MODEL=mnist PARALLELISM=4 DUALPORT=1
 ```
 
 The RTL cache tracks this option; default dual-port paths use `p<P>-dual/` instead

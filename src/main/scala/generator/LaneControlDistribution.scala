@@ -6,7 +6,7 @@ import firrtl.AttributeAnnotation
 
 /** Stage reset cancels the shared request/packet owners immediately. Each lane
   * group then receives a synchronous local reset and equally delayed start.
-  * No work can escape the shared owners during that one-clock reset interval.
+  * No work can escape the shared owners during reset release.
   */
 object LaneControlDistribution {
   // Preserve only small control roots whose identical copies would otherwise
@@ -19,11 +19,17 @@ object LaneControlDistribution {
   def apply(ids: Seq[Int], requested: Int, enable: Boolean, start: Bool): Map[Int, Control] = {
     val plan = config.MemoryPipelining.architecturalPlan(enable, requested, Seq(ids.size))
     if (plan.controlGroupSize == 0) ids.map(_ -> Control(Module.reset.asBool, start)).toMap
-    else ids.groupBy(_ / plan.controlGroupSize).toSeq.sortBy(_._1).flatMap { case (group, lanes) =>
-      val active = RegNext(true.B, false.B).suggestName(s"laneGroupActive_$group")
-      val launch = RegNext(start, false.B).suggestName(s"laneGroupStart_$group")
-      Seq(active, launch).foreach(preserve)
-      lanes.map(_ -> Control(!active, launch))
-    }.toMap
+    else {
+      val groups = ids.groupBy(_ / plan.controlGroupSize).toSeq.sortBy(_._1)
+      val tree = config.MemoryPipelining.distribution(true, groups.size, plan.control.radix)
+      val leaves = memory.PipelineNetwork.distribute(tree, Control(false.B, start)) {
+        case (parent, level, group) =>
+          val active = RegNext(!parent.reset, false.B).suggestName(s"laneGroupActive_${level}_$group")
+          val launch = RegNext(parent.start, false.B).suggestName(s"laneGroupStart_${level}_$group")
+          Seq(active, launch).foreach(preserve)
+          Control(!active, launch)
+      }
+      groups.zip(leaves).flatMap { case ((_, lanes), control) => lanes.map(_ -> control) }.toMap
+    }
   }
 }

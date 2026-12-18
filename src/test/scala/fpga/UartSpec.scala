@@ -8,7 +8,7 @@ import testutil.SimulationBackend
 class UartSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "UART 8N1 cores"
 
-  private val boardRates = Seq(115200 -> 868, top.FPGATop.DefaultBaudRate -> 20)
+  private val boardRates = Seq(115200 -> 868, top.FPGATop.DefaultBaudRate -> 100, 5000000 -> 20)
 
   for ((frequency, baud, divisor) <- (50000000, 115200, 434) +: boardRates.map {
     case (rate, clocks) => (100000000, rate, clocks)

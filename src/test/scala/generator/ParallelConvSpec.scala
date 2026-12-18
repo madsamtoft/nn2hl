@@ -137,6 +137,43 @@ class ParallelConvSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
+  it should "partition a 288-tap snapshot and hold every selection level on a replay stall" in {
+    val p = Window(32, 32, 3, 3, 3, 1, 0)
+    val plan = config.MemoryPipelining.replayPlan(true, 32, p.taps, 8)
+    assert(plan.selection.depth == 3 && plan.snapshot.depth == 2)
+    test(new memory.ConvWindowStorage(p, 4, 8, pipelineSnapshot = true, selection = plan.selection)) { dut =>
+      dut.io.write.poke(false.B)
+      dut.io.read.poke(false.B)
+      dut.io.snapshotEntry.poke(true.B)
+      dut.io.replayEntry.poke(true.B)
+      dut.advance.get.poke(false.B)
+      dut.io.snapshotWrite.poke(true.B)
+      def data(i: Int) = ((i * 31 + i / 256) % 256 - 128).S
+      for (i <- 0 until p.taps) {
+        dut.io.snapshotIndex.poke(i.U)
+        dut.io.snapshotData.poke(data(i))
+        dut.clock.step()
+      }
+      dut.io.snapshotWrite.poke(false.B)
+      dut.clock.step(plan.snapshot.depth)
+      for (i <- 0 until p.taps + plan.selection.depth - 2) {
+        dut.io.tap.poke((i % p.taps).U)
+        dut.advance.get.poke(true.B)
+        dut.clock.step()
+        val out = i - plan.selection.depth + 2
+        if (out >= 0) {
+          dut.io.operand.expect(data(out))
+          if (i % 13 == 0) {
+            dut.advance.get.poke(false.B)
+            dut.io.tap.poke(0.U)
+            dut.clock.step(3)
+            dut.io.operand.expect(data(out))
+          }
+        }
+      }
+    }
+  }
+
   for (depth <- Seq(1, 2, 5)) {
     it should s"preserve enabled synchronous signed row-bank storage at depth=$depth" in {
       val lanes = 4

@@ -106,16 +106,18 @@ private[memory] class BankedWriteEngine(
       // Decode the destination once at admission. Each physical port owns
       // only its reachable lanes and clears its own lowest pending bit.
       val unissued = Reg(Vec(slots, Vec(parallelism, UInt(bankCount.W))))
-      val preparingWrite = VecInit((0 until slots).map(s => writeUsed(s) && !writePrepared(s)))
       val consumed = Wire(Vec(parallelism, Vec(slots, Bool())))
-      val captured = if (pipelinePlan.registerWriteCompletion) Some(Wire(Vec(parallelism, Bool()))) else None
-      val portLast = if (pipelinePlan.registerWriteCompletion) Some(Wire(Vec(parallelism, Bool()))) else None
+      val lastBySlot = Wire(Vec(slots, Vec(parallelism, Bool())))
+      val capture = Wire(Bool())
+      // The unissued set stays immutable from launch through command
+      // reservation. Invalidate all partial winners on consumption or reuse.
       for (s <- 0 until slots) {
-        when(preparingWrite(s)) { writePrepared(s) := true.B }
-        when(VecInit((0 until parallelism).map(b => consumed(b)(s))).asUInt.orR) {
-          writePrepared(s) := false.B
-        }
+        val clear = (io.write.fire && writeTail === s.U) ||
+          VecInit((0 until parallelism).map(b => consumed(b)(s))).asUInt.orR
+        val ready = PipelineNetwork.delay(writeUsed(s), pipelinePlan.writeRefillInterval - 2, clear)
+        writePrepared(s) := ready && !clear
       }
+      capture := running && active && writeUsed(selectionHead) && writePrepared(selectionHead)
       for (bank <- 0 until parallelism) {
         val firstLane = if (dualPortActivation) (bank % 2) * bankCount else 0
         val portLanes = firstLane until firstLane + bankCount
@@ -126,21 +128,31 @@ private[memory] class BankedWriteEngine(
         }).asUInt
         val candidates = (0 until slots).map { slot =>
           val lanes = unissued(slot)(bank)
-          // A single decrement separates the lowest set bit from all
-          // remaining lanes. Both masks are zero for an empty port.
-          val decremented = lanes - 1.U
-          val chosen = lanes & ~decremented
-          val rest = lanes & decremented
-          // The snapshot is stable until consumption. Recompute its payload
-          // locally every clock, with writePrepared gating use after a refill.
-          // Last is payload too and is ignored for invalid ports.
-          val writeCandidateValid = RegNext(lanes.orR, false.B)
-          val writeCandidateLane = RegNext(OHToUInt(chosen).pad(log2Ceil(parallelism)) | firstLane.U)
-          val writeCandidateAddress = RegNext(Mux1H(chosen.asBools, portLanes.map(writes(slot).address(_))))
-          val writeCandidateData = RegNext(Mux1H(chosen.asBools, portLanes.map(writes(slot).data(_))))
+          val tree = pipelinePlan.writeEligibility
+          val (valid, address, data, lane, last) = if (tree.depth == 1) {
+            val decremented = lanes - 1.U
+            val chosen = lanes & ~decremented
+            (lanes.orR, Mux1H(chosen.asBools, portLanes.map(writes(slot).address(_))),
+              Mux1H(chosen.asBools, portLanes.map(writes(slot).data(_))),
+              OHToUInt(chosen).pad(log2Ceil(parallelism)) | firstLane.U, !(lanes & decremented).orR)
+          } else {
+            val best = PipelineNetwork.priority(tree, portLanes.map { l =>
+              PipelineNetwork.Choice(lanes(l - firstLane),
+                Cat(l.U(log2Ceil(parallelism).W), writes(slot).address(l), writes(slot).data(l)))
+            })
+            (best.valid, best.payload(dataWidth + addressWidth - 1, dataWidth),
+              best.payload(dataWidth - 1, 0).asSInt, best.payload >> (dataWidth + addressWidth), !best.multiple)
+          }
+          val writeCandidateValid = RegNext(valid, false.B)
+          val writeCandidateLane = RegNext(lane)
+          val writeCandidateAddress = RegNext(address)
+          val writeCandidateData = RegNext(data)
           val writeCandidateLast = if (pipelinePlan.registerWriteCompletion)
-            Some(RegNext(!rest.orR).suggestName("writeCandidateLast")) else None
-          when(consumed(bank)(slot)) { unissued(slot)(bank) := rest }
+            Some(RegNext(last).suggestName("writeCandidateLast")) else None
+          lastBySlot(slot)(bank) := !writeCandidateValid || writeCandidateLast.getOrElse(true.B)
+          when(consumed(bank)(slot)) {
+            unissued(slot)(bank) := lanes & (lanes - 1.U)
+          }
           // Full-queue replacement wins over any earlier reservation update.
           when(io.write.fire && writeTail === slot.U) { unissued(slot)(bank) := incoming }
           Verification {
@@ -155,14 +167,10 @@ private[memory] class BankedWriteEngine(
               }
             }
           }
-          (writeCandidateValid, writeCandidateAddress, writeCandidateData, writeCandidateLane,
-            writeCandidateLast.getOrElse(true.B))
+          (writeCandidateValid, writeCandidateAddress, writeCandidateData, writeCandidateLane)
         }
-        val valid = running && active && writeUsed(selectionHead) && writePrepared(selectionHead) &&
-          VecInit(candidates.map(_._1))(selectionHead)
+        val valid = capture && VecInit(candidates.map(_._1))(selectionHead)
         commandValid(bank) := valid
-        captured.foreach(_(bank) := valid)
-        portLast.foreach(_(bank) := !valid || VecInit(candidates.map(_._5))(selectionHead))
         when(valid) {
           commandAddress(bank) := VecInit(candidates.map(_._2))(selectionHead)
           commandData(bank) := VecInit(candidates.map(_._3))(selectionHead)
@@ -176,7 +184,13 @@ private[memory] class BankedWriteEngine(
         // its physical issue edge. Thus the tag retires only that actual
         // final write group, not the earlier candidate/command reservation.
         val commandFinal = RegInit(false.B)
-        commandFinal := captured.get.asUInt.orR && portLast.get.asUInt.andR
+        // Reduce independently of head arbitration. An eligible packet is
+        // nonempty by admission, and its last group clears every port.
+        val finalBySlot = VecInit((0 until slots).map { s =>
+          VecInit(PipelineNetwork.partialAnd(pipelinePlan.writeCommand,
+            lastBySlot(s).toSeq, io.write.fire && writeTail === s.U)).asUInt.andR
+        })
+        commandFinal := capture && finalBySlot(selectionHead)
         registeredRetire.get := running && commandFinal
         Verification {
           when(running && commandFinal) {
@@ -185,7 +199,6 @@ private[memory] class BankedWriteEngine(
           }
         }
       }
-      when(io.write.fire) { writePrepared(writeTail) := false.B }
     } else for (bank <- 0 until parallelism) {
       val candidates = VecInit((0 until parallelism).map { lane =>
         val inFlight = commandValid(bank) && commandSlot === selectionHead && commandLane(bank) === lane.U

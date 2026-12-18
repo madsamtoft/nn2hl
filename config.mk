@@ -36,7 +36,7 @@ REFERENCE_SOURCE ?= integer
 REFERENCE_SEED ?=
 LEGACY_REFERENCES ?= false
 PARALLELISM    ?= 1
-DUALPORT       ?= false
+DUALPORT       ?= 0
 PIPELINING     ?= 0
 ifneq ($(PIPELINING),0)
 ifneq ($(PIPELINING),1)

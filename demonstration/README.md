@@ -29,14 +29,15 @@ make -C demonstration prepare MODEL=housing_mlp
 
 Use the corresponding quantized bitstream for each command. The first command
 in each pair programs SRAM from an existing P=1 build. Skip it if the correct
-model is already loaded. Match the port and baud to your adapter and build.
+model is already loaded. These examples assume a 1 Mbaud image.
+Match the port and baud to your adapter and build.
 
 ```sh
 make fpga-program-only MODEL=sms_cnn
-make -C demonstration infer MODEL=sms_cnn UART_PORT=/dev/ttyUSB0 UART_BAUD=115200
+make -C demonstration infer MODEL=sms_cnn UART_PORT=/dev/ttyUSB0 UART_BAUD=1000000
 
 make fpga-program-only MODEL=housing_mlp
-make -C demonstration infer MODEL=housing_mlp UART_PORT=/dev/ttyUSB0 UART_BAUD=115200
+make -C demonstration infer MODEL=housing_mlp UART_PORT=/dev/ttyUSB0 UART_BAUD=1000000
 ```
 
 For these models, `demo` is an alias for `infer`. Inference prepares inputs again

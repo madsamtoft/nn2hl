@@ -23,10 +23,10 @@ hardware stage; each `make` invocation selects its settings independently.
 | `MODEL` | Training/export workflow; also derives the quantized model name | `simple_mnist` |
 | `QUANT_MODEL` | Existing extracted model used to generate hardware | `simple_mnist_int8` |
 | `PARALLELISM` | Number of hardware lanes, referred to as P | `1` |
-| `DUALPORT` | Use true dual-port activation banks | `false` |
+| `DUALPORT` | Use true dual-port activation banks | `0` |
 
 Use `PARALLELISM=8`, not `P=8`. Make assignments have no spaces around `=`:
-`DUALPORT=true`, not `DUALPORT = true`.
+`DUALPORT=1`, not `DUALPORT = 1`.
 
 ### Models
 
@@ -53,15 +53,15 @@ five workflows, not 35 physically validated implementations.
 
 | `PARALLELISM` | `DUALPORT` | Banks per ping-pong buffer | Directory component |
 | --- | --- | --- | --- |
-| `1` | `false` | Scalar execution | `p1/` |
-| `2` | `false` | 2 scalar banks | `p2/` |
-| `2` | `true` | 1 true dual-port bank | `p2-dual/` |
-| `4` | `false` | 4 scalar banks | `p4/` |
-| `4` | `true` | 2 true dual-port banks | `p4-dual/` |
-| `8` | `false` | 8 scalar banks | `p8/` |
-| `8` | `true` | 4 true dual-port banks | `p8-dual/` |
+| `1` | `0` | Scalar execution | `p1/` |
+| `2` | `0` | 2 scalar banks | `p2/` |
+| `2` | `1` | 1 true dual-port bank | `p2-dual/` |
+| `4` | `0` | 4 scalar banks | `p4/` |
+| `4` | `1` | 2 true dual-port banks | `p4-dual/` |
+| `8` | `0` | 8 scalar banks | `p8/` |
+| `8` | `1` | 4 true dual-port banks | `p8-dual/` |
 
-`PARALLELISM=1 DUALPORT=true` is invalid. Banked parallelism must be a positive
+`PARALLELISM=1 DUALPORT=1` is invalid. Banked parallelism must be a positive
 power of two; P=3 or P=6 is invalid. Higher powers of two are experimental:
 structural coverage does not establish complete-model simulation, device fit,
 routed timing or board support. The table lists the usual P=1/2/4/8 choices.
@@ -128,8 +128,8 @@ This can overwrite that reference cohort. Reuse existing matching references
 without regenerating them. Then run:
 
 ```bash
-make test-model MODEL=mnist PARALLELISM=8 DUALPORT=true
-make test-nodes MODEL=mnist PARALLELISM=8 DUALPORT=true
+make test-model MODEL=mnist PARALLELISM=8 DUALPORT=1
+make test-nodes MODEL=mnist PARALLELISM=8 DUALPORT=1
 ```
 
 These use the default Verilator simulator and strict references; they do not
@@ -140,7 +140,7 @@ preparation. See [testing](testing.md) for the scope of each suite.
 ## 4. Generate the FPGA RTL
 
 ```bash
-make compile-model QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=true
+make compile-model QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=1
 ```
 
 This reads the extracted model and elaborates Chisel into RTL for
@@ -154,9 +154,9 @@ It does not run ONNX inference, extraction, training, simulation or Vivado.
 ## 5. Create, check and open the Vivado project
 
 ```bash
-make fpga-project QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=true
-make fpga-project-check QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=true
-make fpga-gui QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=true
+make fpga-project QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=1
+make fpga-project-check QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=1
+make fpga-gui QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=1
 ```
 
 | Command | Action |
@@ -170,7 +170,7 @@ None of these commands starts synthesis or implementation. To open an existing
 MNIST P=8 dual-port project directly:
 
 ```bash
-make fpga-gui-only QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=true
+make fpga-gui-only QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=1
 ```
 
 Explicit `compile-model` and `fpga-project` steps help inspect intermediate
@@ -187,16 +187,16 @@ the specified reset/UART pins. See [FPGA operation](fpga.md) for board details.
 For board synthesis only:
 
 ```bash
-make fpga-synth QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=true
-make fpga-reports QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=true
+make fpga-synth QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=1
+make fpga-reports QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=1
 ```
 
 For the full synthesis, placement, routing, timing checks and bitstream flow:
 
 ```bash
-make fpga-build QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=true
-make fpga-project-check QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=true
-make fpga-reports QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=true
+make fpga-build QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=1
+make fpga-project-check QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=1
+make fpga-reports QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=1
 ```
 
 You can go straight to `fpga-build` without first running `fpga-synth`; matching
@@ -206,7 +206,7 @@ an accepted build. Review routed setup/hold timing, constraint coverage, clocks,
 CDC, methodology and resource utilization. Do not disable timing checks to
 treat a failing configuration as a successful implementation.
 
-`make fpga-ooc-synth QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=true` is an
+`make fpga-ooc-synth QUANT_MODEL=mnist_int8 PARALLELISM=8 DUALPORT=1` is an
 alternative **core-only estimate** of `ModelTop`. It has no board pins, PLL,
 routed implementation or bitstream; its reports are under `ooc/reports/`.
 
@@ -215,7 +215,7 @@ and UART verification, follow [FPGA operation](fpga.md).
 
 ## 7. Find the generated project, reports and bitstream
 
-For MNIST, P=8 and `DUALPORT=true`, the default locations are:
+For MNIST, P=8 and `DUALPORT=1`, the default locations are:
 
 | Output | Location |
 | --- | --- |
@@ -227,7 +227,7 @@ For MNIST, P=8 and `DUALPORT=true`, the default locations are:
 | Build receipt | `board/build-receipt.txt` |
 
 The receipt binds accepted results to the model, RTL and build configuration.
-With `DUALPORT=false`, the directory is `p8/`; other P values select `p1/`,
+With `DUALPORT=0`, the directory is `p8/`; other P values select `p1/`,
 `p2/`, `p2-dual/`, `p4/` or `p4-dual/`. Different models use their corresponding
 quantized names. Explicit path overrides take precedence over these defaults.
 Older dual-port outputs in `p8/` are not moved automatically.
@@ -241,7 +241,7 @@ Vivado launcher configuration:
 MODEL := mnist
 QUANT_MODEL := mnist_int8
 PARALLELISM := 8
-DUALPORT := true
+DUALPORT := 1
 ```
 
 Then hardware commands can be written as `make compile-model`,

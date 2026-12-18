@@ -8,7 +8,7 @@ import model.ModelLoader
 import generator.SchedulingPlan
 
 object FPGATop {
-  val DefaultBaudRate = 5000000
+  val DefaultBaudRate = 1000000
 }
 
 class FPGATop(modelName: String, parallelism: Int, clockFrequencyHz: Int = 100000000, baudRate: Int = FPGATop.DefaultBaudRate,

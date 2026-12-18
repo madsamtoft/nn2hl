@@ -35,6 +35,14 @@ object NumericalPrecision {
 }
 
 object HardwareConfig {
+  private[config] def binaryProperty(name: String): Boolean = sys.props.getOrElse(name, "0") match {
+    case "0" => false
+    case "1" => true
+    case value => throw new IllegalArgumentException(s"$name must be 0 or 1: $value")
+  }
+
+  def dualPortEnabled: Boolean = binaryProperty("nn2hl.dualPortActivation")
+
   val activationBitWidth: Int = 8
   val weightBitWidth: Int = 8
   val biasBitWidth: Int = 32

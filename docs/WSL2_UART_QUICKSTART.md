@@ -3,8 +3,8 @@
 This is the short path from a fresh terminal to one checked UART inference on
 the EmbedFire Shengteng Mini. Run Linux commands in **Ubuntu WSL2** from
 `~/nn2hl`. Use the model and parallelism that match the FPGA bitstream. The
-example below uses `simple_mnist_int8` at parallelism 1 and 5000000 baud.
-Check that the adapter and driver support 5 Mbaud. For an existing 115200-baud
+example below uses `simple_mnist_int8` at parallelism 1 and 1000000 baud.
+Check that the adapter and driver support 1 Mbaud. For an existing 115200-baud
 bitstream, use `--baud 115200` with Python and `UART_BAUD=115200` with Make.
 
 ## 1. Prepare Ubuntu and Python
@@ -84,7 +84,7 @@ Send the complete INT8 tensor and compare the returned bytes:
 ```bash
 python scripts/fpga_uart.py \
   --port /dev/ttyUSB0 \
-  --baud 5000000 \
+  --baud 1000000 \
   --model artifacts/simple_mnist_int8/model.json \
   --input verification/vectors/simple_mnist_int8/input_000.hex \
   --expected verification/vectors/simple_mnist_int8/output_000.hex
