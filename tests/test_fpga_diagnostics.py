@@ -319,7 +319,7 @@ class TransactionTest(unittest.TestCase):
                 pass
 
             def get_settings(self):
-                return {"baudrate": 5000000}
+                return {"baudrate": 1000000}
 
             def fileno(self):
                 raise OSError("Fake serial port")

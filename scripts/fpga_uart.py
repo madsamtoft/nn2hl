@@ -16,7 +16,7 @@ if __package__ in (None, ""):
 import serial
 from serial.tools import list_ports
 
-DEFAULT_BAUD = 5_000_000
+DEFAULT_BAUD = 1_000_000
 
 
 def parse_args():

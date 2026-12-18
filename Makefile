@@ -205,7 +205,7 @@ help:
 	@echo "  fpga-verify-existing       Program existing bitstream and verify existing vectors"
 	@echo "  fpga-sweep                 Prepare each model, then sequential MODELS x PARALLELISMS"
 	@echo "  TEST_VECTORS=10 REFERENCE_SEED=0  Physical preparation defaults; verify all existing vectors"
-	@echo "  UART_PORT=<port> UART_BAUD=5000000 FPGA_REPORT_DIR=build/<new-run>"
+	@echo "  UART_PORT=<port> UART_BAUD=1000000 FPGA_REPORT_DIR=build/<new-run>"
 	@echo "  FPGA_RECOVERIES=1          Bounded SRAM reloads after UART faults (full workflows)"
 	@echo "  ensure-dependencies        Install shared Python requirements explicitly"
 	@echo "  clean / clean-all          Reset ALL generated models/references/builds / also datasets"

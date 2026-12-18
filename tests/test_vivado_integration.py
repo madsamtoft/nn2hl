@@ -77,11 +77,11 @@ class ProjectIdentityTest(unittest.TestCase):
         (self.rtl / 'input-config.json').write_text(json.dumps({'mode': 'quantized'}))
         data = dict(identity.model_identity('fixture_int8'), model='fixture_int8', parallelism=4,
                     top='ShengtengMiniTop', profile='shengteng_mini', clock_input_mhz=50, clock_output_mhz=100,
-                    primitive='PLL', baud=5000000, input_configuration={'mode': 'quantized'}, precision=fixture.precision, rtl_sha256=identity.rtl_hashes(self.rtl))
+                    primitive='PLL', baud=1000000, input_configuration={'mode': 'quantized'}, precision=fixture.precision, rtl_sha256=identity.rtl_hashes(self.rtl))
         (self.rtl / 'identity.json').write_text(json.dumps(data))
         self.settings = dict(BUILD_ROOT='vivado/build/fixture_int8/p4', BUILD_DIR='vivado/build/fixture_int8/p4/board',
             MODEL='fixture_int8', PARALLELISM='4', TOP='ShengtengMiniTop', PROFILE='shengteng_mini',
-            CLOCK_INPUT_MHZ='50', CLOCK_OUTPUT_MHZ='100', CLOCK_PRIMITIVE='PLL', BAUD='5000000',
+            CLOCK_INPUT_MHZ='50', CLOCK_OUTPUT_MHZ='100', CLOCK_PRIMITIVE='PLL', BAUD='1000000',
             REQUANTIZE='32', SOFTMAX='24', RTL_DIR=str(self.rtl), WRAPPER_DIR='vivado/rtl',
             XDC_DIR='vivado/constraints', ASYNC_IO_TCL='vivado/clocking/async_io.tcl', PARAMETER_DIR='artifacts/fixture_int8')
         self.dest = Path(self.settings['BUILD_DIR']) / 'requested-inputs.tcl'
@@ -202,7 +202,7 @@ class ProjectIdentityTest(unittest.TestCase):
         Path('project').mkdir()
         Path('project/build.properties').write_text('sbt.version=1.12.15')
         command = [sys.executable, '-B', '-m', 'scripts.fpga_identity', '--model', 'fixture_int8',
-                   '--parallelism', '4', '--rtl-dir', str(self.rtl), '--baud', '5000000',
+                   '--parallelism', '4', '--rtl-dir', str(self.rtl), '--baud', '1000000',
                    '--requantize', '32', '--softmax', '24']
         env = os.environ | {'PYTHONPATH': str(ROOT)}
         result = subprocess.run(command, env=env, capture_output=True, text=True)

@@ -11,7 +11,7 @@ for clock/constraint problems.
 | Part | `xc7a200tfbv484-2` |
 | Clock | W19, 50 MHz input → PLL-generated 100 MHz |
 | Reset | Y19, active low |
-| UART | RX W17, TX V17, default 5000000 baud |
+| UART | RX W17, TX V17, default 1000000 baud |
 
 ## Verification commands and preparation
 
@@ -141,10 +141,12 @@ a stubbed Tcl receipt check; none establishes a new physical inference run.
 Autodetection requires exactly one CH340 VID:PID `1A86:7523`; zero/multiple matches
 fail and Digilent serial interfaces are excluded. Override with
 `UART_PORT=/dev/cu.usbserial-140 UART_TIMEOUT=30` on a verification command.
-`UART_BAUD` defaults to `FPGA_BAUD_RATE=5000000`; full workflows use that baud for
+`UART_BAUD` defaults to `FPGA_BAUD_RATE=1000000`; full workflows use that baud for
 host and elaboration. `FPGA_STAGE_TIMEOUT=7200` bounds full-workflow stages.
-At 100 MHz the UART uses 20 clocks per bit. Use a USB-to-UART adapter and
-driver that support 5 Mbaud. Port autodetection does not check speed support.
+At 100 MHz the UART uses 100 clocks per bit. Use a USB-to-UART adapter and
+driver that support 1 Mbaud. Port autodetection does not check speed support.
+The Mini CH340 on Linux cannot deliver 5 Mbaud even when the tty reports it.
+See the [driver measurements and alternatives for existing images](uart-5mbaud.md).
 For slower adapters, set `FPGA_BAUD_RATE=115200` on both build and verification
 commands, or choose another supported rate.
 
@@ -205,7 +207,7 @@ after interruption; protocol faults latch until reset. The counter saturates at
 Instrumentation costs 133 source register bits (64 counter + 2 status + 64 UART
 snapshot/shift + 3 byte index), saturating increment and byte selection/control,
 with no inference pipeline stage. Eight extra 8N1 characters cost nominally
-80/baud seconds (16 µs at 5000000), plus existing inter-character gaps.
+80/baud seconds (80 µs at 1000000), plus existing inter-character gaps.
 These are RTL-level costs; physical resources/timing require a matching build.
 
 ## Build identity, ordering and programming
