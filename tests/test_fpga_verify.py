@@ -101,7 +101,10 @@ class CampaignTest(unittest.TestCase):
             rtl.mkdir(parents=True)
             (rtl / 'ShengtengMiniTop.sv').write_text('module ShengtengMiniTop; endmodule\n')
             if settings.get('PIPELINING') == '1':
-                plan = dict(version=28, architecture=dict(fabric_write_latency=0, fabric_write_capacity=0,
+                bypass = dict(kind='bypass', inputs=0, radix=0, levels=[], depth=0)
+                plan = dict(version=32, structures={},
+                    read_schedule=dict(representative_distribution=bypass, preparation_depth=0, tag_overlap=0, completion_alignment=0,
+                                       completion_from_issue=False), shared_requantize_skid_slots=0, architecture=dict(write=bypass, control=bypass, fabric_write_latency=0, fabric_write_capacity=0,
                     registered_write_admission=False, control_group_size=0, local_control_latency=0),
                     write_candidate_refill_interval=1, conv_result_addresses_in_logic=False, enabled=True, depth=0, stage_count=0, boundaries=[],
                     additional_read_latency=0, additional_write_latency=0, registered_write_completion=False, registered_read_admission=False,
@@ -109,7 +112,7 @@ class CampaignTest(unittest.TestCase):
                     estimated_response_connections=0, estimated_read_initialization_terms=0,
                     candidate_mask_control=dict(ownership='none', local_groups=0, exclusion_lanes_per_group=0,
                         reused_valid_bits=0, additional_register_bits=0, additional_latency=0),
-                    stage_control=dict(scalar_instances=[1], total_scalar_instances=1, boundaries=[],
+                    stage_control=dict(groups=bypass, scalar_instances=[1], total_scalar_instances=1, boundaries=[],
                         registered_start=False, additional_launch_latency=0),
                     result_delivery=[dict(stage=0, scalar_instances=1, nodes=[], additional_latency=0)],
                     replay_delivery=[], operand_delivery=[])

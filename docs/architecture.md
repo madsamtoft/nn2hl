@@ -185,7 +185,7 @@ outstanding work; restart must not accept stale outputs.
 
 P=1 retains synchronous `TensorMemory` responses. P>1 has two activation buffers,
 each with P scalar banks or P/2 true dual-port banks when
-`nn2hl.dualPortActivation=true` (power-of-two P>=2). At every P, the host input
+`nn2hl.dualPortActivation=1` (power-of-two P>=2). At every P, the host input
 starts in A and each buffer is sized for its largest scheduled tensor. Skip-only
 stages leave A/B ownership intact. Bank uses the low bank-count address bits, row the
 remaining bits. Each lane half uses a separate port of each dual-port bank.
@@ -236,27 +236,84 @@ outside this interval and retain their separate capacity/credit rules.
 
 ### Automatic architectural pipelining
 
-`PIPELINING=0` disables optional boundaries; `PIPELINING=1` selects aggressive,
-deterministic structural rules in `config.MemoryPipelining`. Version 26 expands
-the enabled setting; there is no separate legacy/aggressive mode. P=1 retains
-its existing scalar path. The emitted `memory-pipeline.json` records decisions,
-latency and capacity; the FPGA identity validator rejects older selections.
+`PIPELINING=0` disables optional boundaries. With `PIPELINING=1`,
+`config.MemoryPipelining` builds a version 32 plan from elaborated geometry.
+P=1 retains the scalar path. The board sidecar `memory-pipeline.json` records
+the active fabric networks in `structures`. For each network, `levels` lists
+the number of outputs registered concurrently at each clock, in data-flow
+order. `inputs` is the input count for selection/reduction, the work count
+for independent parallel groups or the target copy count for distribution.
+`radix` bounds each group or branch. Depth is the length of `levels`.
+For example, a 16-lane priority selector with radix eight has levels
+`[2, 1]`. Two independent groups of eight have levels `[2]`.
+
+The top-level `stage_count` sums the levels in `structures`. The
+`read_schedule` records overlap and the distribution of duplicate-address
+decisions inside classification. The request fans out to initialization and
+classification concurrently. Preparation waits for initialization, the
+port decode and all representative copies. The tag and port selection trees
+can overlap by `tag_overlap` clocks before their results meet at the final
+broadcast mask. A multilevel completion tree reduces the cleared issue mask
+while RAM data returns. If the RAM path is longer, `completion_alignment`
+delays just the slot's completion bit until the last word has been assembled.
+Slot reuse clears both partial reductions and this bit. Single-level
+completion and the bypass path use the arrival mask directly.
+Verification asserts that every lane has arrived before delivery capture.
+
+`depth` is the maximum additional path latency after overlap. It excludes
+the mandatory request, synchronous RAM and assembly clocks. A conflict-free
+enabled read appears after three clocks plus `additional_read_latency` when
+the head is free. An uncontested write commits after one clock plus
+`additional_write_latency`. Padding can bypass RAM. Arbitration, conflicts,
+queue occupancy and stalls can increase observed latency. No internal level
+creates a new reservation. The FPGA identity checker validates network shapes,
+latencies and capacity and rejects stale versions for fresh builds.
 
 | Boundary | Selection / retained contract |
 | --- | --- |
 | Traversal to banked requests | Existing two-entry packing queue, always present; per-lane operand credit spans reservation to scalar acceptance |
 | Fabric requests/returns | Existing geometry-based initialization, classification, bank eligibility, RAM-return capture and response delivery; every internal stage stays within the four fabric reservations |
-| Conv BRAM to MAC | Enabled banked Conv captures operand, weight, bias and flags together after synchronous parameter return; existing replay and snapshot rules remain independent |
+| Conv BRAM to MAC | Every Conv registers the operand, weight, bias and flags together after synchronous parameter return, independently of memory pipelining |
 | Add operands / requantized results | Existing aggregate-width rules select paired Add operands and local result registers independently |
+| Shared requantization | One fall-through output slot per shared pipeline when pipelining is enabled, with no added unstalled latency |
 | Stage packet to fabric | Enabled at requested P>=16 for nonempty stage plans; one-cycle forward latency and two shared packet slots, with registered-occupancy admission |
 | Stage control | Existing registered active/running/start selection when multiple stages total more than 128 scalar instances |
 | Lane control | Enabled at P>=16 within stages with more than eight actual lanes; groups follow original lane IDs divided by eight, including pruned/tail assignments |
+
+When read classification stores per-port lane eligibility and the row is wider
+than a lane index within a port, each lane records the local index of the
+first enabled occurrence of its full address in that port half. A winning
+representative's own index is its tag. Selection can therefore start before
+the other lanes' tags are ready. The final candidate compares the winning
+index with those tags and broadcasts only to pending lanes on that port.
+The registered distribution branches decode bank prefixes, so each copy
+serves a distinct range of ports and unused copies can be removed.
+
+The six-level selection budget allows up to eight inputs per priority and
+payload selection group. Each registered read subtree holds its winner and
+advances only when selected by its parent. In a multilevel tree, leaf masks
+contain the first enabled occurrence of each full address within the port
+half. When classification is selected, the first-occurrence flags are saved
+there and distributed in groups of up to eight ports. The final candidate
+expands to all matching pending lanes, including duplicates in other groups.
+Return data is replicated by slot and, above the 8192-connection budget per
+group, by lane range. Slot-local partial completion reductions clear on reuse.
+Initialization groups operate concurrently at the 480-term budget.
+
+With registered write eligibility, admission partitions each slot's unissued
+lanes by physical port. Partial winners carry address, data, lane and whether
+another eligible lane remains. The prepared token clears on command reservation
+and slot replacement. Conflicting writes refill at
+`write_candidate_refill_interval`, covering the candidate tree, any partial
+completion reductions and one reservation update. Other slots prepare in
+parallel. Only physical writes update the committed count. Final completion
+travels with the command that actually retires the packet.
 
 Stage output packets already carry addresses, data, masks and `last`. Enabled
 high-P delivery adds primary/Skip destination flags and selects payload with
 producer-local packet validity. A valid packet must belong to the running
 stage (checked by assertion); `stageRunning` is no longer a write-payload select
-or capture enable. One shared two-entry queue
+or capture enable. One shared two-entry queue with lockstep slices of up to 16 lanes
 cuts both forward delivery and combinational fabric-ready feedback. Its second
 entry holds the one-cycle stopping allowance; no per-stage wide queues are added.
 Initial tensor loading uses this same ingress queue, adding one forward clock
@@ -272,12 +329,15 @@ the stage output register, delivery queue and a destination fabric together
 condition includes delivery emptiness and still waits for every destination's
 physical completion before transferring A/B or Skip ownership.
 
-Local group controls delay reset release and start equally by one clock.
+Local group controls distribute synchronized reset release and start in a
+tree of at most eight branches per register, with at most eight lanes per
+leaf. The architectural control latency reports the deepest stage. Each
+stage instantiates only its occupied groups.
 Shared request and packet owners cancel immediately on stage/hardware reset;
 lane groups finish invalidation one edge later, before their delayed start can
 resume execution. Cores, lane traversals, result queues and address/count state
-use the corresponding local scope. Only the small group active/start registers
-receive preservation attributes, to prevent equivalent-register merging from
+use the corresponding local scope. Group active, start and MAC ownership
+registers receive preservation attributes to prevent equivalent-register merging from
 recreating the flat control net. Bank ownership, dispatcher credits and shared
 stage state retain their original immediate resets. Fabric read/response muxes
 and shared queue admission remain global control consumers.
@@ -290,13 +350,39 @@ unobservable without slot/candidate ownership. Hardware reset and per-inference
 restart invalidate ownership; neither clears activation RAM. Valid bits, FSMs,
 pointers, counts, credits, reservations and arithmetic accumulators retain reset.
 
-These changes establish transaction boundaries, not placement locality or
-timing closure. The added queue stores two full packets; reset removal reduces
-reset loads but does not itself reduce FF count. Preserved group roots also
-constrain some physical optimization. Compare routed resources and timing under
-identical board constraints before drawing a physical conclusion.
+The shared delivery queue stores two complete packets. Preserving group roots
+can limit physical optimization. The [structural pipeline comparison](structural-memory-pipelining.md)
+records the routed baseline and first structural version separately from the
+revised read schedule.
 
 ### Scalar cores and parameter delivery
+
+Banked Conv and Linear select their shared MACs with registered ownership from
+accepted stage launch through completion. Where lane controls are grouped, each
+group has its own preserved copy of the stage selection.
+
+Banked execution shares requantization across mutually exclusive stages. Each
+logical lane shares its first requantizer with the first in other stages, its
+second with their second, and so on. Consecutive conversions in one stream
+therefore remain independent. Only active lanes participate. A position used by
+one stage keeps its dedicated constant multiplier, as does scalar execution.
+
+On accepted stage launch, the executor selects the owning stream and the
+requantizer captures any varying scale multiplier, zero points and signed
+saturation limits. The shared input sign-extends to the widest participating
+input. When all input zero points are zero, ordering the operands by width can
+reduce the multiplier size. In that case the input registers capture the wider
+operand on one port and the narrower on the other, whether the wider value is
+the activation or the scale multiplier. This preserves all signed bits.
+The two elastic slots hold the operands and full product, with rounding and
+saturation after the product register. The selected stream retains ownership
+through stalls until stage completion, when both slots must be empty. Reset
+cancels both slots and clears ownership. Optional result delivery registers
+remain in each stage after the conversion.
+With pipelining enabled, a shared output skid slot holds the first stalled
+result, mask and final flag. Its occupancy controls the arithmetic pipeline's
+ready signal. This cuts the return path from the stage ready mux into Conv
+replay. Reset discards a held result and stage completion requires an empty slot.
 
 Timing-oriented residual Add captures primary and Skip operands, mask and last
 together before arithmetic when the active instances' aggregate input width is
@@ -309,11 +395,10 @@ A matching weight, plus bias on the first operand, arrives one cycle after input
 acceptance. Conv holds responses; Linear retains capture/commit/drain and exports
 `LinearParameterProgress` feature/consume events.
 
-Timing-oriented banked Conv captures a complete operand/weight/bias/flags token
-after the ROM response and live/held selection. Its valid bit owns the token
-through compute acceptance; stalls hold the whole token and reset cancels its
-ownership. This adds one initial clock, preserves the scalar MAC count and
-arithmetic, and is disabled for the legacy path.
+Scalar and banked Conv register the operand and flags together with the selected
+live or saved ROM response before the MAC. The register holds all fields through
+stalls, and reset clears its valid bit. Without stalls, Conv accepts one tap per
+clock and presents each result three clocks after accepting the final tap.
 
 `generator.StoredConv`/`StoredLinear` own P=1 parameter ROMs/global traversal without
 extra registers or address changes; `NodeBuilder` uses these adapters. Banked
@@ -344,16 +429,20 @@ accepts. Absent channels, including C_out<P, are masked; zero-work MAC chains ar
 omitted. Results retain destination addresses through lane queues and commit barriers.
 
 Preparation can overlap replay of the other entry. Release requires accepted final
-tap of the final group. When automatic pipelining selects replay delivery, a
-two-slot shared pipeline accepts the complete operand/tap/group/position before
-lane broadcast. Its front acceptance depends on registered occupancy, with a
-recovery bubble when full; capture transfers ownership out of the snapshot. Each lane
+tap of the final group. When automatic pipelining selects replay delivery, the
+first tap selection captures all required snapshot data before ownership
+transfers. Higher levels select from registered partial operands. Identity
+and validity follow every level. The final selector shares a register with
+the broadcast roots. A separate stopping slot absorbs the last accepted token
+on a stall and freezes all earlier levels while full. Capacity is the total
+forward depth plus one, independent of the number of broadcast copies. Each lane
 still accepts the registered token independently, and parameter reads follow that
 lane's acceptance. A pending token prevents stage drain. Registered entry
 ownership prevents MAC-ready feedback
 into cache addressing; a release on the final-capture edge still takes `waitFree`.
-At the named snapshot footprint, per-entry commands capture at most 16 taps with
-local valid/index/data. Publication waits for the final physical register write;
+At the snapshot footprint budget, each command tree branches to at most
+16 registered children per level. Each leaf drives at most 16 taps with local
+valid/index/data. Publication waits for the final physical register write;
 drain includes both response and command ownership. Payloads need no reset when
 their ownership is invalid. Buffered Conv result-address products and sums use
 `USE_DSP=no` in timing-oriented mode, reserving DSP resources for arithmetic
@@ -368,7 +457,7 @@ The [timing-first investigation](../build/timing-first-20261122/REPORT.md) recor
 the selection budgets, full pipeline metadata and physical limits. Its selected
 P16 dual-port fabric reuses request storage before range/padding initialization,
 uses local candidate validity, and admits reads from registered occupancy.
-It adds three read clocks and two write clocks over the unpipelined fabric.
+That historical configuration added three read clocks and two write clocks.
 Response reservations remain owned until consumption; physical write completion
 still precedes dependent execution and buffer reuse. The paired-Add and
 empty-only response-capture experiments are not selected.
@@ -399,7 +488,7 @@ Software Conv/Linear accumulates in INT64 then casts to INT32; hardware has fini
 signed widths. Explicit Q/DQ conversions cannot be merged or replaced with
 metadata relabeling without potentially changing rounding/saturation. Requantize
 owns an elastic input buffer and arithmetic register stage, including aligned
-metadata; parallel replication belongs above the scalar core.
+metadata. The banked executor plans sharing per lane and position.
 
 `NumericalPrecision`/`NodeBuilder` pass operation precision. Shared Python/forked
 Scala defaults are `REQUANTIZE_FRACTIONAL_BITS=32`, `SOFTMAX_FRACTIONAL_BITS=24`.

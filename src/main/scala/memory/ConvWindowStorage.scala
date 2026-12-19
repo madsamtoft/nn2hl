@@ -9,7 +9,8 @@ import control.Window
   * is retained separately so channel-group replay never rereads activation RAM.
   */
 class ConvWindowStorage(p: Window, lanes: Int, width: Int,
-                        pipelineSnapshot: Boolean = false) extends Module {
+                        pipelineSnapshot: Boolean = false,
+                        selection: config.MemoryPipelining.Network = config.MemoryPipelining.bypass) extends Module {
   private def bits(n: Int): Int = math.max(1, log2Ceil(n max 1))
   private val words = (p.width + lanes - 1) / lanes
   private val depth = p.inChannels * words
@@ -32,6 +33,7 @@ class ConvWindowStorage(p: Window, lanes: Int, width: Int,
     val tap = Input(UInt(bits(p.taps).W))
     val operand = Output(SInt(width.W))
   })
+  val advance = if (selection.depth > 1) Some(IO(Input(Bool()))) else None
   val returned = for (slot <- 0 until p.kernelHeight; bank <- 0 until lanes) yield {
     if (depth == 1) {
       // Contents and response data are uninitialized, as with SyncReadMem.
@@ -59,21 +61,19 @@ class ConvWindowStorage(p: Window, lanes: Int, width: Int,
   val snapshots = Seq.fill(2)(Reg(Vec(p.taps, SInt(width.W))))
   for (entry <- 0 until 2) {
     if (pipelineSnapshot) {
-      // Bound each command's data/enable fanout to sixteen taps. Distinct
-      // group enables retain local data copies instead of a single global CE.
-      // Only command validity resets; data is inaccessible until the controller
-      // has committed every tap and published the entry's ownership.
-      for (base <- 0 until p.taps by commandTaps) {
-        val count = commandTaps min (p.taps - base)
-        val select = io.snapshotWrite && io.snapshotEntry === (entry == 1).B &&
-          io.snapshotIndex >= base.U && io.snapshotIndex < (base + count).U
-        val write = RegNext(select, false.B)
-        val index = RegEnable((io.snapshotIndex - base.U).pad(bits(commandTaps))(bits(commandTaps) - 1, 0), select)
-        val data = RegEnable(io.snapshotData, select)
-        withReset(false.B) {
-          for (offset <- 0 until count) {
-            when(write && index === offset.U) { snapshots(entry)(base + offset) := data }
-          }
+      val plan = config.MemoryPipelining.snapshotPlan(true, p.taps)
+      val root = (io.snapshotWrite && io.snapshotEntry === (entry == 1).B, io.snapshotIndex, io.snapshotData)
+      val commands = PipelineNetwork.distribute(plan, root) {
+        case ((valid, index, data), level, branch) =>
+          val span = (level until plan.depth).foldLeft(1L)((n, _) => n * commandTaps)
+          val base = branch * span
+          val selected = valid && index >= base.U && index < (base + span).U
+          (RegNext(selected, false.B), RegEnable(index, selected), RegEnable(data, selected))
+      }
+      for (((write, index, data), group) <- commands.zipWithIndex) {
+        val base = group * commandTaps
+        for (tap <- base until (p.taps min (base + commandTaps))) {
+          when(write && index === tap.U) { snapshots(entry)(tap) := data }
         }
       }
     } else {
@@ -82,5 +82,22 @@ class ConvWindowStorage(p: Window, lanes: Int, width: Int,
       }
     }
   }
-  io.operand := Mux(io.replayEntry, snapshots(1)(io.tap), snapshots(0)(io.tap))
+  if (selection.depth <= 1) {
+    io.operand := Mux(io.replayEntry, snapshots(1)(io.tap), snapshots(0)(io.tap))
+  } else {
+    // Capture the selected low-order tap of every group before releasing
+    // snapshot ownership. Higher levels then depend only on retained data.
+    val leaves = (0 until p.taps).map(i => Mux(io.replayEntry, snapshots(1)(i), snapshots(0)(i)))
+    val (finalists, index) = selection.levels.init.foldLeft((leaves: Seq[SInt], io.tap)) {
+      case ((values, tap), count) =>
+        val offset = tap % selection.radix.U
+        val partials = values.grouped(selection.radix).map { group =>
+          val value = if (group.size == 1) group.head else VecInit(group)(offset)
+          RegEnable(value, advance.get)
+        }.toVector
+        require(partials.size == count)
+        (partials, RegEnable(tap / selection.radix.U, advance.get))
+    }
+    io.operand := VecInit(finalists)(index)
+  }
 }

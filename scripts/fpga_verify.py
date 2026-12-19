@@ -594,7 +594,7 @@ class Campaign:
         if self.args.mode == 'program':
             elaboration = read_json(rtl / 'elaboration.json')
             if (elaboration.get('identity') != identity or
-                    elaboration.get('dual_port_activation') is not (self.args.dualport == 'true')):
+                    elaboration.get('dual_port_activation') is not (self.args.dualport == '1')):
                 raise Failure('build_identity_failure', 'Saved RTL dual-port selection differs from requested configuration')
         return identity
 
@@ -844,7 +844,7 @@ class Campaign:
             'programming_status': 'EXTERNAL_UNKNOWN' if self.args.mode == 'uart' else 'NOT_RUN',
             'bitstream_sha256': None, 'result': 'RUNNING', 'elapsed_seconds': 0}
         if self.args.mode == 'program':
-            c['dualport'] = self.args.dualport == 'true'
+            c['dualport'] = self.args.dualport == '1'
         self.report['configurations'].append(c)
         prep = self.preparations.get(c['quantized_model'])
         if prep:
@@ -970,7 +970,7 @@ def arguments(argv=None):
                         help='program: validate/program an existing build and test existing references only')
     parser.add_argument('--build-root', type=Path, help='Existing FPGA_BUILD_ROOT (program mode only)')
     parser.add_argument('--rtl-dir', type=Path, help='Existing FPGA_RTL_DIR (program mode only)')
-    parser.add_argument('--dualport', choices=('false', 'true'), default='false')
+    parser.add_argument('--dualport', choices=('0', '1'), default='0')
     parser.add_argument('--models', nargs='+', required=True)
     parser.add_argument('--quant-model')
     parser.add_argument('--input-mode', choices=('quantized', 'raw-uint8'), default='quantized')
@@ -979,7 +979,7 @@ def arguments(argv=None):
     parser.add_argument('--samples', type=Path, help='Paired MNIST directory from generate_digits')
     parser.add_argument('--parallelisms', nargs='+', type=int, default=[1])
     parser.add_argument('--port')
-    parser.add_argument('--baud', type=int, default=115200)
+    parser.add_argument('--baud', type=int, default=host.DEFAULT_BAUD)
     parser.add_argument('--timeout', type=float, default=30)
     parser.add_argument('--guard', type=float, default=.15)
     parser.add_argument('--stage-timeout', type=float, default=7200)
@@ -1008,7 +1008,7 @@ def arguments(argv=None):
         args.build_root = args.build_root.resolve()
         args.rtl_dir = args.rtl_dir.resolve()
         p = args.parallelisms[0]
-        if p <= 0 or p & (p - 1) or (args.dualport == 'true' and p == 1):
+        if p <= 0 or p & (p - 1) or (args.dualport == '1' and p == 1):
             parser.error('program requires power-of-two parallelism; dual-port requires P>=2')
     elif args.build_root or args.rtl_dir:
         parser.error('--build-root/--rtl-dir are only for program mode')

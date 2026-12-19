@@ -106,8 +106,8 @@ class ConvThroughputSpec extends AnyFlatSpec with ChiselScalatestTester {
           s"Output gaps: $outputCycles"
         )
         assert(
-          outputCycles.head == tapCycles(3) + 2,
-          "Expected the first write two clocks after the fourth accepted tap"
+          outputCycles.head == tapCycles(3) + 3,
+          "Expected the first write three clocks after the fourth accepted tap"
         )
 
         info(

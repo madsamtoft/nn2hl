@@ -11,7 +11,7 @@ for clock/constraint problems.
 | Part | `xc7a200tfbv484-2` |
 | Clock | W19, 50 MHz input → PLL-generated 100 MHz |
 | Reset | Y19, active low |
-| UART | RX W17, TX V17, default 115200 baud |
+| UART | RX W17, TX V17, default 1000000 baud |
 
 ## Verification commands and preparation
 
@@ -21,7 +21,7 @@ make verify-uart MODEL=mnist
 
 # Program an existing accepted build, then test all existing trusted vectors.
 # No training, extraction, reference generation, elaboration or FPGA build.
-make fpga-verify-existing MODEL=mnist PARALLELISM=4 DUALPORT=true PIPELINING=0
+make fpga-verify-existing MODEL=mnist PARALLELISM=4 DUALPORT=1 PIPELINING=0
 
 # Prepare missing data, build/check, program SRAM, verify one configuration.
 make fpga-verify MODEL=mnist PARALLELISM=4
@@ -56,11 +56,11 @@ Recovery reloads the same validated bitstream using `fpga-program-only`.
 For an explicitly requested sequential SRAM campaign using existing builds:
 
 ```bash
-# Defaults match model_sweep.sh: all six models, P=2/4/8/16/32, dual-port, PIPELINING=0.
+# Defaults cover both DUALPORT and PIPELINING settings. DUALPORT=1 skips P=1.
 ./fpga_test_sweep.sh UART_PORT=/dev/ttyUSB0
 
 # Select just the builds to test; both base and quantized model names work.
-MODELS="mnist small_resnet" PARALLELISMS="2 4" DUALPORTS=true PIPELININGS="0 1" \
+MODELS="mnist small_resnet" PARALLELISMS="2 4" DUALPORTS=1 PIPELININGS="0 1" \
   ./fpga_test_sweep.sh UART_PORT=/dev/ttyUSB0 FPGA_RECOVERIES=0
 ```
 
@@ -141,8 +141,15 @@ a stubbed Tcl receipt check; none establishes a new physical inference run.
 Autodetection requires exactly one CH340 VID:PID `1A86:7523`; zero/multiple matches
 fail and Digilent serial interfaces are excluded. Override with
 `UART_PORT=/dev/cu.usbserial-140 UART_TIMEOUT=30` on a verification command.
-`UART_BAUD` defaults to `FPGA_BAUD_RATE=115200`; full workflows use that baud for
+`UART_BAUD` defaults to `FPGA_BAUD_RATE=1000000`; full workflows use that baud for
 host and elaboration. `FPGA_STAGE_TIMEOUT=7200` bounds full-workflow stages.
+At 100 MHz the UART uses 100 clocks per bit. Use a USB-to-UART adapter and
+driver that support 1 Mbaud. Port autodetection does not check speed support.
+The Mini CH340 on Linux cannot deliver 5 Mbaud even when the tty reports it.
+See the [driver measurements and alternatives for existing images](uart-5mbaud.md).
+For slower adapters, set `FPGA_BAUD_RATE=115200` on both build and verification
+commands, or choose another supported rate.
+
 An existing image must match baud/model. The unframed protocol cannot identify
 running model/P/bitstream: standalone reports label them requested and use
 `EXTERNAL_UNKNOWN` programming identity without asserted bitstream hash. Their
@@ -171,6 +178,11 @@ old firmware without metadata fails as incomplete. Tensor/metadata share one
 timeout; missing/truncated metadata or bytes after N+8 fail. `events.jsonl`
 separates `model_output`, `cycle_count`, `after_response`; raw captures remain.
 `scripts/fpga_uart.py` prints tensor and cycles separately even on numerical mismatch.
+Use `--output result.hex` to save the actual tensor after a complete response,
+one two-digit HEX byte per line in UART order, excluding the cycle count.
+The file must be new. A mismatch with `--expected` still saves the actual tensor
+and exits with status 1. You can combine `--output` with `--trace`. Raw
+`--diagnostic` captures do not decode a tensor and cannot use `--output`.
 
 `ModelTop` counts in the model/UART execution domain (Mini: 100 MHz):
 
@@ -195,7 +207,7 @@ after interruption; protocol faults latch until reset. The counter saturates at
 Instrumentation costs 133 source register bits (64 counter + 2 status + 64 UART
 snapshot/shift + 3 byte index), saturating increment and byte selection/control,
 with no inference pipeline stage. Eight extra 8N1 characters cost nominally
-80/baud seconds (~0.694 ms at 115200), plus existing inter-character gaps.
+80/baud seconds (80 µs at 1000000), plus existing inter-character gaps.
 These are RTL-level costs; physical resources/timing require a matching build.
 
 ## Build identity, ordering and programming
@@ -305,12 +317,22 @@ metadata logic; substantial manifest automation is a separate task.
 
 ### Architectural pipeline verification and comparison
 
-`PIPELINING` remains binary: `0` disables optional pipelining, `1` selects the
-aggressive automatic rules, including the high-P write-delivery/control cuts.
+Use `PIPELINING=1` for the accepted v32 structural pipeline in final synthesis.
+The default `PIPELINING=0` disables optional pipelining.
 The earlier enabled implementation is no longer a separate selectable mode.
 An old implementation requires its old source revision and cannot be presented
 as a same-revision comparison. Use off/on below for a controlled comparison;
 preserve existing historical enabled reports separately.
+
+The [structural pipeline comparison](structural-memory-pipelining.md) records
+the single-stage baseline and subsequent structural plans. To inspect saved
+builds, `logs/vivado_summarize.py` reads each plan from the RTL identity
+whose hash matches the build receipt. Use `--rtl-root` for a non-default
+generated RTL tree or `--runs` for individual completed directories containing
+`rtl/identity.json` and `vivado/board`. The CSV includes routed TNS, the
+pipeline version, added read/write cycles, network shapes and read schedule.
+Individual runs omit simulation sweep data because its keys omit the source
+revision. The comparison report shows how to reproduce the summary.
 
 Run from the repository root with the tools in [requirements](requirements.md).
 These commands reuse saved artifacts/vectors and do not train, regenerate
@@ -337,13 +359,13 @@ make test-model MODEL=simple_mnist TEST_VECTORS=1 PARALLELISM=2 PIPELINING=0
 make test-model MODEL=simple_mnist TEST_VECTORS=1 PARALLELISM=4 PIPELINING=0
 make test-model MODEL=simple_mnist TEST_VECTORS=1 PARALLELISM=4 PIPELINING=1
 NN2HL_MODEL_REPEATS=2 make test-model MODEL=simple_mnist TEST_VECTORS=1 \
-  PARALLELISM=16 DUALPORT=true PIPELINING=1
+  PARALLELISM=16 DUALPORT=1 PIPELINING=1
 
 # Complete saved MNIST cohort at P32, plus every expanded node.
 # ModelTopTest repeats the cohort twice without reset. Nodes use integer references.
 mnist_vectors=$(.venv/bin/python -c 'import json; m=json.load(open("verification/vectors/mnist_int8/reference.json")); n=len(m["test_indices"]); assert m["test_indices"] == list(range(n)); print(n)')
 NN2HL_MODEL_REPEATS=2 make test-model test-nodes MODEL=mnist \
-  PARALLELISM=32 DUALPORT=true PIPELINING=1 TEST_VECTORS="$mnist_vectors" \
+  PARALLELISM=32 DUALPORT=1 PIPELINING=1 TEST_VECTORS="$mnist_vectors" \
   REFERENCE_SOURCE=integer REQUANTIZE_FRACTIONAL_BITS=32 SOFTMAX_FRACTIONAL_BITS=24
 ```
 
@@ -364,7 +386,7 @@ failures=0
 for p in 16 32; do
   for pipeline in 0 1; do
     make fpga-synth fpga-build MODEL=mnist PARALLELISM="$p" \
-      DUALPORT=true PIPELINING="$pipeline" \
+      DUALPORT=1 PIPELINING="$pipeline" \
       FPGA_PART=xc7a200tfbv484-2 FPGA_FAIL_TIMING=1 \
       REQUANTIZE_FRACTIONAL_BITS=32 SOFTMAX_FRACTIONAL_BITS=24 \
       FPGA_RTL_DIR="$comparison/p$p/pipeline$pipeline/rtl" \
@@ -375,7 +397,7 @@ done
 (exit "$failures")
 
 # Optional P64 structural/physical exploration; no assertion of device support.
-make fpga-synth fpga-build MODEL=mnist PARALLELISM=64 DUALPORT=true PIPELINING=1 \
+make fpga-synth fpga-build MODEL=mnist PARALLELISM=64 DUALPORT=1 PIPELINING=1 \
   FPGA_PART=xc7a200tfbv484-2 FPGA_FAIL_TIMING=1 \
   REQUANTIZE_FRACTIONAL_BITS=32 SOFTMAX_FRACTIONAL_BITS=24 \
   FPGA_RTL_DIR="$comparison/p64/pipeline1/rtl" \
@@ -403,7 +425,7 @@ make -j4 fpga-build fpga-gui MODEL=mnist PARALLELISM=4
 All board commands select
 `vivado/build/<quantized-model>/p<P>/xc7a200tfbv484-2/ShengtengMiniTop/board/project/nn_<quantized-model>.xpr`;
 RTL is in `generated/fpga/<quantized-model>/p<P>/`. Model/P isolate projects despite
-shared basenames. `DUALPORT=true` uses `p<P>-dual/` in both paths.
+shared basenames. `DUALPORT=1` uses `p<P>-dual/` in both paths.
 `FPGA_BUILD_ROOT`/`FPGA_RTL_DIR` allow other repository-local destinations;
 build roots must lie below `vivado/build/` or `build/`.
 
@@ -475,7 +497,7 @@ invalidates project reuse, so use a separate generated build root to retain
 failure evidence. The selected timing-first candidate requires it:
 
 ```bash
-make fpga-build MODEL=small_resnet PARALLELISM=16 DUALPORT=true PIPELINING=1 \
+make fpga-build MODEL=small_resnet PARALLELISM=16 DUALPORT=1 PIPELINING=1 \
   FPGA_POST_ROUTE_PHYS_OPT=1 FPGA_THREADS=2 \
   FPGA_RTL_DIR=build/timing-first-production/rtl \
   FPGA_BUILD_ROOT=build/timing-first-production/fpga

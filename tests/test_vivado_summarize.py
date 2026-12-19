@@ -27,18 +27,53 @@ class VivadoSummaryTest(unittest.TestCase):
         (self.reports / 'route_timing.rpt').write_text(
             'WNS(ns) TNS(ns) endpoints total WHS(ns)\n---- ---- ---- ---- ----\n1.2 0 0 10 0.1\n')
 
-    def summarize(self):
+    def summarize(self, *args):
         output = self.root / 'out.md'
         process = subprocess.run([sys.executable, '-B', 'logs/vivado_summarize.py',
-                                  self.root / 'build', '--markdown', output],
+                                  *(args or [self.root / 'build']), '--markdown', output],
                                  check=True, capture_output=True, text=True)
         row, = csv.DictReader(io.StringIO(process.stdout))
         return row, output.read_text()
 
+    def save_pipeline(self, rtl):
+        rtl.mkdir(parents=True)
+        plan = dict(version=32, enabled=True, lanes=2, banks=1, additional_read_latency=2,
+                    additional_write_latency=1, structures={'bank-eligibility': dict(
+                        kind='selection', levels=[2, 1])}, read_schedule=dict(preparation_depth=0))
+        data = json.dumps(dict(model='net', parallelism=2, top='Top', memory_pipeline=plan)).encode()
+        (rtl / 'identity.json').write_bytes(data)
+        receipt = dict(model='net', parallelism=2, part='part', top='Top', pipelining=1,
+                       timing='PASS', implementation='PASS', rtl_identity_sha256=hashlib.sha256(data).hexdigest())
+        (self.board / 'build-receipt.txt').write_text(''.join(f'{k}={v}\n' for k, v in receipt.items()))
+
+    def test_isolated_run_uses_hash_bound_plan_and_routed_tns(self):
+        self.save_pipeline(self.root / 'rtl')
+        (self.root / 'vivado').mkdir()
+        self.board.rename(self.root / 'vivado/board')
+        row, text = self.summarize('--runs', self.root)
+        self.assertEqual((row['status'], row['dualport'], row['pipeline_version'], row['tns']),
+                         ('PASS', '1', '32', '0'))
+        self.assertEqual((row['additional_read_latency'], row['additional_write_latency']), ('2', '1'))
+        self.assertEqual(json.loads(row['pipeline_structures'])['bank-eligibility']['levels'], [2, 1])
+        self.assertIn('bank-eligibility (selection) 2 → 1', text)
+        (self.root / 'rtl/identity.json').write_text('{}')
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.summarize('--runs', self.root)
+
+    def test_sweep_omits_pipeline_if_rtl_has_been_replaced(self):
+        rtl = self.root / 'rtl/net/p2-dual-pipeline'
+        self.save_pipeline(rtl)
+        args = (self.root / 'build', '--rtl-root', self.root / 'rtl')
+        row, _ = self.summarize(*args)
+        self.assertEqual(row['pipeline_version'], '32')
+        (rtl / 'identity.json').write_text('{}')
+        row, _ = self.summarize(*args)
+        self.assertEqual((row['status'], row['pipeline_version']), ('PASS', ''))
+
     def test_synthesis_error_excludes_old_route(self):
         self.log.write_text('ERROR: [Synth 8-6058] assertion failed | net\nERROR: wait_on_runs failed\n')
         row, text = self.summarize()
-        self.assertIn('P=2, DUALPORT=true, PIPELINING=1', text)
+        self.assertIn('P=2, DUALPORT=1, PIPELINING=1', text)
         self.assertIn(r'assertion failed \| net', text)
         self.assertNotIn('wait_on_runs', text)
         self.assertEqual((row['status'], row['LUTs'], row['wns']), ('Synth failed', '', ''))

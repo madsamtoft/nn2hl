@@ -233,7 +233,8 @@ class TransactionTest(unittest.TestCase):
                 (root / "expected.hex").write_text(expected)
                 command = ["fpga_uart.py", "--port", "fake", "--model", str(root / "model.json"),
                            "--input", str(root / "input.hex"), "--expected", str(root / "expected.hex"),
-                           "--trace", str(root / "capture"), "--guard-seconds", ".03"]
+                           "--trace", str(root / "capture"), "--guard-seconds", ".03",
+                           "--output", str(root / "capture/output.hex")]
                 uart = Port(self.data, response=b"\x80\xff" + (173891).to_bytes(8, "little"))
                 output = io.StringIO()
                 with patch.object(sys, "argv", command), patch.object(host.serial, "Serial", return_value=uart), \
@@ -245,6 +246,7 @@ class TransactionTest(unittest.TestCase):
                             host.main()
                         self.assertEqual(error.exception.code, 1)
                 self.assertIn("FPGA output (2 elements)", output.getvalue())
+                self.assertEqual((root / "capture/output.hex").read_text(), "80\nFF\n")
                 self.assertIn("int8: [-128, -1]", output.getvalue())
                 self.assertIn("FPGA execution:\n  cycles: 173891", output.getvalue())
                 if status == "mismatch":
@@ -252,6 +254,20 @@ class TransactionTest(unittest.TestCase):
                 summary = json.loads((root / "capture/summary.json").read_text())
                 self.assertEqual(summary["status"], status)
                 self.assertEqual(summary["actual_model_execution_cycles"], 173891)
+
+    def test_output_rejects_existing_file_and_diagnostic_before_serial_open(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "output.hex"
+            for extra in (["--diagnostic", directory], []):
+                if not extra:
+                    path.write_text("original")
+                command = ["fpga_uart.py", "--output", str(path), *extra]
+                with patch.object(sys, "argv", command), patch.object(host.serial, "Serial") as serial, \
+                        contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
+                    host.main()
+                self.assertEqual(error.exception.code, 2)
+                serial.assert_not_called()
+            self.assertEqual(path.read_text(), "original")
 
     def test_stale_bytes_rejected_and_preserved_before_writes(self):
         uart = FakeSerial(self.data, stale=b"old")
@@ -303,7 +319,7 @@ class TransactionTest(unittest.TestCase):
                 pass
 
             def get_settings(self):
-                return {"baudrate": 115200}
+                return {"baudrate": 1000000}
 
             def fileno(self):
                 raise OSError("Fake serial port")
@@ -320,6 +336,8 @@ class TransactionTest(unittest.TestCase):
                        "--diagnostic" if diagnostic else "--trace", str(root / "capture")]
             if short:
                 command.append("--diagnostic-short-input")
+            if not diagnostic:
+                command.extend(["--output", str(root / "output.hex")])
             with patch.object(sys, "argv", command), patch.object(host.serial, "Serial", return_value=uart), \
                     patch.object(host.time, "monotonic", side_effect=lambda: uart.now), \
                     patch.object(host, "print_tensor") as print_tensor, patch("builtins.print"):
@@ -329,6 +347,7 @@ class TransactionTest(unittest.TestCase):
                     with self.assertRaises(host.ProtocolError):
                         host.main()
                 print_tensor.assert_not_called()
+            self.assertFalse((root / "output.hex").exists())
             summary = json.loads((root / "capture/summary.json").read_text())
             self.assertEqual(summary["status"], "diagnostic_capture" if diagnostic else "error")
             self.assertTrue(summary["early_rx_hex"])

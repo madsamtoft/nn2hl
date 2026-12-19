@@ -31,10 +31,10 @@ object NodeBuilder {
                          parallelism: Int, precision: NumericalPrecision,
                          linearLane: Option[LinearLane] = None,
                          convParameters: Option[ScalarParameterResponse] = None,
-                         pipelineConvParameters: Boolean = false, sharedMac: Option[interfaces.SharedMacPort] = None): StreamTensor = {
+                         sharedMac: Option[interfaces.SharedMacPort] = None): StreamTensor = {
     require(input.lanes == parallelism)
     node match {
-      case n: ConvNode => buildConv(model, n, input, convParameters, pipelineConvParameters, sharedMac)
+      case n: ConvNode => buildConv(model, n, input, convParameters, sharedMac)
       case n: LinearNode => buildLinear(model, n, input, linearLane, sharedMac)
       case n: MaxPoolNode => buildMaxPool(n, input)
       case n: SoftmaxNode => buildSoftMax(n, input, precision)
@@ -56,7 +56,7 @@ object NodeBuilder {
   }
 
   private def buildConv(model: QuantizedModel, node: ConvNode, input: TraversalTensor,
-                        parameters: Option[ScalarParameterResponse], pipelineParameters: Boolean, sharedMac: Option[interfaces.SharedMacPort]): StreamTensor = {
+                        parameters: Option[ScalarParameterResponse], sharedMac: Option[interfaces.SharedMacPort]): StreamTensor = {
     require(input.bitWidth == node.input.bits, s"Conv '${node.name}' expects ${node.input.bits}-bit input, got ${input.bitWidth}-bit")
     val window = NodeSemantics.convolutionWindow(node, input.shape)
     require(node.input.bits == activationBitWidth, s"Current Conv implementation requires $activationBitWidth-bit input, model specifies ${node.input.bits}")
@@ -73,7 +73,7 @@ object NodeBuilder {
         val conv = Module(new StoredConv(window, weightData, biasData))
         connectTraversalOperator(input, conv.io.in, conv.io.out, outputShape, node.accumulator.bits)
       case Some(response) =>
-        val conv = Module(new Conv(window.taps, pipelineParameters, sharedMac.isDefined))
+        val conv = Module(new Conv(window.taps, sharedMac = sharedMac.isDefined))
         sharedMac.foreach(_ <> conv.shared.get)
         conv.parameters := response
         connectTraversalOperator(input, conv.io.in, conv.io.out, outputShape, node.accumulator.bits)

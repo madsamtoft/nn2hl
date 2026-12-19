@@ -10,7 +10,7 @@ class TensorUartBridgeSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "fixed-length tensor UART transport"
 
   // Eight clocks/bit accelerates transport only; UartSpec and the saved-model
-  // RTL replay separately retain the production 100 MHz / 115200 divisor.
+  // RTL replay separately retain the production 100 MHz / 1000000 divisor.
   private class Driver(dut: TensorUartBridge, p: Int) {
     var cycle = 0
     var allowInput = true

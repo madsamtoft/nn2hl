@@ -12,8 +12,8 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "Conv"
 
   for (taps <- Seq(1, 4, 18)) {
-    it should s"align registered parameter responses through bubbles stalls and reset taps=$taps" in {
-      test(new Conv(taps, pipelineParameters = true))
+    it should s"align parameter responses through bubbles stalls and reset taps=$taps" in {
+      test(new Conv(taps))
         .withAnnotations(testutil.SimulationBackend.select(Seq.empty)) { dut =>
         dut.clock.setTimeout(0)
         def activation(i: Int): Int = (i * 37 + 5) % 256 - 128
@@ -46,6 +46,8 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
             dut.parameters.bias.poke(responseBias.S)
             val ready = tick >= 12 && tick % 19 >= 8
             dut.io.out.ready.poke(ready.B)
+            // A single tap passes through the input, compute and result registers.
+            if (taps == 1 && tick <= 3) dut.io.out.valid.expect((tick == 3).B)
             held.foreach { case (data, last) =>
               dut.io.out.valid.expect(true.B)
               dut.io.out.bits.data(0).expect(data.S); dut.io.out.bits.last.expect(last.B)
@@ -59,8 +61,8 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
               if (ready) received += 1
             } else held = None
             val fire = offered && dut.io.in.ready.peek().litToBoolean
-            val nextWeight = if (fire) weight(sent) else responseWeight
-            val nextBias = if (fire && sent % taps == 0) bias(sent / taps) else responseBias
+            val nextWeight = if (fire) weight(sent) else 0
+            val nextBias = if (fire && sent % taps == 0) bias(sent / taps) else 0
             dut.clock.step()
             responseWeight = nextWeight; responseBias = nextBias
             if (fire) { sent += 1; offered = false }
@@ -157,6 +159,10 @@ class ConvTest extends AnyFlatSpec with ChiselScalatestTester {
         }
 
         // The final tap is now in the operand register.
+        dut.io.out.valid.expect(false.B)
+        dut.clock.step()
+
+        // The compute register now holds the final tap and its ROM response.
         dut.io.out.valid.expect(false.B)
         dut.clock.step()
 

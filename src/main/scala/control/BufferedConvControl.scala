@@ -12,7 +12,8 @@ import memory._
   */
 class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
                           storage: StorageLayout, inputWidth: Int,
-                          pipelineSnapshot: Boolean = false) extends Module {
+                          pipelineSnapshot: Boolean = false,
+                          selection: config.MemoryPipelining.Network = config.MemoryPipelining.bypass) extends Module {
   require(lanes >= 2 && isPow2(lanes))
   require(inputWidth > 0 && inputWidth <= width)
   private def bits(n: Int): Int = math.max(1, log2Ceil(n max 1))
@@ -53,7 +54,8 @@ class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
   val prepared = RegInit(VecInit(Seq.fill(2)(false.B)))
   val prepareEntry = RegInit(false.B)
   val replayEntry = RegInit(false.B)
-  val cache = Module(new ConvWindowStorage(p, lanes, inputWidth, pipelineSnapshot))
+  val cache = Module(new ConvWindowStorage(p, lanes, inputWidth, pipelineSnapshot, selection))
+  cache.advance.foreach(_ := io.advance)
   val top = (oy * p.strideY.U).zext - p.padY.S
   val row = top + scan.zext
   val rowInside = row >= 0.S && row < p.height.S
@@ -133,11 +135,13 @@ class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
   cache.io.snapshotIndex := responseIndex
   cache.io.snapshotData := Mux(responseInside, cache.io.readData, 0.S)
   cache.io.tap := tap
-  // Snapshot commands commit one clock after local capture when selected.
-  // Publish ownership on that physical write edge, never the command edge.
-  val snapshotCommit = if (pipelineSnapshot) RegNext(snapshotPending, false.B) else snapshotPending
-  val commitIndex = if (pipelineSnapshot) RegEnable(responseIndex, snapshotPending) else responseIndex
-  val commitEntry = if (pipelineSnapshot) RegEnable(responseEntry, snapshotPending) else responseEntry
+  // Publication follows the last local command, including all branch decodes.
+  val commandDepth = config.MemoryPipelining.snapshotPlan(pipelineSnapshot, p.taps).depth
+  val (snapshotCommit, commitIndex, commitEntry) = (0 until commandDepth)
+    .foldLeft((snapshotPending, responseIndex, responseEntry)) {
+      case ((valid, idx, entry), _) =>
+        (RegNext(valid, false.B), RegEnable(idx, valid), RegEnable(entry, valid))
+    }
   when(issueSnapshot) {
     when(inside) { assert(matches.asUInt.orR, "Window row must be loaded before snapshot") }
     when(index === (p.taps - 1).U) {
@@ -175,12 +179,20 @@ class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
   when(state === waitFree && !prepared(prepareEntry)) {
     state := Mux(ox === 0.U, checkRows, snapshotRequest)
   }
-  io.valid := prepared(replayEntry) && !reset.asBool
+  val issuing = prepared(replayEntry) && !reset.asBool
+  val (selectedValid, selectedTap, selectedGroup, selectedPosition, pendingSelection) =
+    selection.levels.dropRight(1).foldLeft((issuing, tap, group, position, false.B)) {
+      case ((valid, idx, channel, pos, busy), _) =>
+        val held = RegEnable(valid, false.B, io.advance)
+        (held, RegEnable(idx, io.advance), RegEnable(channel, io.advance),
+          RegEnable(pos, io.advance), busy || held)
+    }
+  io.valid := selectedValid && !reset.asBool
   io.operand := cache.io.operand
-  io.tap := tap; io.group := group; io.position := position
-  io.drained := state === done && !prepared.asUInt.orR &&
+  io.tap := selectedTap; io.group := selectedGroup; io.position := selectedPosition
+  io.drained := state === done && !prepared.asUInt.orR && !pendingSelection &&
     !snapshotPending && !snapshotCommit && !metadata.io.deq.valid
-  when(io.valid && io.advance) {
+  when(issuing && io.advance) {
     when(tap === (p.taps - 1).U) {
       tap := 0.U
       when(group === (groups - 1).U) {
@@ -197,7 +209,7 @@ class BufferedConvControl(p: Window, lanes: Int, capacity: Int, width: Int,
     when(issueSnapshot) { assert(!prepared(prepareEntry), "Snapshot producer must own a free entry") }
     when(cache.io.snapshotWrite) {
       assert(!prepared(responseEntry), "Snapshot capture cannot overwrite a ready entry")
-      assert(!io.valid || responseEntry =/= replayEntry, "Snapshot capture cannot overwrite replay")
+      assert(!issuing || responseEntry =/= replayEntry, "Snapshot capture cannot overwrite replay")
     }
     when(snapshotCommit && commitIndex === (p.taps - 1).U && !reset.asBool) {
       assert(state === snapshotDrain)

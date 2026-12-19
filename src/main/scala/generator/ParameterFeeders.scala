@@ -60,10 +60,7 @@ class StoredConv(window: control.Window, weightFile: String, biasFile: String) e
   }
 }
 
-/** Original enabled one-cycle ROMs and address updates, with no added buffering.
-  * Linear's consume notification preserves the non-power-of-two address cone:
-  * it advances on the original accumulate clock, independently of ROM enable.
-  */
+/** Scalar Linear parameter traversal with one synchronous read per accepted feature. */
 class StoredLinear(inFeatures: Int, outFeatures: Int, weightFile: String, biasFile: String) extends Module {
   require(inFeatures > 0 && outFeatures > 0)
   val io = IO(new TraversalOperatorIO(1, activationBitWidth, accumulatorBitWidth))
@@ -75,11 +72,11 @@ class StoredLinear(inFeatures: Int, outFeatures: Int, weightFile: String, biasFi
   weightMem.io.clock := clock
   biasMem.io.clock := clock
   val weightAddress = if (isPow2(inFeatures) || outFeatures == 1) {
-    outputIndex * inFeatures.U + core.parameterProgress.feature
+    outputIndex * inFeatures.U + core.requestFeature
   } else {
     val address = RegInit(0.U(counterWidth(outFeatures * inFeatures).W))
-    when(core.parameterProgress.valid) {
-      address := Mux(core.parameterProgress.last, 0.U, address + 1.U)
+    when(io.in.fire) {
+      address := Mux(io.in.bits.last, 0.U, address + 1.U)
     }
     address
   }

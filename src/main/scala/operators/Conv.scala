@@ -12,7 +12,7 @@ import config.HardwareConfig._
   * The completed MAC result is consumed while the next window starts.
   * last marks the final assigned window, independent of its global identity.
   */
-class Conv(taps: Int, pipelineParameters: Boolean = false, sharedMac: Boolean = false) extends Module {
+class Conv(taps: Int, sharedMac: Boolean = false) extends Module {
   require(taps > 0)
   require(activationBitWidth == weightBitWidth)
   val io = IO(new TraversalOperatorIO(1, activationBitWidth, accumulatorBitWidth))
@@ -25,19 +25,17 @@ class Conv(taps: Int, pipelineParameters: Boolean = false, sharedMac: Boolean = 
   private val resultLast = Reg(Bool())
   private val resultLaneValid = Reg(Bool())
 
-  // First accepted tap initializes the reduction bias; resultValid owns output metadata.
-  // Holds the active reduction's bias.
+  // The bias serves the active reduction and its result. A new group can
+  // replace it only when the previous result is absent or accepted.
   private val groupBias = Reg(SInt(biasBitWidth.W))
-  // Holds the completed reduction's bias through output acceptance.
-  private val resultBias = Reg(SInt(biasBitWidth.W))
 
   private val step = !resultValid || io.out.ready
-  // The optional compute token holds a complete operand and its synchronous
+  // The compute register holds a complete operand and its synchronous
   // parameter response. ROM selection and stalled-response muxing end here,
   // before the MAC/bias datapath; no arithmetic unit is duplicated.
-  private val computeValid = if (pipelineParameters) Some(RegInit(false.B)) else None
-  private val computeReady = computeValid.map(v => !v || step).getOrElse(step)
-  io.in.ready := (if (pipelineParameters) !operandsValid || computeReady else step)
+  private val computeValid = RegInit(false.B)
+  private val computeReady = !computeValid || step
+  io.in.ready := !operandsValid || computeReady
   val weightRead = parameters.weight
   val biasRead = parameters.bias
 
@@ -54,15 +52,17 @@ class Conv(taps: Int, pipelineParameters: Boolean = false, sharedMac: Boolean = 
   }
   private val selectedWeight = Mux(parametersHeld, savedWeight, weightRead)
   private val selectedBias = Mux(parametersHeld, savedBias, biasRead)
-  private val computeOperands = if (pipelineParameters) RegEnable(operands, computeReady && operandsValid) else operands
-  private val weight = if (pipelineParameters) RegEnable(selectedWeight, computeReady && operandsValid) else selectedWeight
-  private val bias = if (pipelineParameters) RegEnable(selectedBias, computeReady && operandsValid) else selectedBias
-  private val valid = computeValid.getOrElse(operandsValid)
+  private val computeOperands = RegEnable(operands, computeReady && operandsValid)
+  private val weight = RegEnable(selectedWeight, computeReady && operandsValid)
+  private val bias = RegEnable(selectedBias, computeReady && operandsValid)
+  private val valid = computeValid
   private val activation = computeOperands.data(0)
   private val macEnable = step && valid && computeOperands.laneValid(0)
   private val startGroup = step && valid && computeOperands.first
   private val finishGroup = step && valid && computeOperands.endGroup
-  computeValid.foreach { v => when(computeReady) { v := operandsValid } }
+  when(computeReady) {
+    computeValid := operandsValid
+  }
 
   val shared = if (sharedMac) Some(IO(new interfaces.SharedMacPort)) else None
   val macPort = Wire(new interfaces.SharedMacPort)
@@ -82,7 +82,7 @@ class Conv(taps: Int, pipelineParameters: Boolean = false, sharedMac: Boolean = 
   macPort.enable := macEnable
 
   io.out.valid := resultValid
-  io.out.bits.data(0) := macPort.result + resultBias.pad(accumulatorBitWidth)
+  io.out.bits.data(0) := macPort.result + groupBias.pad(accumulatorBitWidth)
   io.out.bits.laneValid(0) := resultLaneValid
   io.out.bits.last := resultLast
 
@@ -101,7 +101,6 @@ class Conv(taps: Int, pipelineParameters: Boolean = false, sharedMac: Boolean = 
   }
 
   when(finishGroup) {
-    resultBias := Mux(computeOperands.first, bias, groupBias)
     resultLaneValid := computeOperands.laneValid(0)
     resultLast := computeOperands.last
   }

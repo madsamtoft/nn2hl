@@ -42,7 +42,7 @@ class ExistingBuildTest(unittest.TestCase):
             path.write_text(content)
         args = verify.arguments(['program', '--models', 'mnist', '--parallelisms', '32',
                                  '--build-root', 'saved/vivado', '--rtl-dir', str(self.rtl),
-                                 '--dualport', 'true', '--port', 'mock-port', '--recoveries', '0'])
+                                 '--dualport', '1', '--port', 'mock-port', '--recoveries', '0'])
         self.campaign = verify.Campaign(args, Path('report'))
         self.campaign.directory.mkdir()
         identity = dict(model='mnist_int8', parallelism=32, top=verify.TOP, profile=verify.PROFILE,
@@ -89,7 +89,7 @@ class ExistingBuildTest(unittest.TestCase):
         command = self.command.call_args.args[0]
         self.assertEqual(command[3], 'fpga-program-only')
         self.assertIn(f'FPGA_BUILD_ROOT={Path("saved/vivado").resolve()}', command)
-        self.assertIn('DUALPORT=true', command)
+        self.assertIn('DUALPORT=1', command)
         self.assertEqual(self.command.call_count, 1)
         self.assertEqual([call.args[1] for call in self.transact.call_args_list], [b'\x01\x01', b'\x02\x01'])
         report = json.loads(Path('report/summary.json').read_text())
@@ -110,7 +110,7 @@ class ExistingBuildTest(unittest.TestCase):
         self.serial.assert_not_called()
 
     def test_dualport_mismatch_never_programs(self):
-        self.campaign.args.dualport = 'false'
+        self.campaign.args.dualport = '0'
         self.assertEqual(self.run_campaign(), 1)
         self.command.assert_not_called()
         self.assertEqual(self.campaign.config['category'], 'build_identity_failure')
@@ -157,13 +157,14 @@ class SweepWrapperTest(unittest.TestCase):
                             'for arg in "$@"; do [[ $arg != PARALLELISM=4 ]] || exit 7; done\nexit 0\n')
             make.chmod(0o755)
             env = dict(os.environ, PATH=str(fake_bin) + os.pathsep + os.environ['PATH'],
-                       MODELS='mnist gan', PARALLELISMS='1 2 4 8', DUALPORTS='true',
+                       MODELS='mnist gan', PARALLELISMS='1 2 4 8', DUALPORTS='1',
                        PIPELININGS='0 1', LOG_DIR='reports', CALLS=str(root / 'calls'))
             result = subprocess.run(['bash', str(root / source.name), 'UART_PORT=mock'],
                                     env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
             calls = (root / 'calls').read_text().splitlines()
             self.assertEqual(len(calls), 12)
+            self.assertTrue(all("DUALPORT=1" in line for line in calls))
             self.assertTrue(all(line.startswith('fpga-verify-existing ') for line in calls))
             self.assertIn('QUANT_MODEL=gan_generator_int8', calls[-1])
             self.assertIn('PARALLELISM=8', calls[-1])

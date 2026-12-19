@@ -35,7 +35,7 @@ class ParallelSchedulerMetrics(capacity: Int, parallelism: Int) extends Bundle {
 class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
                           precision: NumericalPrecision, chainOperators: Boolean = SchedulingPlan.chainingEnabled,
                           eliminateViews: Boolean = SchedulingPlan.viewsEnabled,
-                          dualPortActivation: Boolean = sys.props.get("nn2hl.dualPortActivation").exists(_.toBoolean),
+                          dualPortActivation: Boolean = config.HardwareConfig.dualPortEnabled,
                           pipelining: Boolean = config.MemoryPipelining.enabled) extends Module {
   require(parallelism > 0 && isPow2(parallelism))
   val plan = SchedulingPlan.build(model, chainOperators, eliminateViews)
@@ -60,7 +60,7 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
       singleBuffer = true, singleBufferDepth = Some(depth)))
   }
   val writeDelivery = if (architecturalPlan.fabricWriteDepth > 0)
-    Some(Module(new StageWriteDelivery(plan.capacity, parallelism, plan.storageWidth))) else None
+    Some(Module(new StageWriteDelivery(plan.capacity, parallelism, plan.storageWidth, architecturalPlan.write.radix))) else None
   skip.foreach { memory =>
     memory.io.restart := state === restart
     memory.io.configure.valid := false.B
@@ -165,18 +165,27 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
   val macStages = plan.stages.filter(e => e.head.node.isInstanceOf[ConvNode] || e.head.node.isInstanceOf[LinearNode])
   val sharedMacs = if (macStages.nonEmpty) Seq.fill(parallelism)(Module(new MAC(activationBitWidth, accumulatorBitWidth))) else Seq.empty
   val macRequests = scala.collection.mutable.ArrayBuffer.empty[(StagePlan, Vec[SharedMacPort])]
+  private val requantGroups = RequantizeSharing.groups(plan.stages, parallelism)
+  private val sitesByStage = requantGroups.flatten.groupBy(_.stage)
+  // Split a large stage decode into shared upper branches and local
+  // one-hot leaves. State, index and accepted launch travel together.
+  private val stageTree = stageControlPlan.groups
+  private val stageRoots = stageTree.levels.dropRight(1).foldLeft(
+    Seq((stageIndex, state === launch, state === execute, launchAccepted))) { (parents, count) =>
+    Seq.tabulate(count) { i =>
+      val (index, launchPhase, executePhase, accepted) = parents(i / stageTree.radix)
+      def copy(flag: Bool): Bool = PipelineNetwork.preserve(RegNext(flag, false.B))
+      (PipelineNetwork.preserve(RegNext(index)), copy(launchPhase), copy(executePhase), copy(accepted))
+    }
+  }
   val stages = plan.stages.map { entry =>
     val selected = stageIndex === entry.index.U
-    val active = if (stageControlPlan.registered) {
-      val delayed = RegNext(selected && (state === launch || state === execute), false.B)
-      delayed.suggestName(s"stageActive_${entry.index}")
-      delayed
-    } else selected && (state === launch || state === execute)
-    val running = if (stageControlPlan.registered) {
-      val delayed = RegNext(selected && state === execute, false.B)
-      delayed.suggestName(s"stageRunning_${entry.index}")
-      delayed
-    } else selected && state === execute
+    val (index, launching, executing, accepted) = stageRoots(if (stageTree.active) entry.index / stageTree.radix else 0)
+    val local = index === entry.index.U
+    def control(value: Bool, name: String): Bool =
+      if (stageTree.active) RegNext(value, false.B).suggestName(s"${name}_${entry.index}") else value
+    val active = control(local && (launching || executing), "stageActive")
+    val running = control(local && executing, "stageRunning")
     val n = BankedStageScheduler.lanes(entry, parallelism)
     Profiling {
       println(s"Stage ${entry.index} ${entry.head.node.name}: requested P=$parallelism, scalar instances=$n" +
@@ -185,18 +194,15 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
     val stage = withReset(reset.asBool || !active) {
       Module(new BankedStageScheduler(model, entry, parallelism, plan.capacity, plan.storageWidth, precision,
         readReservations = fabric.slots, pipelining = pipelining,
-        sharedMac = entry.head.node.isInstanceOf[ConvNode] || entry.head.node.isInstanceOf[LinearNode]))
+        sharedMac = entry.head.node.isInstanceOf[ConvNode] || entry.head.node.isInstanceOf[LinearNode],
+        requantSites = sitesByStage.getOrElse(entry.index, Seq.empty)))
     }
     stage.shared.foreach(ports => macRequests += ((entry, ports)))
     stage.suggestName(s"stage_${entry.index}")
     val destinationsReady = (if (entry.skipOnly) true.B else fabric.io.configure.ready) &&
       (if (entry.saveToSkip) skip.get.io.configure.ready else true.B)
     val starting = selected && state === launch && destinationsReady
-    stage.io.start := (if (stageControlPlan.registered) {
-      val delayed = RegNext(starting, false.B)
-      delayed.suggestName(s"stageStart_${entry.index}")
-      delayed
-    } else starting)
+    stage.io.start := control(if (stageTree.depth > 1) local && launching && accepted else starting, "stageStart")
     stage.io.read.ready := running && fabric.io.read.ready
     stage.io.response.valid := running && fabric.io.response.valid
     stage.io.response.bits := fabric.io.response.bits
@@ -226,7 +232,7 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
       when(stage.io.start) {
         assert(active && !running, "Registered stage start must precede transaction acceptance")
       }
-      // The old stage remains enabled for one trailing clock. Its physical
+      // The old stage may remain enabled through the distribution latency. Its physical
       // completion barrier must already have drained every request and write.
       when(running && !(selected && state === execute)) {
         assert(stage.io.drained && !stage.io.read.valid && !stage.io.write.valid,
@@ -328,10 +334,32 @@ class BankedModelExecutor(model: QuantizedModel, parallelism: Int,
   outputMetadata.io.enq.bits := 0.U.asTypeOf(outputMetadata.io.enq.bits)
   outputMetadata.io.enq.bits.laneValid := outputTraversal.io.request.laneValid
   outputMetadata.io.enq.bits.last := outputTraversal.io.request.last
-  for ((mac, lane) <- sharedMacs.zipWithIndex) {
-    val owners = macRequests.toVector.map { case (entry, ports) =>
-      (stageIndex === entry.index.U && state === execute, ports(lane))
+  private val acceptingStage = state === launch && launchAccepted
+  private val completingStage = state === execute && stageFinished
+  private val requantPorts = stages.flatMap(_.requantPorts).toMap
+  val sharedRequantizers = requantGroups.map { group =>
+    RequantizeSharing.connect(group, requantPorts, precision.requantizeFractionalBits, stageIndex,
+      acceptingStage, completingStage, pipelining)
+  }
+
+  // Decode once on accepted launch. Keep ownership through the final commit,
+  // independent of the optional delayed start and the lanes' local resets.
+  private val macGroupSize = if (architecturalPlan.controlGroupSize > 0) architecturalPlan.controlGroupSize else parallelism
+  private val macOwners = macRequests.toVector.map { case (entry, ports) =>
+    val owners = (0 until parallelism by macGroupSize).map { first =>
+      val owner = RegInit(false.B).suggestName(s"macOwner_${entry.index}_$first")
+      when(acceptingStage) { owner := stageIndex === entry.index.U }
+      when(completingStage) { owner := false.B }
+      if (macGroupSize < parallelism) LaneControlDistribution.preserve(owner)
+      config.Verification {
+        assert(owner === (state === execute && stageIndex === entry.index.U), "MAC owner lost stage alignment")
+      }
+      owner
     }
+    owners -> ports
+  }
+  for ((mac, lane) <- sharedMacs.zipWithIndex) {
+    val owners = macOwners.map { case (select, ports) => select(lane / macGroupSize) -> ports(lane) }
     mac.io.xInput := Mux1H(owners.map { case (select, port) => select -> port.x })
     mac.io.yInput := Mux1H(owners.map { case (select, port) => select -> port.y })
     mac.io.first := Mux1H(owners.map { case (select, port) => select -> port.first })

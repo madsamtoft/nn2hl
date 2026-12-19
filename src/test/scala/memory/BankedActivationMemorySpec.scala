@@ -410,6 +410,21 @@ abstract class BankedActivationMemoryBehaviors(
           }
           d.reads(requests, values, stall = true)
           d.reads(requests.reverse, values, stall = false)
+          if (dut.pipelinePlan.tagOverlap > 0) {
+            // Both halves include an earlier disabled copy, two different
+            // banks in the same row, and duplicates across selector groups.
+            val packets = Vector.tabulate(2 * slots + 1) { i =>
+              val banks = dut.bankCount
+              val base = (i + 1) * banks
+              val addresses = Vector.tabulate(p) { l =>
+                val local = l % banks
+                base + (if (local == 1) 1 else if (local == 3) banks else 0)
+              }
+              Read(addresses, Vector.fill(p)(true), Vector.tabulate(p)(_ % banks != 0),
+                Vector.fill(p)(-51), i)
+            }
+            d.reads(packets, values, stall = true)
+          }
           // Cancel before initialization, after preparation, and during conflict
           // service. Prepared masks can remain nonzero across cancellation;
           // reused candidate validity must prevent exclusion in the next epoch.
@@ -504,7 +519,9 @@ abstract class BankedActivationMemoryBehaviors(
           dut.io.committed.expect(0.U)
           d.step(); dut.io.write.valid.poke(false.B)
           dut.io.enqueued.expect(p.U); dut.io.committed.expect(0.U)
-          for (_ <- 0 until 2 * p + 8) {
+          val writeCycles = dut.pipelinePlan.additionalWriteLatency + 1 +
+            (dut.bankCount - 1) * dut.pipelinePlan.writeRefillInterval
+          for (_ <- 0 until (writeCycles max (2 * p + 8))) {
             dut.io.sourceIsB.expect(false.B); dut.io.completed.expect(false.B); d.step()
           }
           dut.io.committed.expect(p.U); dut.io.writeActive.expect(true.B)
@@ -565,7 +582,7 @@ abstract class BankedActivationMemoryBehaviors(
     }
   }
 
-  for ((p, dual, depth) <- Seq((8, false, 4), (16, true, 4), (32, true, 4), (32, true, 8))
+  for ((p, dual, depth) <- Seq((8, false, 4), (16, false, 4), (16, true, 4), (32, true, 4), (32, true, 8))
        if accepts(p, dual)) {
     it should s"refill conflicting write candidates from registered reservations at P=$p dual=$dual slots=$depth" in {
       val bankCount = if (dual) p / 2 else p
@@ -589,7 +606,7 @@ abstract class BankedActivationMemoryBehaviors(
             dut.io.completed.expect(true.B); dut.io.committed.expect(p.U)
             assert(d.writeOps.size - start == p)
             assert(issues.size == bankCount)
-            assert(issues.sliding(2).forall(pair => pair.size < 2 || pair(1) == pair(0) + 2),
+            assert(issues.sliding(2).forall(pair => pair.size < 2 || pair(1) == pair(0) + dut.pipelinePlan.writeRefillInterval),
               "A conflicting group must refill only after registered reservation clears")
             info(s"CONSERVATIVE-WRITE P=$p dual=$dual slots=$depth repeat=$repeat cycles=$ticks issues=${issues.mkString(",")}")
             d.step()
@@ -622,6 +639,7 @@ abstract class BankedActivationMemoryBehaviors(
             d.step(); ticks += 1
           }
           assert(sent == packets && service.size == packets)
+          assert(service.head == 1 + dut.pipelinePlan.additionalWriteLatency)
           assert(service.sliding(2).forall(pair => pair(1) == pair(0) + 1),
             "Queued next packet must issue without a head-change bubble")
           assert(d.writeOps.map { case (_, a, v) => a -> v }.toMap ==
@@ -668,6 +686,7 @@ abstract class BankedActivationMemoryBehaviors(
             d.step(); ticks += 1
           }
           assert(sent == 32 && received == 32)
+          assert(responseLatencies.head == 3 + dut.pipelinePlan.additionalReadLatency)
           val issues = d.readCycles.drop(start)
           for (address <- 0 until p) assert(issues.count(_._2 == address) == 32)
           dut.io.read.valid.poke(false.B); dut.io.readBusy.expect(false.B)
@@ -718,6 +737,15 @@ abstract class BankedActivationMemoryBehaviors(
             }, Vector.tabulate(p)(active.contains), Vector.tabulate(p)(active.contains), Vector.fill(p)(0), packet)
           }
           d.reads(requests, values, stall = true)
+          // A disabled first occurrence may still name the same row as later
+          // enabled lanes. Both port halves must issue each unique row once.
+          val before = d.readCycles.size
+          val broadcast = Read(Vector.tabulate(p)(l => (l % 4) * bankCount),
+            Vector.fill(p)(true), Vector.tabulate(p)(l => l % bankCount != 0), Vector.fill(p)(-91), 101)
+          d.reads(Vector(broadcast), values, stall = false)
+          val clocks = d.readCycles.drop(before).map(_._1).distinct
+          assert(clocks.size == 4 && clocks.last - clocks.head == 3,
+            "Broadcast conflicts must refill every cycle without losing duplicates")
           info(s"SPARSE-WRITE-COMPLETION P=$p dual=$dual packets=$packets mask=${active.mkString(",")} cycles=$ticks input_stalls=$stalls physical_writes=${d.writeOps.size}")
         }
     }

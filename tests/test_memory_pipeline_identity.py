@@ -5,6 +5,10 @@ import unittest
 from scripts.fpga_identity import pipeline_identity, receipt_hashes
 
 
+def network(kind='bypass', inputs=0, radix=0, *levels):
+    return dict(kind=kind, inputs=inputs, radix=radix, levels=list(levels), depth=len(levels))
+
+
 class MemoryPipelineIdentityTest(unittest.TestCase):
     @staticmethod
     def mask_control(local=True, eligibility=True):
@@ -14,14 +18,26 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
 
     @staticmethod
     def plan():
-        plan = dict(version=28, architecture=dict(fabric_write_latency=1, fabric_write_capacity=2,
+        plan = dict(version=32, shared_requantize_skid_slots=0, architecture=dict(
+                    write=network("parallel", 32, 16, 2), control=network("distribution", 4, 8, 4),
+                    fabric_write_latency=1, fabric_write_capacity=2,
                     registered_write_admission=True, control_group_size=8, local_control_latency=1),
-                    write_candidate_refill_interval=2, conv_result_addresses_in_logic=True, enabled=True, depth=5, stage_count=7, registered_write_completion=True, registered_read_admission=True, read_classification_format="port-lanes",
-                    additional_read_latency=5, additional_write_latency=2, estimated_read_initialization_terms=1920,
+                    write_candidate_refill_interval=3, conv_result_addresses_in_logic=True, enabled=True, depth=5, stage_count=11, registered_write_completion=True, registered_read_admission=True, read_classification_format="port-lanes",
+                    additional_read_latency=5, additional_write_latency=3, estimated_read_initialization_terms=1920,
                     lanes=32, banks=16, slots=4, data_width=8, ram_response_data_groups=4, estimated_response_connections=16384,
                     candidate_mask_control=MemoryPipelineIdentityTest.mask_control(),
                     boundaries=['read-initialization', 'read-classification', 'bank-eligibility', 'write-eligibility', 'write-command', 'ram-response', 'response-delivery'],
-                    stage_control=dict(scalar_instances=[32]*5+[10, 1], total_scalar_instances=171,
+                    read_schedule=dict(representative_distribution=network('distribution', 2, 8, 2),
+                                       preparation_depth=1, tag_overlap=1, completion_from_issue=True, completion_alignment=1),
+                    structures={
+                        'read-initialization': network('parallel', 32, 8, 4),
+                        'read-classification': network('selection', 16, 8, 2, 1),
+                        'bank-eligibility': network('selection', 16, 8, 2, 1),
+                        'write-eligibility': network('selection', 16, 8, 2, 1),
+                        'write-command': network('reduction', 32, 64, 1),
+                        'ram-response': network('distribution', 4, 8, 4),
+                        'response-delivery': network('reduction', 32, 8, 4, 1)},
+                    stage_control=dict(groups=network('distribution', 7, 128, 7), scalar_instances=[32]*5+[10, 1], total_scalar_instances=171,
                                        boundaries=['stage-control'], additional_launch_latency=1,
                                        registered_start=True))
         plan['result_delivery'] = [dict(stage=i, scalar_instances=n, nodes=[], additional_latency=0)
@@ -60,11 +76,28 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pipeline_identity(root, False)
             for fmt in ("port-lanes", "row-relations"):
-                variant = plan | dict(read_classification_format=fmt,
+                structures = plan['structures'].copy()
+                if fmt == "row-relations":
+                    structures['read-classification'] = network('parallel', 32, 16, 2)
+                classification_depth = structures['read-classification']['depth']
+                variant = plan | dict(read_classification_format=fmt, structures=structures,
+                                      stage_count=9 + classification_depth,
+                                      read_schedule=plan['read_schedule'] | dict(tag_overlap=classification_depth - 1),
                                       candidate_mask_control=self.mask_control(local=True))
                 (root / 'memory-pipeline.json').write_text(json.dumps(variant))
                 self.assertEqual(pipeline_identity(root, True), {'memory_pipeline': variant})
-            for patch in (dict(version=27), dict(version=26), dict(write_candidate_refill_interval=None),
+            for patch in (dict(version=31), dict(version=30), dict(read_schedule=None), dict(banks=None),
+                          dict(read_schedule=plan['read_schedule'] | dict(preparation_depth=2)),
+                          dict(read_schedule=plan['read_schedule'] | dict(completion_from_issue=False)),
+                          dict(read_schedule=plan['read_schedule'] | dict(tag_overlap=0)),
+                          dict(read_schedule=plan['read_schedule'] | dict(completion_alignment=True)),
+                          dict(read_schedule=plan['read_schedule'] | dict(completion_alignment=0)),
+                          dict(read_schedule=plan['read_schedule'] | dict(representative_distribution=network())),
+                          dict(version=29), dict(structures={}), dict(structures=None),
+                          dict(structures=plan['structures'] | {'bank-eligibility': network('selection', 16, 8, 3, 1)}),
+                          dict(structures=plan['structures'] | {'response-delivery': network('reduction', 32, 8, 4, 2)}),
+                          dict(version=28), dict(shared_requantize_skid_slots=-1),
+                          dict(shared_requantize_skid_slots=True), dict(version=27), dict(version=26), dict(write_candidate_refill_interval=None),
                           dict(write_candidate_refill_interval=True), dict(write_candidate_refill_interval=1), dict(version=23), dict(version=19), dict(registered_read_admission=False), dict(registered_read_admission=None), dict(registered_read_admission=1), dict(version=15), dict(version=14), dict(version=13), dict(version=12), dict(version=11), dict(version=10), dict(version=9), dict(version=8), dict(version=7), dict(version=6), dict(depth=1), dict(enabled=False),
                           dict(additional_write_latency=0), dict(additional_read_latency=1),
                           dict(stage_count=2), dict(boundaries=['write-command', 'write-command']),
@@ -83,7 +116,13 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
             for boundaries in ([], ['bank-eligibility', 'write-command'], ['response-delivery']):
                 read_latency = int('bank-eligibility' in boundaries) + int('response-delivery' in boundaries)
                 write_latency = int('write-command' in boundaries)
+                single = {'bank-eligibility': network('selection', 16, 16, 1),
+                          'write-command': network('parallel', 32, 32, 1),
+                          'response-delivery': network('reduction', 32, 32, 1)}
                 selected = plan | dict(write_candidate_refill_interval=1, boundaries=boundaries, stage_count=len(boundaries),
+                                       structures={b: single[b] for b in boundaries},
+                                       read_schedule=dict(representative_distribution=network(), preparation_depth=0,
+                                                          tag_overlap=0, completion_from_issue=False, completion_alignment=0),
                                        registered_read_admission='bank-eligibility' in boundaries and 'response-delivery' in boundaries,
                                        registered_write_completion=False, read_classification_format="none",
                                        candidate_mask_control=self.mask_control(local='bank-eligibility' in boundaries, eligibility='bank-eligibility' in boundaries),
@@ -94,11 +133,13 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
                 (root / 'memory-pipeline.json').write_text(json.dumps(selected))
                 self.assertEqual(pipeline_identity(root, True), {'memory_pipeline': selected})
             capture_only = selected | dict(boundaries=['ram-response'], stage_count=1,
+                                           structures={'ram-response': network('distribution', 4, 8, 4)},
                                            additional_read_latency=1, additional_write_latency=0,
                                            depth=1, ram_response_data_groups=4)
             (root / 'memory-pipeline.json').write_text(json.dumps(capture_only))
             self.assertEqual(pipeline_identity(root, True), {'memory_pipeline': capture_only})
             initialization_only = selected | dict(boundaries=['read-initialization'], stage_count=1,
+                                                   structures={'read-initialization': network('parallel', 32, 8, 4)},
                                                    additional_read_latency=1, additional_write_latency=0, depth=1)
             (root / 'memory-pipeline.json').write_text(json.dumps(initialization_only))
             with self.assertRaises(ValueError):
@@ -117,7 +158,7 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     pipeline_identity(root, True)
             for instances in ([], [16]*5+[10, 1]):
-                control = dict(scalar_instances=instances, total_scalar_instances=sum(instances),
+                control = dict(groups=network(), scalar_instances=instances, total_scalar_instances=sum(instances),
                                boundaries=[], additional_launch_latency=0, registered_start=False)
                 stages = [dict(stage=i, scalar_instances=n, nodes=[], additional_latency=0)
                           for i, n in enumerate(instances)]
@@ -144,7 +185,7 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
     def test_result_delivery_tracks_geometry_boundaries_and_latency(self):
         original = pipeline_identity
         plan = self.plan()
-        node = dict(node=1, pipeline=dict(data_width=8, estimated_output_bits=256,
+        node = dict(node=1, pipeline=dict(groups=network("parallel", 32, 16, 2), data_width=8, estimated_output_bits=256,
                                          boundaries=['requantize-output'], additional_latency=1))
         stage = plan['result_delivery'][0] | dict(nodes=[node], additional_latency=1)
         stages = [stage, *plan['result_delivery'][1:]]
@@ -169,8 +210,12 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
     def test_replay_delivery_binds_complete_geometry_and_latency(self):
         plan = self.plan()
         entry = dict(scalar_instances=32, taps=288, data_width=8, snapshot_bits=2304,
-                     broadcast_bits=256, boundaries=['conv-replay'], additional_latency=1, capacity=2, registered_ready=True,
-                     parameter_response_latency=1, snapshot_commit_latency=1)
+                     broadcast_bits=256, selection=network('selection', 288, 16, 18, 2, 1),
+                     broadcast=network('distribution', 2, 16, 2),
+                     parameters=network('parallel', 32, 1, 32),
+                     snapshot=network('distribution', 18, 16, 2, 18),
+                     boundaries=['conv-replay'], additional_latency=3, capacity=4, registered_ready=True,
+                     parameter_response_latency=1, snapshot_commit_latency=2)
         stage = dict(stage=2, pipeline=entry)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -186,14 +231,14 @@ class MemoryPipelineIdentityTest(unittest.TestCase):
                           dict(snapshot_bits=2303), dict(broadcast_bits=True),
                           dict(boundaries=['unknown']), dict(additional_latency=0),
                           dict(additional_latency=True), dict(parameter_response_latency=True),
-                          dict(parameter_response_latency=None), dict(snapshot_commit_latency=2),
+                          dict(parameter_response_latency=None), dict(snapshot_commit_latency=1),
                           dict(snapshot_commit_latency=-1), dict(capacity=1), dict(capacity=True), dict(registered_ready=1), dict(registered_ready=False)):
                 with self.assertRaises(ValueError):
                     check([stage | dict(pipeline=entry | patch)])
 
     def test_paired_add_operand_geometry_and_latency_are_bound(self):
         plan = self.plan()
-        entry = dict(scalar_instances=32, primary_width=8, skip_width=8,
+        entry = dict(groups=network("parallel", 32, 16, 2), scalar_instances=32, primary_width=8, skip_width=8,
                      aggregate_input_bits=512, boundaries=['paired-add-operands'], additional_latency=1)
         stage = dict(stage=0, pipeline=entry)
         with tempfile.TemporaryDirectory() as directory:

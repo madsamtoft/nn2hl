@@ -1,0 +1,5 @@
+sample,message,intended,reference_ham_int8,reference_spam_int8,reference_class,fpga_ham_int8,fpga_spam_int8,fpga_class,exact_match
+1,"Hey, are we still meeting at the library at 3?",ham,127,-128,ham,127,-128,ham,True
+2,Congratulations! You have won a free prize. Claim it now!,spam,127,-128,ham,127,-128,ham,True
+3,Can you call me when you get home?,ham,127,-128,ham,127,-128,ham,True
+4,Exclusive offer! Reply YES to receive your reward.,spam,127,-128,ham,127,-128,ham,True

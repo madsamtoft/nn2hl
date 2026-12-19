@@ -1,0 +1,133 @@
+<mxfile host="Electron" compressed="false" agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) draw.io/24.7.5 Chrome/126.0.6478.183 Electron/31.3.0 Safari/537.36" version="24.7.5">
+  <diagram id="lane-assignment" name="Lane assignment">
+    <mxGraphModel dx="1636" dy="696" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1120" pageHeight="390" background="#FFFFFF" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title0" value="&lt;b style=&quot;font-size: 16px;&quot;&gt;(a) Partial final output group&lt;/b&gt;" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=left;" parent="1" vertex="1">
+          <mxGeometry width="380" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="sub0" value="Configured parallelism &lt;i style=&quot;font-size: 16px;&quot;&gt;P&lt;/i&gt; = 4, output count &lt;i style=&quot;font-size: 16px;&quot;&gt;N&lt;/i&gt;&lt;sub style=&quot;font-size: 16px;&quot;&gt;out&lt;/sub&gt; = 10" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=left;" parent="1" vertex="1">
+          <mxGeometry y="21" width="380" height="19" as="geometry" />
+        </mxCell>
+        <mxCell id="lane0_0" value="Lane 0" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="60" y="50" width="80" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="lane0_1" value="Lane 1" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="140" y="50" width="80" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="lane0_2" value="Lane 2" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="220" y="50" width="80" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="lane0_3" value="Lane 3" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="300" y="50" width="80" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="group0_0" value="&lt;i style=&quot;font-size: 16px;&quot;&gt;g&lt;/i&gt; = 0" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=left;" parent="1" vertex="1">
+          <mxGeometry x="20" y="80" width="40" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="output0_0_0" value="&lt;i style=&quot;font-size: 16px;&quot;&gt;o&lt;/i&gt;&lt;sub style=&quot;font-size: 16px;&quot;&gt;0&lt;/sub&gt;" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;rounded=1;arcSize=8;strokeWidth=1.5;strokeColor=#000000;fillColor=#A9C4EB;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="70" y="80" width="60" height="29" as="geometry" />
+        </mxCell>
+        <mxCell id="output0_0_1" value="&lt;i style=&quot;font-size: 16px;&quot;&gt;o&lt;/i&gt;&lt;sub style=&quot;font-size: 16px;&quot;&gt;1&lt;/sub&gt;" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;rounded=1;arcSize=8;strokeWidth=1.5;strokeColor=#000000;fillColor=#A9C4EB;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="150" y="81" width="60" height="29" as="geometry" />
+        </mxCell>
+        <mxCell id="output0_0_2" value="&lt;i style=&quot;font-size: 16px;&quot;&gt;o&lt;/i&gt;&lt;sub style=&quot;font-size: 16px;&quot;&gt;2&lt;/sub&gt;" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;rounded=1;arcSize=8;strokeWidth=1.5;strokeColor=#000000;fillColor=#A9C4EB;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="230" y="80" width="60" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="output0_0_3" value="&lt;i style=&quot;font-size: 16px;&quot;&gt;o&lt;/i&gt;&lt;sub style=&quot;font-size: 16px;&quot;&gt;3&lt;/sub&gt;" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;rounded=1;arcSize=8;strokeWidth=1.5;strokeColor=#000000;fillColor=#A9C4EB;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="310" y="80" width="60" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="group0_1" value="&lt;i style=&quot;font-size: 16px;&quot;&gt;g&lt;/i&gt; = 1" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=left;" parent="1" vertex="1">
+          <mxGeometry x="20" y="120" width="40" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="output0_1_0" value="&lt;i style=&quot;font-size: 16px;&quot;&gt;o&lt;/i&gt;&lt;sub style=&quot;font-size: 16px;&quot;&gt;4&lt;/sub&gt;" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;rounded=1;arcSize=8;strokeWidth=1.5;strokeColor=#000000;fillColor=#A9C4EB;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="70" y="120" width="60" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="output0_1_1" value="&lt;i style=&quot;font-size: 16px;&quot;&gt;o&lt;/i&gt;&lt;sub style=&quot;font-size: 16px;&quot;&gt;5&lt;/sub&gt;" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;rounded=1;arcSize=8;strokeWidth=1.5;strokeColor=#000000;fillColor=#A9C4EB;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="150" y="120" width="60" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="output0_1_2" value="&lt;i style=&quot;font-size: 16px;&quot;&gt;o&lt;/i&gt;&lt;sub style=&quot;font-size: 16px;&quot;&gt;6&lt;/sub&gt;" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;rounded=1;arcSize=8;strokeWidth=1.5;strokeColor=#000000;fillColor=#A9C4EB;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="230" y="120" width="60" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="output0_1_3" value="&lt;i style=&quot;font-size: 16px;&quot;&gt;o&lt;/i&gt;&lt;sub style=&quot;font-size: 16px;&quot;&gt;7&lt;/sub&gt;" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;rounded=1;arcSize=8;strokeWidth=1.5;strokeColor=#000000;fillColor=#A9C4EB;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="310" y="120" width="60" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="group0_2" value="&lt;i style=&quot;font-size: 16px;&quot;&gt;g&lt;/i&gt; = 2" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=left;" parent="1" vertex="1">
+          <mxGeometry x="20" y="160" width="40" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="output0_2_0" value="&lt;i style=&quot;font-size: 16px;&quot;&gt;o&lt;/i&gt;&lt;sub style=&quot;font-size: 16px;&quot;&gt;8&lt;/sub&gt;" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;rounded=1;arcSize=8;strokeWidth=1.5;strokeColor=#000000;fillColor=#A9C4EB;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="70" y="160" width="60" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="output0_2_1" value="&lt;i style=&quot;font-size: 16px;&quot;&gt;o&lt;/i&gt;&lt;sub style=&quot;font-size: 16px;&quot;&gt;9&lt;/sub&gt;" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;rounded=1;arcSize=8;strokeWidth=1.5;strokeColor=#000000;fillColor=#A9C4EB;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="150" y="160" width="60" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="output0_2_2" value="—" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;rounded=1;arcSize=8;strokeWidth=1.5;strokeColor=#000000;fillColor=#F7F8F9;dashed=1;dashPattern=5 4;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="230" y="160" width="60" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="output0_2_3" value="—" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;rounded=1;arcSize=8;strokeWidth=1.5;strokeColor=#000000;fillColor=#F7F8F9;dashed=1;dashPattern=5 4;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="310" y="160" width="60" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="metric0_0" value="Effective parallelism:" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=left;" parent="1" vertex="1">
+          <mxGeometry x="20" y="200" width="200" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="value0_0" value="&lt;b style=&quot;font-size: 16px;&quot;&gt;4 lanes&lt;/b&gt;" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=right;" parent="1" vertex="1">
+          <mxGeometry x="220" y="200" width="150" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="metric0_1" value="Assignment efficiency:" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=left;" parent="1" vertex="1">
+          <mxGeometry x="20" y="220" width="200" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="value0_1" value="&lt;b style=&quot;font-size: 16px;&quot;&gt;83.3%&lt;/b&gt;" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=right;" parent="1" vertex="1">
+          <mxGeometry x="220" y="220" width="150" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="title1" value="&lt;b style=&quot;font-size: 16px;&quot;&gt;(b) Elaboration-time lane elimination&lt;/b&gt;" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=left;" parent="1" vertex="1">
+          <mxGeometry x="420" width="380" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="sub1" value="Configured parallelism &lt;i style=&quot;font-size: 16px;&quot;&gt;P&lt;/i&gt; = 4, output count &lt;i style=&quot;font-size: 16px;&quot;&gt;N&lt;/i&gt;&lt;sub style=&quot;font-size: 16px;&quot;&gt;out&lt;/sub&gt; = 3" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=left;" parent="1" vertex="1">
+          <mxGeometry x="420" y="20" width="380" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="lane1_0" value="Lane 0" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="480" y="50" width="80" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="lane1_1" value="Lane 1" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="560" y="50" width="80" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="lane1_2" value="Lane 2" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="640" y="50" width="80" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="lane1_3" value="Lane 3" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="720" y="50" width="80" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="group1_0" value="&lt;i style=&quot;font-size: 16px;&quot;&gt;g&lt;/i&gt; = 0" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=left;" parent="1" vertex="1">
+          <mxGeometry x="440" y="80" width="40" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="output1_0_0" value="&lt;i style=&quot;font-size: 16px;&quot;&gt;o&lt;/i&gt;&lt;sub style=&quot;font-size: 16px;&quot;&gt;0&lt;/sub&gt;" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;rounded=1;arcSize=8;strokeWidth=1.5;strokeColor=#000000;fillColor=#A9C4EB;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="490" y="80" width="60" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="output1_0_1" value="&lt;i style=&quot;font-size: 16px;&quot;&gt;o&lt;/i&gt;&lt;sub style=&quot;font-size: 16px;&quot;&gt;1&lt;/sub&gt;" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;rounded=1;arcSize=8;strokeWidth=1.5;strokeColor=#000000;fillColor=#A9C4EB;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="570" y="80" width="60" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="output1_0_2" value="&lt;i style=&quot;font-size: 16px;&quot;&gt;o&lt;/i&gt;&lt;sub style=&quot;font-size: 16px;&quot;&gt;2&lt;/sub&gt;" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;rounded=1;arcSize=8;strokeWidth=1.5;strokeColor=#000000;fillColor=#A9C4EB;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="650" y="80" width="60" height="30" as="geometry" />
+        </mxCell>
+        <mxCell id="output1_0_3" value="Omitted" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;rounded=1;arcSize=8;strokeWidth=1.5;strokeColor=#000000;fillColor=#F7F8F9;dashed=1;dashPattern=5 4;fontSize=16;align=center;" parent="1" vertex="1">
+          <mxGeometry x="730" y="81" width="60" height="29" as="geometry" />
+        </mxCell>
+        <mxCell id="value1_0" value="&lt;b style=&quot;font-size: 16px;&quot;&gt;3 lanes&lt;/b&gt;" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=right;" parent="1" vertex="1">
+          <mxGeometry x="620" y="199" width="170" height="21" as="geometry" />
+        </mxCell>
+        <mxCell id="value1_1" value="&lt;b style=&quot;font-size: 16px;&quot;&gt;75.0%&lt;/b&gt;" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=right;" parent="1" vertex="1">
+          <mxGeometry x="620" y="220" width="170" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="separator" value="" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=#D4D9DF;fontSize=16;" parent="1" vertex="1">
+          <mxGeometry x="398" width="2" height="250" as="geometry" />
+        </mxCell>
+        <mxCell id="8gBwXU_D8GIYw5iCAaEZ-2" value="Effective parallelism:" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=left;" vertex="1" parent="1">
+          <mxGeometry x="420" y="200" width="200" height="20" as="geometry" />
+        </mxCell>
+        <mxCell id="8gBwXU_D8GIYw5iCAaEZ-3" value="Assignment efficiency:" style="html=1;whiteSpace=wrap;fontFamily=Arial;fontColor=#000000;verticalAlign=middle;strokeColor=none;fillColor=none;fontSize=16;align=left;" vertex="1" parent="1">
+          <mxGeometry x="420" y="220" width="200" height="20" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

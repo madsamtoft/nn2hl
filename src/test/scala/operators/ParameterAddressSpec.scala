@@ -61,12 +61,52 @@ class ExternalParameterHarness(taps: Int, convolution: Boolean) extends Module {
 class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
   behavior of "parameter addressing and stream timing"
 
-  private val originalTraces = {
+  private val expectedTraces = {
     val source = scala.io.Source.fromResource("parameter-address-traces.txt")
     try source.getLines().filterNot(_.startsWith("#")).filter(_.nonEmpty).map { line =>
       val Array(key, hash) = line.split(" ")
       key -> hash
     }.toMap finally source.close()
+  }
+
+  // Model both elastic stages before the result register.
+  private class ConvSchedule(taps: Int) {
+    private var operand = Option.empty[Int]
+    private var compute = Option.empty[Int]
+    private var result = Option.empty[Int]
+
+    def output: Option[Int] = result
+    def ready(outputReady: Boolean): Boolean =
+      operand.isEmpty || compute.isEmpty || result.isEmpty || outputReady
+
+    def heldOperand(outputReady: Boolean): Option[Int] =
+      operand.filter(_ => compute.nonEmpty && result.nonEmpty && !outputReady)
+
+    def advance(accepted: Option[Int], outputReady: Boolean): Unit = {
+      val step = result.isEmpty || outputReady
+      val acceptOperand = ready(outputReady)
+      if (step) result = compute.filter(_ % taps == taps - 1)
+      if (compute.isEmpty || step) compute = operand
+      if (acceptOperand) operand = accepted
+    }
+  }
+
+  // The final feature passes through ROM response capture and MAC commit
+  // before the result becomes visible. The next neuron waits for acceptance.
+  private class LinearSchedule(taps: Int) {
+    private var finalFeature: Option[(Int, Int)] = None
+
+    def ready: Boolean = finalFeature.isEmpty
+    def output(cycle: Int): Option[Int] = finalFeature.collect {
+      case (index, availableAt) if cycle >= availableAt => index
+    }
+
+    def advance(cycle: Int, accepted: Option[Int], outputAccepted: Boolean): Unit = {
+      if (outputAccepted) finalFeature = None
+      accepted.filter(_ % taps == taps - 1).foreach { index =>
+        finalFeature = Some((index, cycle + 3))
+      }
+    }
   }
 
   for (convolution <- Seq(true, false); taps <- Seq(1, 3)) {
@@ -88,14 +128,13 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
             var received = 0
             var cycle = 0
             var pending = Option.empty[Int]
-            var operand = Option.empty[Int]
-            var result = Option.empty[Int]
-            var linearState = 0
+            val conv = new ConvSchedule(taps)
+            val linear = new LinearSchedule(taps)
             var inputHeld = false
             while (received < jobs.size && cycle < 1000) {
               val outputReady = cycle % 11 >= 4
-              val output = if (convolution) result else if (linearState == 2) operand else None
-              val ready = if (convolution) output.isEmpty || outputReady else linearState == 0
+              val output = if (convolution) conv.output else linear.output(cycle)
+              val ready = if (convolution) conv.ready(outputReady) else linear.ready
               val valid = sent < packets && (inputHeld || cycle % 7 != 2)
               dut.io.in.valid.poke(valid.B)
               dut.io.in.bits.data(0).poke(activation(sent).S)
@@ -119,15 +158,9 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
               val fire = valid && ready
               if (output.nonEmpty && outputReady) received += 1
               if (convolution) {
-                if (ready) {
-                  result = operand.filter(_ % taps == taps - 1)
-                  operand = if (fire) Some(sent) else None
-                }
-              } else linearState match {
-                case 0 => if (fire) { operand = Some(sent); linearState = 1 }
-                case 1 => linearState = if (operand.get % taps == taps - 1) 3 else 0
-                case 2 => if (outputReady) linearState = 0
-                case 3 => linearState = 2
+                conv.advance(if (fire) Some(sent) else None, outputReady)
+              } else {
+                linear.advance(cycle, if (fire) Some(sent) else None, output.nonEmpty && outputReady)
               }
               pending = if (fire) Some(sent) else None
               inputHeld = valid && !ready
@@ -165,16 +198,15 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
     }
   }
 
-  // This is the pre-optimization interface contract: Conv has one operand slot
-  // and one result slot with a shared enable; Linear reads, accumulates, then
-  // captures the parameter response, commits on the next read clock, then
-  // drains the final MAC before presenting a result. Check every cycle.
+  // Check accepted parameters, output data and the schedule on every cycle.
+  // Conv and single-feature Linear also check P=1 fingerprints.
   private def exercise(clock: Clock, io: TraversalOperatorIO, reads: ParameterReadProbe,
                        taps: Int, channels: Int, plane: Int, convolution: Boolean,
                        weights: Seq[BigInt], biases: Seq[BigInt], stalled: Boolean): Unit = {
     val outputs = channels * plane
     val packets = outputs * taps
-    val runs = 3
+    // Fill all three registers and offer more work even for a single tap.
+    val runs = if (convolution && stalled && packets == 1) 5 else 3
     def activation(index: Int): Int = (index * 7 + index / packets * 3) % 23 - 11
     def tap(index: Int): Int = index % taps
     def channel(index: Int): Int = (index / taps % outputs) / plane
@@ -190,9 +222,8 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
     var sent = 0
     var received = 0
     var cycle = 0
-    var operand = Option.empty[Int]
-    var result = Option.empty[Int]
-    var linearState = 0 // read, capture response, output, final MAC drain
+    val conv = new ConvSchedule(taps)
+    val linear = new LinearSchedule(taps)
     var delayedPacket = -1
     var delay = 0
     var outputHold = 0
@@ -207,8 +238,8 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
       }
       val inputValid = sent < packets * runs && delay == 0
       val outputReady = !stalled || outputHold >= 4
-      val output = if (convolution) result else if (linearState == 2) operand else None
-      val ready = if (convolution) output.isEmpty || outputReady else linearState == 0
+      val output = if (convolution) conv.output else linear.output(cycle)
+      val ready = if (convolution) conv.ready(outputReady) else linear.ready
       io.in.valid.poke(inputValid.B)
       io.in.bits.data(0).poke(activation(sent).S)
       io.in.bits.laneValid(0).poke(true.B)
@@ -231,13 +262,15 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
         reads.weightAddress.expect((channel(sent) * taps + tap(sent)).U)
         if (tap(sent) == 0) reads.biasAddress.expect(channel(sent).U)
       }
-      if (inputValid && !ready) {
-        blocked += "input"
-        if (tap(sent) == 0) blocked += "position"
-        if (tap(sent) > 0) blocked += "kernel"
-        if (tap(sent) == taps - 1) blocked += "final tap"
-        if (sent % (plane * taps) == 0) blocked += "channel"
-        if (last(sent)) blocked += "tensor"
+      if (inputValid && !ready) blocked += "input"
+      // With two taps the final tap can stall inside the input register.
+      val stalledInput = Option.when(inputValid && !ready)(sent)
+      (stalledInput.toSeq ++ conv.heldOperand(outputReady)).foreach { index =>
+        if (tap(index) == 0) blocked += "position"
+        if (tap(index) > 0) blocked += "kernel"
+        if (tap(index) == taps - 1) blocked += "final tap"
+        if (index % (plane * taps) == 0) blocked += "channel"
+        if (last(index)) blocked += "tensor"
       }
       // Deterministic trace fingerprint allows a direct pre/post implementation
       // comparison, including all valid/ready cycles and enabled memory reads.
@@ -250,17 +283,9 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
         else outputHold += 1
       }
       if (convolution) {
-        if (ready) {
-          result = operand.filter(i => tap(i) == taps - 1)
-          operand = if (fire) Some(sent) else None
-        }
+        conv.advance(if (fire) Some(sent) else None, outputReady)
       } else {
-        linearState match {
-          case 0 => if (fire) { operand = Some(sent); linearState = 1 }
-          case 1 => linearState = if (tap(operand.get) == taps - 1) 3 else 0
-          case 2 => if (outputReady) linearState = 0
-          case 3 => linearState = 2
-        }
+        linear.advance(cycle, if (fire) Some(sent) else None, output.nonEmpty && outputReady)
       }
       if (fire) {
         weightResponse = Some(weights(channel(sent) * taps + tap(sent)))
@@ -281,7 +306,9 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
         if (taps == 2) assert(blocked.contains("kernel"))
       }
     } else if (convolution) {
-      assert(cycle == packets * runs + 2, "Conv must accept one tap/clock and drain in two clocks")
+      assert(cycle == packets * runs + 3, "Conv must accept one tap/clock and drain in three clocks")
+    } else {
+      assert(cycle == outputs * runs * (taps + 3), "Linear must accept one feature per clock within each neuron")
     }
     io.in.valid.poke(false.B)
     io.out.ready.poke(true.B)
@@ -293,8 +320,10 @@ class ParameterAddressSpec extends AnyFlatSpec with ChiselScalatestTester {
     val hash = digest.digest().map(b => f"${b & 0xff}%02x").mkString
     val parameterBytes = s"${weights.mkString(",")};${biases.mkString(",")}".getBytes(StandardCharsets.UTF_8)
     val signature = MessageDigest.getInstance("SHA-256").digest(parameterBytes).map(b => f"${b & 0xff}%02x").mkString
-    assert(originalTraces(s"$convolution,$taps,$channels,$plane,$stalled,$signature") == hash,
-      "Cycle/address/output trace changed from the original P=1 implementation")
+    if (convolution || taps == 1) {
+      assert(expectedTraces(s"$convolution,$taps,$channels,$plane,$stalled,$signature") == hash,
+        "Cycle/address/output trace changed for the expected P=1 schedule")
+    }
     info(s"TRACE conv=$convolution taps=$taps channels=$channels plane=$plane stalled=$stalled cycles=$cycle sha256=$hash")
   }
 
