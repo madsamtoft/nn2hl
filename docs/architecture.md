@@ -492,8 +492,8 @@ metadata. The banked executor plans sharing per lane and position.
 
 `NumericalPrecision`/`NodeBuilder` pass operation precision. Shared Python/forked
 Scala defaults are `REQUANTIZE_FRACTIONAL_BITS=32`, `SOFTMAX_FRACTIONAL_BITS=24`.
-Matching settings do not remove algorithmic differences: NumPy constructs constants
-with ties-even, Scala `Math.round` rounds half ties toward positive infinity;
+The Python integer reference and Chisel both round Requantize multiplier ties
+toward positive infinity, then round product ties to even at runtime.
 Tanh software/LUT paths differ, and bias/Softmax reciprocal approximations can
 differ exactly from ONNX. Long-based constant construction does not guarantee
 arbitrary precision. Hardware/reference comparisons stay exact; sampled agreement

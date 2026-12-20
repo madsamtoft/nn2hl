@@ -19,6 +19,22 @@ from reference.onnx_reference import quantize_reference, requantize_reference
 from reference.provenance import validate_references, ProvenanceError
 
 
+class RequantizeReferenceTest(unittest.TestCase):
+    def test_multiplier_rounds_half_up_but_product_rounds_to_even(self):
+        # With two fractional bits, 0.625 gives a multiplier of 2.5 -> 3.
+        values = np.array([-6, -2, 2, 6], np.int32)
+        np.testing.assert_array_equal(
+            requantize_reference(values, 0.625, 0, 2), [-4, -2, 2, 4])
+        np.testing.assert_array_equal(
+            requantize_reference(values, np.nextafter(0.625, 0.0), 0, 2), [-3, -1, 1, 3])
+
+    def test_smallest_representable_multiplier(self):
+        np.testing.assert_array_equal(
+            requantize_reference(np.array([4]), 0.125, 0, 2), [1])
+        with self.assertRaisesRegex(ValueError, "too small"):
+            requantize_reference(np.array([4]), np.nextafter(0.125, 0.0), 0, 2)
+
+
 class ReferenceSourceTest(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()

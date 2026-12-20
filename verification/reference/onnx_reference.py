@@ -1,3 +1,5 @@
+import math
+
 import numpy as np
 import onnx
 import onnxruntime as ort
@@ -158,8 +160,12 @@ def requantize_reference(values, scale, zero_point, fractional_bits, input_zero_
     # Reproduces the hardware fixed-point calculation
     fixed_one = 1 << fractional_bits
 
-    # This must use the same rounding as the Chisel elaboration-time constant.
-    fixed_scale = int(np.rint(scale * fixed_one))
+    # Match Math.round on the positive Double scale. Adding 0.5 directly
+    # can round the value immediately below 0.5 up to 1.0.
+    fraction, whole = math.modf(float(scale) * fixed_one)
+    fixed_scale = int(min(whole, (1 << 63) - 1)) + (fraction >= 0.5)
+    if fixed_scale <= 0:
+        raise ValueError(f"Scale {scale} is too small to represent")
     output_minimum = -128
     output_maximum = 127
     values = values.astype(np.int64)
